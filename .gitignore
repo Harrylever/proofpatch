@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+node_modules/
+.next/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+# run artifacts (JSON per run, cloned targets) stay local
+runs/*
+!runs/.gitkeep
+workdir/
+.DS_Store
