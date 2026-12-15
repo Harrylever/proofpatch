@@ -27,12 +27,16 @@ def audit(src: str, settings: Settings, nexus: Nexus | None = None, run_dir: Pat
 
 def render(res: dict) -> str:
     out = [f"Scanned {res['files']} files" + (" (truncated at cap)" if res["truncated"] else "")
-           + f", {res['candidates']} candidate paths, {res['triaged']} triaged"]
+           + f", {res['candidates']} candidate paths, {res['triaged']} triaged"
+           + (f", {sum(not f['parsed'] for f in res['findings'])} UNSCORED" if any(not f["parsed"] for f in res["findings"]) else "")]
     for i, f in enumerate(res["findings"], 1):
         p = f["path"]
+        where = ",".join(map(str, p["lines"])) if len(p["lines"]) > 1 else p["sink"]["line"]
+        label = "EXPLOITABLE" if f["exploitable"] else "unlikely"
+        head = f"[{f['score']}/10] {f['vuln_type']} {label}" if f["parsed"] else "[unscored] model reply unparseable"
         out.append(
-            f"{i}. [{f['score']}/10] {f['vuln_type']} {'EXPLOITABLE' if f['exploitable'] else 'unlikely'}: "
-            f"{p['method']} {p['route']}  {p['sink']['file'] or p['file']}:{p['sink']['line']} "
+            f"{i}. {head}: "
+            f"{p['method']} {p['route']}  {p['sink']['file'] or p['file']}:{where} "
             f"({p['sink']['kind']} via {p['sink']['call']}"
             f"{', through ' + p['via'] if p['via'] else ''})\n   {f['reason']}")
     out.append(f"Run saved to {res['run_dir']} (routing.jsonl has the model per call)")

@@ -65,6 +65,7 @@ class Path_:
     via: str = ""  # e.g. "userDAO.validateLogin" when the sink is one hop away
     confidence: str = "high"  # low: the route's app/router object could not be traced
     condition: str = ""  # environment check the route sits in, if any
+    lines: list[int] = field(default_factory=list)  # every sink line when similar calls are grouped
     snippet: str = field(repr=False, default="")
 
     def to_dict(self) -> dict:
@@ -177,8 +178,11 @@ class RepoIndex:
         cls = fi.instances.get(var, var)
         spec = fi.requires.get(cls)
         if spec is None:
-            return None
-        target = self.resolve_module(rel, spec)
+            if cls not in fi.funcs:  # not a class/function declared in this file either
+                return None
+            target = rel
+        else:
+            target = self.resolve_module(rel, spec)
         if target is None:
             return None
         node = self.idx[target].funcs.get(prop)
@@ -290,6 +294,14 @@ def _resolve_handler(ri: RepoIndex, rel: str, handler_args: list[Node]) -> tuple
     return None
 
 
+def _call_summary(via: str, call: Node) -> str:
+    """`dao.update(userId, req.body.x, <callback>)`: how the handler calls the method, without
+    the callback body (which can hold unrelated risky calls)."""
+    args = call.child_by_field_name("arguments")
+    parts = ["<callback>" if a.type in FUNC_TYPES else _text(a) for a in (args.named_children if args else [])]
+    return f"{via}({', '.join(parts)})"[:400]
+
+
 def _hops(ri: RepoIndex, hfile: str, handler: Node):
     """Yield (via, dao_file, dao_node) for `x.method(...)` calls that resolve to a function."""
     seen = set()
@@ -305,7 +317,7 @@ def _hops(ri: RepoIndex, hfile: str, handler: Node):
         r = ri.lookup_member(hfile, _text(obj), _text(prop))
         if r and r[1] is not handler and (r[0], r[1].start_byte) not in seen:
             seen.add((r[0], r[1].start_byte))
-            yield f"{_text(obj)}.{_text(prop)}", r[0], r[1]
+            yield f"{_text(obj)}.{_text(prop)}", r[0], r[1], _call_summary(f"{_text(obj)}.{_text(prop)}", n)
 
 
 def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
@@ -323,9 +335,16 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
                          **common))
     if handler is None or not sources:
         return out
-    candidates = [("", hfile, s, hsnip) for s in _sinks(handler, hfile)]
-    for via, dfile, dnode in _hops(ri, hfile, handler):
-        dsnip = hsnip + f"\n\n// --- {via} is defined in {dfile} ---\n" + _text(dnode)
+    hops = list(_hops(ri, hfile, handler))
+    hop_vias = {h[0] for h in hops}
+    # `dao.insert(...)` in the handler looks like a database call, but it is the hop itself:
+    # the real query is inside the method, so keep only the hop to avoid reporting it twice.
+    candidates = [("", hfile, s, hsnip) for s in _sinks(handler, hfile) if s.call not in hop_vias]
+    for via, dfile, dnode, summary in hops:
+        # Show only the call and the method's own body: the rest of the handler may hold other
+        # risky calls, and the model would credit them to this sink.
+        dsnip = (f"// route handler ({hfile}) calls the data-access method like this:\n{summary}\n\n"
+                 f"// --- {via} is defined in {dfile} ---\n" + _text(dnode))
         candidates += [(via, dfile, s, dsnip) for s in _sinks(dnode, dfile)]
     for i, (via, sfile, s, snip) in enumerate(candidates):
         out.append(Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
@@ -350,3 +369,20 @@ def rank_paths(paths: list[Path_]) -> list[Path_]:
     """Most likely worth a model call first: dynamic argument, then the nastier sink kinds."""
     return sorted(paths, key=lambda p: (not p.sink.dynamic, KIND_ORDER.get(p.sink.kind, 9),
                                         p.confidence == "low", bool(p.via)))
+
+
+def group_paths(paths: list[Path_]) -> list[Path_]:
+    """Collapse paths that are one flaw seen several times: same route, handler, sink file, sink
+    kind, call and DAO hop (for example three eval() calls in one handler). The first path
+    represents the group and lists every sink line."""
+    groups: dict[tuple, Path_] = {}
+    for p in paths:
+        key = (p.method, p.route, p.file, p.sink.file, p.sink.kind, p.sink.call, p.via, p.condition)
+        if key not in groups:
+            p.lines = [p.sink.line]
+            groups[key] = p
+        else:
+            g = groups[key]
+            g.lines = sorted(set(g.lines) | {p.sink.line})
+            g.sink.dynamic = g.sink.dynamic or p.sink.dynamic
+    return list(groups.values())

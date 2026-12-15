@@ -26,22 +26,29 @@ class Nexus:
             headers={"Authorization": f"Bearer {settings.api_key}"},
         )
 
-    def chat(self, step: str, system: str, user: str, max_tokens: int = 600) -> str:
+    def chat(self, step: str, system: str, user: str, max_tokens: int = 600,
+             reasoning_effort: str | None = None) -> str:
         body = {
             "model": self.s.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "max_tokens": max_tokens,
             "temperature": 0,
         }
+        if reasoning_effort:  # low | medium | high; keeps reasoning models from spending the whole budget thinking
+            body["reasoning_effort"] = reasoning_effort
         t0 = time.time()
         r = self.client.post("/chat/completions", json=body)
         if r.status_code >= 400:
             raise NexusError(f"{step}: HTTP {r.status_code}: {r.text[:200]}")
         data = r.json()
-        text = data["choices"][0]["message"]["content"] or ""
+        choice = data["choices"][0]
+        text = choice["message"].get("content") or ""
         self._log({
             "step": step,
             "model": data.get("model"),
+            "finish_reason": choice.get("finish_reason"),
+            "reasoning_effort": reasoning_effort,
+            "reply_preview": text[:300],
             "latency_s": round(time.time() - t0, 2),
             "usage": data.get("usage"),
             "prompt_sha": hashlib.sha256((system + user).encode()).hexdigest()[:12],

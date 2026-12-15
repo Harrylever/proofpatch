@@ -2,7 +2,7 @@
 import json
 import re
 
-from .mapper import Path_, rank_paths
+from .mapper import Path_, group_paths, rank_paths
 from .nexus import Nexus
 
 SYSTEM = (
@@ -10,7 +10,8 @@ SYSTEM = (
     "path from user input to a risky call, judge whether it is really exploitable. "
     'Reply with ONLY a JSON object: {"exploitable": bool, "vuln_type": string, '
     '"score": integer 0-10, "reason": string under 25 words}. '
-    "Score 8-10 only if untrusted input reaches the risky call unsanitized."
+    "Score 8-10 only if untrusted input reaches the risky call unsanitized. "
+    "Judge only the risky call named in the prompt; ignore any other risky calls in the code shown."
 )
 
 
@@ -20,32 +21,64 @@ def _prompt(p: Path_) -> str:
         f"{'; only registered when ' + p.condition if p.condition else ''}"
         f"{'; route discovery confidence: low' if p.confidence == 'low' else ''}\n"
         f"User input: {', '.join(s.expr for s in p.sources)}\n"
-        f"Risky call: {p.sink.kind} via {p.sink.call} at {p.sink.file or p.file}:{p.sink.line}"
+        f"Risky call: {p.sink.kind} via {p.sink.call} at {p.sink.file or p.file}:"
+        f"{','.join(map(str, p.lines)) if len(p.lines) > 1 else p.sink.line}"
         f"{' (reached through ' + p.via + ')' if p.via else ''}; "
         f"builds argument dynamically: {p.sink.dynamic}\n\nHandler code:\n{p.snippet[:3000]}"
     )
 
 
+STRICT = " Output the JSON object only: no prose, no markdown fences, no thinking text."
+
+
+TRUTHY = {"true", "yes", "likely", "high", "exploitable", "confirmed"}
+INFER_EXPLOITABLE_AT = 7  # used only when the reply gave a score but no explicit verdict
+
+
+def _field(text: str, key: str) -> str | None:
+    m = re.search(r'"%s"\s*:\s*("([^"]*)"?|[\w.-]+)' % key, text)
+    return (m.group(2) if m and m.group(2) is not None else m.group(1)) if m else None
+
+
 def parse_verdict(text: str) -> dict:
+    """Tolerant reading of the model's JSON: fences, key variants (`exploitability`), and
+    truncated objects where the score and verdict arrived before the cut."""
     m = re.search(r"\{.*\}", text, re.S)
     try:
         v = json.loads(m.group(0)) if m else {}
     except json.JSONDecodeError:
         v = {}
-    return {
-        "exploitable": bool(v.get("exploitable", False)),
-        "vuln_type": str(v.get("vuln_type", "unknown")),
-        "score": max(0, min(10, int(v.get("score", 0) or 0))),
-        "reason": str(v.get("reason", "unparseable model reply"))[:200],
-        "parsed": bool(v),
-    }
+    v = v if isinstance(v, dict) else {}
+    get = lambda k: str(v[k]) if k in v else _field(text, k)  # noqa: E731
+    raw_verdict = get("exploitable") if get("exploitable") is not None else get("exploitability")
+    raw_score = get("score")
+    try:
+        score = max(0, min(10, int(float(raw_score)))) if raw_score is not None else None
+    except ValueError:
+        score = None
+    if raw_verdict is None and score is None:
+        return {"exploitable": False, "vuln_type": "unknown", "score": 0, "parsed": False,
+                "inferred": False, "reason": "model reply could not be parsed"}
+    inferred = raw_verdict is None
+    exploitable = (score or 0) >= INFER_EXPLOITABLE_AT if inferred else raw_verdict.strip().lower() in TRUTHY
+    return {"exploitable": exploitable, "vuln_type": str(get("vuln_type") or "unknown"),
+            "score": score or 0, "parsed": True, "inferred": inferred,
+            "reason": str(get("reason") or "")[:200]}
 
 
-def triage(paths: list[Path_], nexus: Nexus, limit: int = 15) -> list[dict]:
-    """Score the `limit` most promising paths, one short call each (keeps credit use bounded)."""
+def triage(paths: list[Path_], nexus: Nexus, limit: int = 15, effort: str | None = "low") -> list[dict]:
+    """Score the `limit` most promising path groups, one short call each (bounds credit use).
+    An unparseable reply is retried once with a stricter prompt and more room; if it still fails
+    the finding is marked unscored rather than quietly rated unlikely."""
     results = []
-    for p in rank_paths(paths)[:limit]:
-        v = parse_verdict(nexus.chat("triage", SYSTEM, _prompt(p), max_tokens=300))
-        results.append({"path": p.to_dict() | {"snippet": None}, **v})
-    results.sort(key=lambda r: (r["exploitable"], r["score"]), reverse=True)
+    for p in group_paths(rank_paths(paths))[:limit]:
+        prompt = _prompt(p)
+        v = parse_verdict(nexus.chat("triage", SYSTEM, prompt, max_tokens=1500, reasoning_effort=effort))
+        retried = False
+        if not v["parsed"]:
+            retried = True
+            v = parse_verdict(nexus.chat("triage_retry", SYSTEM + STRICT, prompt, max_tokens=3000, reasoning_effort=effort))
+        results.append({"path": p.to_dict() | {"snippet": None}, **v, "retried": retried})
+    # scored findings first by exploitability and score; unscored ones after, never mixed in as "unlikely"
+    results.sort(key=lambda r: (r["parsed"], r["exploitable"], r["score"]), reverse=True)
     return results
