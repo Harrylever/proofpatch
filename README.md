@@ -103,6 +103,10 @@ cd frontend && bun install && bun dev                              # http://loca
 
 Start the worker first. The page reads it from `NEXT_PUBLIC_WORKER_URL` (default `http://127.0.0.1:8000`). See [frontend/README.md](frontend/README.md).
 
+### Saved demo runs
+
+`gallery/` holds two full runs recorded through the worker on a laptop with Docker: the demo app (SQL injection on `POST /login`) and OWASP NodeGoat (server-side JS injection via `eval` on `POST /contributions`). Both were proven and fixed. Each folder keeps only what a replay needs (`events.jsonl`, `result.json`, `report.md`, `routing.jsonl`), so the public link can replay every step, model call, proof and diff without running anything. The gallery lists these first; the public worker lists only these, never other visitors' runs.
+
 One run at a time. GitHub URLs may point at a folder: `https://github.com/<owner>/<repo>/tree/<branch>/<folder>`. Pasted code always runs in `reason` mode: map, triage and a proposed proof for the top lead, never executed, so its findings stay "found, not yet proven".
 
 `PUBLIC_MODE=1` is for the public try-it link: every run is `reason` mode (it never runs anyone's code), only public `https://github.com/` URLs or pasted code are accepted, and each visitor gets `RUNS_PER_HOUR` runs (default 5). `FRONTEND_ORIGIN` sets the allowed page origin (default `http://localhost:3000`). From the command line, `--mode reason` does the same, and `-` reads pasted code from stdin.
@@ -151,6 +155,7 @@ docs/       Notes
 - 2026-12-15: exploit + verify in the sandbox (`--exploit`). Proven by marker on the demo app (SQL injection, POST /login) and on NodeGoat (server-side JS injection via `eval`, POST /contributions, after logging in as the seeded user1).
 - 2026-12-15: patch + re-prove (`--patch`). 5 of 5 full runs proven and fixed (3 on the demo app, 2 on NodeGoat; some needed their one retry). Fixes: parameterized query on the demo app; `eval` replaced with `parseInt(..., 10)` on NodeGoat, matching the fix NodeGoat's authors left in a comment.
 - 2026-12-15: report step with CWE and ASVS 5.0 tags (`report.md` per run). Nexus calls now retry once on timeouts, 429 and 5xx, with a 180 s timeout, after one run died when a slow exploit call passed the old 90 s limit.
+- 2026-12-15: saved demo runs in `gallery/`: the demo app and NodeGoat, both proven and fixed through the worker. On NodeGoat the first fix was rejected (its normal-use check failed on the original app) and the retry held.
 - 2026-12-15: web page (Next.js, Tailwind, shadcn/ui, bun). Live from the page: the demo app's folder URL ran proven and fixed, with every step, Nexus call, proof, diff and report streamed in.
 - 2026-12-15: web worker (FastAPI + server-sent events), reason-only mode for pasted code and the public link, GitHub folder URLs. Live: the demo app's folder URL ran proven and fixed through the worker; a pasted `exec` snippet got a proposed proof, not run.
 

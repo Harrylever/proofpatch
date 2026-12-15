@@ -27,13 +27,43 @@ export function Gallery({ onOpen }: { onOpen: (runId: string) => void }) {
       .catch(() => setFailed(true));
   }, []);
 
-  if (failed) return null;
-  if (!runs || runs.length === 0) return null;
+  if (failed || !runs) return null;
+  const featured = runs.filter((r) => r.featured);
+  const local = runs.filter((r) => !r.featured);
   return (
-    <section aria-labelledby="gallery-title">
-      <h2 id="gallery-title" className="text-base font-semibold">
-        Earlier runs
+    <>
+      <RunList
+        id="gallery-demo"
+        title="Saved demo runs"
+        note="Full runs in the Docker sandbox, recorded on a laptop. Open one to replay every step."
+        runs={featured}
+        onOpen={onOpen}
+      />
+      <RunList id="gallery-local" title="Your earlier runs" runs={local} onOpen={onOpen} />
+    </>
+  );
+}
+
+function RunList({
+  id,
+  title,
+  note,
+  runs,
+  onOpen,
+}: {
+  id: string;
+  title: string;
+  note?: string;
+  runs: RunSummary[];
+  onOpen: (runId: string) => void;
+}) {
+  if (runs.length === 0) return null;
+  return (
+    <section aria-labelledby={id}>
+      <h2 id={id} className="text-base font-semibold">
+        {title}
       </h2>
+      {note && <p className="mt-0.5 text-sm text-muted-foreground">{note}</p>}
       <ul className="mt-3 divide-y rounded-lg border bg-card">
         {runs.map((r) => {
           const o = outcome(r);

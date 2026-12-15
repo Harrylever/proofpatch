@@ -93,6 +93,7 @@ export type Attempt =
 
 export interface RunSummary {
   run_id: string;
+  featured: boolean; // a committed demo run from gallery/
   replayable: boolean; // false for runs started from the command line (no event record)
   source: string;
   mode: Mode;

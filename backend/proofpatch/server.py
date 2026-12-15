@@ -4,7 +4,7 @@
   GET  /runs/{id}/events     SSE: step, model, attempt, done, error (replays from the start, or from
                              Last-Event-ID on reconnect; works for finished runs too, for the gallery)
   GET  /runs/{id}            result.json plus report.md
-  GET  /runs                 saved runs, newest first (the gallery)
+  GET  /runs                 featured demo runs (gallery/), then local runs newest first; public: featured only
   GET  /health               whether Docker (the sandbox) is available, and public mode
 
 One run at a time. Local mode (default) binds 127.0.0.1 and may use the sandbox. PUBLIC_MODE=1 is for
@@ -130,7 +130,23 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
     def run_dir(run_id: str) -> Path:
         if not RUN_ID.match(run_id):
             raise HTTPException(404, "no such run")
+        g = st.settings.gallery_dir
+        if g and (g / run_id).is_dir():
+            return g / run_id
         return st.settings.runs_dir / run_id
+
+    def saved_runs(folder: Path | None, featured: bool) -> list[dict]:
+        out = []
+        if not folder or not folder.is_dir():
+            return out
+        for d in sorted(folder.glob("*-*"), reverse=True):
+            if RUN_ID.match(d.name) and (d / "result.json").exists():
+                try:
+                    out.append({"run_id": d.name, "featured": featured, "replayable": (d / "events.jsonl").exists(),
+                                **summarize(json.loads((d / "result.json").read_text()))})
+                except (json.JSONDecodeError, KeyError):
+                    continue
+        return out
 
     def work(run: Run, req: RunRequest) -> None:
         try:
@@ -218,22 +234,18 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             raise HTTPException(404, "no such run")
         result = json.loads((d / "result.json").read_text())
         report = (d / "report.md").read_text() if (d / "report.md").exists() else None
-        result.pop("run_dir", None)  # a path on the worker's machine
+        result.pop("run_dir", None)  # paths on the worker's machine
+        if isinstance(result.get("report"), dict):
+            result["report"].pop("path", None)
         return {"run_id": run_id, "summary": summarize(result), "result": result, "report_markdown": report}
 
     @app.get("/runs")
     def list_runs(limit: int = 50) -> list[dict]:
-        out = []
-        for d in sorted(st.settings.runs_dir.glob("*-*"), reverse=True):
-            if RUN_ID.match(d.name) and (d / "result.json").exists():
-                try:
-                    out.append({"run_id": d.name, "replayable": (d / "events.jsonl").exists(),
-                                **summarize(json.loads((d / "result.json").read_text()))})
-                except (json.JSONDecodeError, KeyError):
-                    continue
-            if len(out) >= limit:
-                break
-        return out
+        """Featured demo runs first. The public worker lists only those, so visitors never see each other's runs."""
+        featured = saved_runs(st.settings.gallery_dir, True)
+        ids = {r["run_id"] for r in featured}
+        local = [] if public else [r for r in saved_runs(st.settings.runs_dir, False) if r["run_id"] not in ids]
+        return (featured + local)[:limit]
 
     return app
 

@@ -1,6 +1,7 @@
 """Offline tests for the web worker: request rules, one run at a time, public-mode limits, the SSE
 stream (live and replayed), and the gallery. The pipeline is faked: no Docker, no Nexus credits."""
 import json
+import shutil
 import threading
 
 import pytest
@@ -28,7 +29,7 @@ def fake_audit(gate: threading.Event | None = None, fail: bool = False, calls: l
         result = {"source": src or "pasted code", "mode": mode, "files": 1, "truncated": False, "candidates": 1,
                   "triaged": 1, "findings": [FINDING], "run_dir": str(run_dir),
                   "exploit": {"proven": {"finding_id": "P1", "proof": "marker"}, "patch": {"fixed": True}},
-                  "report": {"prose": {"summary": "fixed it"}}}
+                  "report": {"prose": {"summary": "fixed it"}, "path": str(run_dir / "report.md")}}
         (run_dir / "result.json").write_text(json.dumps(result))
         (run_dir / "report.md").write_text("# report")
         return result
@@ -80,6 +81,7 @@ def test_finished_run_replays_from_disk_and_shows_in_gallery(make, tmp_path):
     assert [e[0] for e in events(fresh, rid)] == ["run", "step", "model", "done"]
     got = fresh.get(f"/runs/{rid}").json()
     assert got["report_markdown"] == "# report" and "run_dir" not in got["result"]
+    assert "path" not in got["result"]["report"]
     gallery = fresh.get("/runs").json()
     assert gallery[0]["run_id"] == rid and gallery[0]["summary"] == "fixed it"
     assert gallery[0]["replayable"] is True
@@ -153,3 +155,28 @@ def test_public_mode_reasons_only_github_only_and_rate_limited(make, tmp_path, m
         events(c, r.json()["run_id"])
     assert c.post("/runs", json={"source": "https://github.com/OWASP/NodeGoat"}).status_code == 429
     assert {x["mode"] for x in calls} == {"reason"}
+
+
+def test_featured_gallery_runs_listed_first_and_only_ones_public(make, tmp_path):
+    # a run made locally, then copied into the committed gallery folder
+    local = make()
+    rid = local.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(local, rid)
+    other = local.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(local, other)
+    gallery = tmp_path / "gallery"
+    (gallery / rid).mkdir(parents=True)
+    for name in ("events.jsonl", "result.json", "report.md"):
+        (gallery / rid / name).write_bytes((tmp_path / "runs" / rid / name).read_bytes())
+    shutil.rmtree(tmp_path / "runs" / rid)
+
+    def worker(public):
+        s = Settings("k", "https://x.test/v1", "auto", 200, tmp_path / "runs", gallery_dir=gallery)
+        return TestClient(create_app(s, audit=fake_audit(), sandbox_available=lambda: True, public=public))
+
+    listed = worker(False).get("/runs").json()
+    assert [(r["run_id"], r["featured"]) for r in listed] == [(rid, True), (other, False)]
+    pub = worker(True)
+    assert [r["run_id"] for r in pub.get("/runs").json()] == [rid]  # visitors never see local runs
+    assert [e[0] for e in events(pub, rid)] == ["run", "step", "model", "done"]  # replays from gallery/
+    assert pub.get(f"/runs/{rid}").json()["report_markdown"] == "# report"

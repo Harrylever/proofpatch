@@ -1,0 +1,330 @@
+{
+ "source": "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express",
+ "mode": "full",
+ "files": 1,
+ "truncated": false,
+ "candidates": 1,
+ "triaged": 1,
+ "findings": [
+  {
+   "path": {
+    "id": "POST /login:server.js:22:0",
+    "file": "server.js",
+    "route": "/login",
+    "method": "POST",
+    "handler_line": 18,
+    "sources": [
+     {
+      "expr": "req.body",
+      "line": 19
+     }
+    ],
+    "sink": {
+     "kind": "sql",
+     "call": "db.prepare",
+     "line": 22,
+     "dynamic": true,
+     "file": "server.js"
+    },
+    "route_file": "server.js",
+    "via": "",
+    "confidence": "high",
+    "condition": "",
+    "lines": [
+     22
+    ],
+    "snippet": null
+   },
+   "exploitable": true,
+   "vuln_type": "SQL Injection",
+   "score": 9,
+   "parsed": true,
+   "inferred": false,
+   "reason": "req.body username/password are interpolated directly into SQL string passed to db.prepare without parameterization.",
+   "retried": false
+  }
+ ],
+ "exploit": {
+  "mode": "full",
+  "sandbox": {
+   "target": "vuln-express-target",
+   "base_url": "http://target:3000",
+   "services": []
+  },
+  "tried": [
+   {
+    "finding_id": "POST /login:server.js:22:0",
+    "vuln_type": "SQL Injection",
+    "confirmed": true,
+    "proof": "marker",
+    "attempts": [
+     {
+      "n": 1,
+      "plan": {
+       "steps": [
+        {
+         "method": "POST",
+         "path": "/login",
+         "headers": {
+          "content-type": "application/json"
+         },
+         "body": {
+          "username": "' OR 1=1 --",
+          "password": "x"
+         },
+         "form": false
+        }
+       ],
+       "marker": "admin",
+       "explanation": "Injected OR 1=1 comment bypasses authentication; response leaks all users including admin's role, proving SQL injection."
+      },
+      "problem": null,
+      "target_running": true,
+      "logs": "target listening on 3000\n",
+      "responses": [
+       {
+        "method": "POST",
+        "path": "/login",
+        "status": 200,
+        "location": null,
+        "body": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"},{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}",
+        "marker_excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"},{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}"
+       }
+      ],
+      "marker_found_in_steps": [
+       1
+      ]
+     }
+    ],
+    "plan": {
+     "steps": [
+      {
+       "method": "POST",
+       "path": "/login",
+       "headers": {
+        "content-type": "application/json"
+       },
+       "body": {
+        "username": "' OR 1=1 --",
+        "password": "x"
+       },
+       "form": false
+      }
+     ],
+     "marker": "admin",
+     "explanation": "Injected OR 1=1 comment bypasses authentication; response leaks all users including admin's role, proving SQL injection."
+    }
+   }
+  ],
+  "proven": {
+   "finding_id": "POST /login:server.js:22:0",
+   "vuln_type": "SQL Injection",
+   "confirmed": true,
+   "proof": "marker",
+   "attempts": [
+    {
+     "n": 1,
+     "plan": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/login",
+        "headers": {
+         "content-type": "application/json"
+        },
+        "body": {
+         "username": "' OR 1=1 --",
+         "password": "x"
+        },
+        "form": false
+       }
+      ],
+      "marker": "admin",
+      "explanation": "Injected OR 1=1 comment bypasses authentication; response leaks all users including admin's role, proving SQL injection."
+     },
+     "problem": null,
+     "target_running": true,
+     "logs": "target listening on 3000\n",
+     "responses": [
+      {
+       "method": "POST",
+       "path": "/login",
+       "status": 200,
+       "location": null,
+       "body": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"},{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}",
+       "marker_excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"},{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}"
+      }
+     ],
+     "marker_found_in_steps": [
+      1
+     ]
+    }
+   ],
+   "plan": {
+    "steps": [
+     {
+      "method": "POST",
+      "path": "/login",
+      "headers": {
+       "content-type": "application/json"
+      },
+      "body": {
+       "username": "' OR 1=1 --",
+       "password": "x"
+      },
+      "form": false
+     }
+    ],
+    "marker": "admin",
+    "explanation": "Injected OR 1=1 comment bypasses authentication; response leaks all users including admin's role, proving SQL injection."
+   }
+  },
+  "patch": {
+   "finding_id": "POST /login:server.js:22:0",
+   "fixed": true,
+   "attempts": [
+    {
+     "n": 1,
+     "explanation": "Replaced string-interpolated SQL with a parameterized query, so user input is bound as values and cannot alter the query.",
+     "problem": null,
+     "check": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/login",
+        "headers": {
+         "content-type": "application/json"
+        },
+        "body": {
+         "username": "alice",
+         "password": "correct-horse"
+        },
+        "form": false
+       }
+      ],
+      "marker": "\"ok\":true",
+      "explanation": ""
+     },
+     "edits": [
+      {
+       "file": "server.js",
+       "find": "    const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;\n    try {\n      const rows = db.prepare(sql).all();",
+       "replace": "    const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';\n    try {\n      const rows = db.prepare(sql).all(username, password);"
+      }
+     ],
+     "check_before": [
+      {
+       "method": "POST",
+       "path": "/login",
+       "status": 200,
+       "location": null,
+       "body": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}",
+       "marker_excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}"
+      }
+     ],
+     "diff": "--- a/server.js\n+++ b/server.js\n@@ -17,9 +17,9 @@\n \n app.post('/login', (req, res) => {\n   const { username, password } = req.body;\n-  const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;\n+  const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';\n   try {\n-    const rows = db.prepare(sql).all();\n+    const rows = db.prepare(sql).all(username, password);\n     if (rows.length === 0) return res.status(401).json({ error: 'invalid credentials' });\n     return res.json({ ok: true, users: rows });\n   } catch (e) {\n",
+     "logs_after": "target listening on 3000\n",
+     "exploit_blocked": true,
+     "still_works": true,
+     "exploit_after": [
+      {
+       "method": "POST",
+       "path": "/login",
+       "status": 401,
+       "location": null,
+       "body": "{\"error\":\"invalid credentials\"}"
+      }
+     ],
+     "check_after": [
+      {
+       "method": "POST",
+       "path": "/login",
+       "status": 200,
+       "location": null,
+       "body": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}",
+       "marker_excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}"
+      }
+     ]
+    }
+   ],
+   "diff": "--- a/server.js\n+++ b/server.js\n@@ -17,9 +17,9 @@\n \n app.post('/login', (req, res) => {\n   const { username, password } = req.body;\n-  const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;\n+  const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';\n   try {\n-    const rows = db.prepare(sql).all();\n+    const rows = db.prepare(sql).all(username, password);\n     if (rows.length === 0) return res.status(401).json({ error: 'invalid credentials' });\n     return res.json({ ok: true, users: rows });\n   } catch (e) {\n",
+   "explanation": "Replaced string-interpolated SQL with a parameterized query, so user input is bound as values and cannot alter the query."
+  }
+ },
+ "report": {
+  "facts": {
+   "source": "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express",
+   "files": 1,
+   "candidates": 1,
+   "triaged": 1,
+   "sandbox": {
+    "target": "vuln-express-target",
+    "base_url": "http://target:3000",
+    "services": []
+   },
+   "proven": {
+    "route": "POST /login",
+    "where": "server.js:22",
+    "kind": "sql",
+    "tags": {
+     "title": "SQL injection",
+     "cwe": {
+      "id": "CWE-89",
+      "name": "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+      "url": "https://cwe.mitre.org/data/definitions/89.html"
+     },
+     "asvs": {
+      "id": "v5.0.0-1.2.4",
+      "text": "Data selection or database queries (e.g., SQL, HQL, NoSQL, Cypher) use parameterized queries, ORMs, entity frameworks, or are otherwise protected from SQL Injection and other database injection attacks.",
+      "url": "https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x10-V1-Encoding-and-Sanitization.md"
+     }
+    },
+    "input": [
+     "req.body"
+    ],
+    "risky_call": "db.prepare",
+    "via": null,
+    "proof": "marker",
+    "attempts": 1,
+    "steps": [
+     "POST /login {\"username\": \"' OR 1=1 --\", \"password\": \"x\"}"
+    ],
+    "marker": "admin",
+    "attack_idea": "Injected OR 1=1 comment bypasses authentication; response leaks all users including admin's role, proving SQL injection.",
+    "evidence": {
+     "step": 1,
+     "status": 200,
+     "excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"},{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}"
+    },
+    "judge": null,
+    "patch": {
+     "status": "fixed",
+     "attempts": 1,
+     "explanation": "Replaced string-interpolated SQL with a parameterized query, so user input is bound as values and cannot alter the query.",
+     "diff": "--- a/server.js\n+++ b/server.js\n@@ -17,9 +17,9 @@\n \n app.post('/login', (req, res) => {\n   const { username, password } = req.body;\n-  const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;\n+  const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';\n   try {\n-    const rows = db.prepare(sql).all();\n+    const rows = db.prepare(sql).all(username, password);\n     if (rows.length === 0) return res.status(401).json({ error: 'invalid credentials' });\n     return res.json({ ok: true, users: rows });\n   } catch (e) {\n",
+     "exploit_after": {
+      "status": 401,
+      "excerpt": "{\"error\":\"invalid credentials\"}"
+     },
+     "normal_use": {
+      "steps": [
+       "POST /login {\"username\": \"alice\", \"password\": \"correct-horse\"}"
+      ],
+      "status": 200,
+      "excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}"
+     }
+    }
+   },
+   "others": [],
+   "mode": "full",
+   "planned": []
+  },
+  "prose": {
+   "summary": "The audit found and fixed a SQL injection in POST /login at server.js:22.",
+   "what_was_wrong": "The login route used user input from req.body in a database query via db.prepare without parameterization, so crafted input could change the SQL and bypass login.",
+   "how_it_was_proven": "A POST /login request with username \"' OR 1=1 --\" and password \"x\" returned 200 and listed users alice and admin, including admin's role, showing the injected query worked.",
+   "what_changed": "The string-interpolated SQL was replaced with a parameterized query, binding input as values. The same attack then returned 401 invalid credentials; normal login still worked."
+  },
+  "prose_by": "model"
+ }
+}

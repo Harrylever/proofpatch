@@ -17,6 +17,7 @@ class Settings:
     max_files: int
     runs_dir: Path
     max_triage: int = 15
+    gallery_dir: Path | None = None  # committed demo runs, replayable anywhere
 
     @classmethod
     def load(cls) -> "Settings":
@@ -27,4 +28,5 @@ class Settings:
             max_files=int(os.environ.get("MAX_FILES", "200")),
             runs_dir=REPO_ROOT / "runs",
             max_triage=int(os.environ.get("MAX_TRIAGE", "15")),
+            gallery_dir=REPO_ROOT / "gallery",
         )
