@@ -48,9 +48,20 @@ make smoke                 # runs the demo target under sandbox rules, fires a n
 make nexus                 # one prompt to model="auto", prints which model answered
 ```
 
+### OWASP NodeGoat (benchmark target)
+
+```bash
+make nodegoat-prepare      # clone NodeGoat at a pinned commit, pull mongo:4.4, build the image (needs internet)
+make nodegoat-up           # Mongo + NodeGoat on an internal Docker network, seeded with NodeGoat's own data
+make nodegoat-smoke        # logs in as user1 from a probe container on that network
+make nodegoat-down
+```
+
+NodeGoat is not vendored: it is cloned into the git-ignored `workdir/`. It runs with no internet access and nothing published to the host; requests come from a probe container on the same internal network.
+
 ## Sandbox rules
 
-Target runs with no network beyond its test port, a 256 MB memory limit, a read-only filesystem, all capabilities dropped, and a 60-second timeout. Images are built ahead of time so a demo run needs only the Nexus calls online.
+Targets run on an internal Docker network with no internet access and no ports published to the host (requests come from a probe container on that network), with a 256 MB memory limit, a read-only filesystem, all capabilities dropped, and a 60-second timeout. Images are built ahead of time so a demo run needs only the Nexus calls online.
 
 ## Limits
 
@@ -75,6 +86,7 @@ docs/       Notes
 ## Build log
 
 - 2026-12-14: repo created, toolchain and demo target set up.
+- 2026-12-16: NodeGoat + Mongo run under the sandbox rules (`make nodegoat-up`).
 - 2026-12-15: phase 1 CLI (ingest, map, triage, routing log): `cd backend && uv run python -m proofpatch audit <path-or-url>`. Offline tests: `cd backend && uv run pytest`.
 
 ## Prior work and AI disclosure
@@ -86,7 +98,8 @@ docs/       Notes
 
 Libraries: FastAPI, Uvicorn, sse-starlette, httpx, docker (Python SDK), tree-sitter, tree-sitter-javascript, python-dotenv, pydantic, Next.js, React, Express, better-sqlite3.
 Models: served via Fireworks Nexus Auto (the actual model names seen in traces will be listed here after kickoff).
-Infrastructure: Docker, Node.js, Python, uv.
+Infrastructure: Docker, Node.js, Python, uv, MongoDB.
+Benchmark target: [OWASP NodeGoat](https://github.com/OWASP/NodeGoat) (Apache-2.0), cloned at run time, not included in this repo.
 
 ## License
 
