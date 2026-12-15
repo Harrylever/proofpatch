@@ -1,0 +1,198 @@
+"""Step 7: the plain-language report.
+
+Every fact (location, CWE and ASVS tags, the proof request, the evidence, the diff, before/after
+results) is filled in by code from the run record. The one Nexus call writes only the prose: what
+was wrong, how it was proven, what changed. If its reply is unusable, prose built from the same
+facts is used instead, so a report always comes out and never contains invented facts.
+"""
+import json
+
+from .exploit import _json_obj, visible
+from .nexus import Nexus, NexusError
+from .standards import tags_for
+
+SYSTEM = (
+    "You write the closing summary of a security audit for a small team without a security expert. "
+    "Use only the facts given; never invent files, payloads, numbers or impact that are not stated. "
+    "Plain words, no jargon without a short explanation, no marketing tone. "
+    'Reply with ONLY a JSON object: {"summary": one sentence, "what_was_wrong": string under 60 words, '
+    '"how_it_was_proven": string under 60 words, "what_changed": string under 50 words}.'
+)
+PROSE_KEYS = ("summary", "what_was_wrong", "how_it_was_proven", "what_changed")
+
+
+def _where(path: dict) -> str:
+    lines = path.get("lines") or [path["sink"]["line"]]
+    return f"{path['sink'].get('file') or path['file']}:{','.join(map(str, lines))}"
+
+
+def _inputs(sources: list[dict]) -> list[str]:
+    """req.body.preTax, req.body.roth rather than also listing the bare req.body they come from."""
+    exprs = list(dict.fromkeys(s["expr"] for s in sources))
+    return [e for e in exprs if not any(o != e and o.startswith(e + ".") for o in exprs)]
+
+
+def _step_text(step: dict) -> str:
+    body = "" if step.get("body") is None else " " + (json.dumps(step["body"]) if not isinstance(step["body"], str)
+                                                       else step["body"])
+    return f"{step['method']} {step['path']}{body}"
+
+
+def _evidence(responses: list[dict], steps: list[int]) -> dict:
+    i = (steps or [len(responses)])[0] - 1
+    r = responses[i]
+    return {"step": i + 1, "status": r.get("status"),
+            "excerpt": visible(r.get("marker_excerpt") or str(r.get("body", "")))[:400]}
+
+
+def build_facts(result: dict) -> dict:
+    """The report's facts, all taken from the run record."""
+    ex = result.get("exploit") or {}
+    proven = ex.get("proven")
+    findings = result["findings"]
+    facts: dict = {"source": result["source"], "files": result["files"], "candidates": result["candidates"],
+                   "triaged": result["triaged"], "sandbox": ex.get("sandbox"), "proven": None, "others": []}
+    proven_id = proven and proven["finding_id"]
+    for f in findings:
+        p = f["path"]
+        entry = {"id": p["id"], "route": f"{p['method']} {p['route']}", "where": _where(p),
+                 "kind": p["sink"]["kind"], "tags": tags_for(p["sink"]["kind"]), "score": f["score"],
+                 "exploitable": f["exploitable"], "reason": f["reason"]}
+        if p["id"] == proven_id:
+            continue
+        entry["status"] = "found, not yet proven" if f["exploitable"] else "judged unlikely"
+        if not f["exploitable"]:
+            entry["tags"] = None  # a class tag on a path judged unlikely would read as a flaw
+        facts["others"].append(entry)
+    if proven:
+        f = next(f for f in findings if f["path"]["id"] == proven_id)
+        p = f["path"]
+        hit = next(a for a in proven["attempts"] if a.get("plan") == proven["plan"])
+        pf: dict = {
+            "route": f"{p['method']} {p['route']}", "where": _where(p), "kind": p["sink"]["kind"],
+            "tags": tags_for(p["sink"]["kind"]), "input": _inputs(p["sources"]),
+            "risky_call": p["sink"]["call"], "via": p.get("via") or None,
+            "proof": proven["proof"], "attempts": len(proven["attempts"]),
+            "steps": [_step_text(s) for s in proven["plan"]["steps"]], "marker": proven["plan"]["marker"],
+            "attack_idea": proven["plan"]["explanation"],
+            "evidence": _evidence(hit["responses"], hit.get("marker_found_in_steps") or []),
+            "judge": (hit.get("judge") or {}).get("reason"), "patch": None,
+        }
+        pt = ex.get("patch")
+        if pt and pt.get("skipped"):
+            pf["patch"] = {"status": "skipped", "reason": pt["skipped"]}
+        elif pt:
+            last = pt["attempts"][-1] if pt["attempts"] else {}
+            pf["patch"] = {"status": "fixed" if pt["fixed"] else "not fixed", "attempts": len(pt["attempts"]),
+                           "explanation": pt.get("explanation") or last.get("explanation"),
+                           "diff": pt.get("diff") or last.get("diff")}
+            if pt["fixed"]:
+                after = last["exploit_after"][-1]
+                ok = next((r for r in last["check_after"] if r.get("marker_excerpt")), last["check_after"][-1])
+                pf["patch"]["exploit_after"] = {"status": after.get("status"),
+                                                "excerpt": visible(str(after.get("body", "")))[:200]}
+                pf["patch"]["normal_use"] = {"steps": [_step_text(s) for s in last["check"]["steps"]],
+                                             "status": ok.get("status"),
+                                             "excerpt": visible(ok.get("marker_excerpt") or str(ok.get("body", "")))[:200]}
+            else:
+                pf["patch"]["problems"] = [a.get("problem") for a in pt["attempts"] if a.get("problem")]
+        facts["proven"] = pf
+    return facts
+
+
+def fallback_prose(facts: dict) -> dict:
+    pf = facts["proven"]
+    t = pf["tags"] or {"title": pf["kind"]}
+    pt = pf.get("patch") or {}
+    return {
+        "summary": f"{t['title']} on {pf['route']} was proven in a sandbox"
+                   + (" and fixed; the same attack now fails." if pt.get("status") == "fixed" else "."),
+        "what_was_wrong": f"User input ({', '.join(pf['input'])}) reaches {pf['risky_call']} at {pf['where']} "
+                          "without being made safe first.",
+        "how_it_was_proven": f"The app ran in an isolated sandbox and received {len(pf['steps'])} request(s). "
+                             + (f"The response contained {pf['marker']!r}, which only appears if the attack worked."
+                                if pf["proof"] == "marker" else f"A model judged the evidence: {pf['judge']}"),
+        "what_changed": pt.get("explanation") or "No fix was applied.",
+    }
+
+
+def write_prose(facts: dict, nexus: Nexus | None) -> tuple[dict, str]:
+    """(prose, source) where source is 'model' or 'template'."""
+    if nexus is None:
+        return fallback_prose(facts), "template"
+    try:
+        raw = nexus.chat("report", SYSTEM, "Facts:\n" + _facts_for_model(facts), max_tokens=2500, reasoning_effort="low")
+    except NexusError:
+        return fallback_prose(facts), "template"
+    v = _json_obj(raw)
+    if all(isinstance(v.get(k), str) and v[k].strip() for k in PROSE_KEYS):
+        return {k: v[k].strip()[:600] for k in PROSE_KEYS}, "model"
+    return fallback_prose(facts), "template"
+
+
+def _facts_for_model(facts: dict) -> str:
+    pf = {k: v for k, v in facts["proven"].items() if k != "patch"}
+    pt = dict(facts["proven"].get("patch") or {})
+    pt.pop("diff", None)  # the model sees what the fix does, not the raw diff
+    return json.dumps({**pf, "patch": pt or None}, indent=1)[:6000]
+
+
+def build_report(result: dict, nexus: Nexus | None = None) -> dict:
+    facts = build_facts(result)
+    report = {"facts": facts, "prose": None, "prose_by": None}
+    if facts["proven"]:
+        report["prose"], report["prose_by"] = write_prose(facts, nexus)
+    report["markdown"] = to_markdown(report)
+    return report
+
+
+def _tag_line(tags: dict | None) -> str:
+    if not tags:
+        return "no standard tag for this flaw class"
+    return (f"[{tags['cwe']['id']}]({tags['cwe']['url']}) {tags['cwe']['name']} · "
+            f"[ASVS {tags['asvs']['id']}]({tags['asvs']['url']})")
+
+
+def to_markdown(report: dict) -> str:
+    f, prose = report["facts"], report["prose"]
+    out = [f"# proofpatch report: {f['source']}", "",
+           f"Scanned {f['files']} files; {f['candidates']} candidate paths; {f['triaged']} scored by Nexus Auto.", ""]
+    pf = f["proven"]
+    if pf:
+        t = pf["tags"] or {"title": pf["kind"]}
+        pt = pf.get("patch") or {}
+        status = "proven" + (" and fixed" if pt.get("status") == "fixed" else "")
+        out += [f"## {t['title']} on `{pf['route']}`: {status}", "", prose["summary"], "",
+                f"- **Where:** `{pf['where']}` ({pf['risky_call']}{', through ' + pf['via'] if pf['via'] else ''})",
+                f"- **Standards:** {_tag_line(pf['tags'])}"]
+        if pf["tags"]:
+            out.append(f"- **ASVS requirement:** {pf['tags']['asvs']['text']}")
+        out += ["", "### What was wrong", "", prose["what_was_wrong"], "",
+                "### How it was proven", "", prose["how_it_was_proven"], "",
+                f"Proof: **{pf['proof']}**"
+                + (f" (the response contained `{pf['marker']}`, text that is not in the request)" if pf["proof"] == "marker"
+                   else " (no marker appeared; a model judged the responses and logs)")
+                + f", after {pf['attempts']} attempt(s), in a sandbox with no internet access.", "",
+                "```http", *pf["steps"], "```", "",
+                f"Response to step {pf['evidence']['step']} (HTTP {pf['evidence']['status']}):", "",
+                "```", pf["evidence"]["excerpt"], "```", ""]
+        if pt.get("status") == "fixed":
+            out += ["### What changed", "", prose["what_changed"], "", "```diff", pt["diff"].rstrip(), "```", "",
+                    f"- **Same attack after the fix:** HTTP {pt['exploit_after']['status']}, marker gone.",
+                    f"- **Normal use after the fix:** `{pt['normal_use']['steps'][-1]}` → HTTP "
+                    f"{pt['normal_use']['status']}, \"{pt['normal_use']['excerpt'][:120]}\"", ""]
+        elif pt:
+            out += ["### Fix", "", f"Not fixed ({pt['status']}): "
+                    + "; ".join(pt.get("problems") or [pt.get("reason") or ""]), ""]
+    else:
+        out += ["No finding was proven in the sandbox.", ""]
+    if f["others"]:
+        out += ["## Other findings", "",
+                "These were found in the code but not proven here, so treat them as leads, not facts.", "",
+                "| Route | Where | Class | Standards | Score | Status |", "|---|---|---|---|---|---|"]
+        for o in f["others"]:
+            tag = f"{o['tags']['cwe']['id']}, ASVS {o['tags']['asvs']['id']}" if o["tags"] else "-"
+            cls = o["tags"]["title"] if o["tags"] else o["kind"]
+            out.append(f"| `{o['route']}` | `{o['where']}` | {cls} | {tag} | {o['score']}/10 | {o['status']} |")
+        out.append("")
+    return "\n".join(out)

@@ -4,7 +4,7 @@
 
 Entry for the Fireworks Ultra-fast Buildathon, Indie track, open-weight-only model option.
 
-> Status: steps 1 to 6 run from the command line (ingest, map, triage, exploit, verify, patch and re-prove in the sandbox). The report and the web page are next. See [Build log](#build-log).
+> Status: all 7 steps run from the command line (ingest, map, triage, exploit, verify, patch and re-prove, report). The web page is next. See [Build log](#build-log).
 
 ## Why
 
@@ -56,7 +56,8 @@ make nexus                 # one prompt to model="auto", prints which model answ
 cd backend
 uv run python -m proofpatch audit ../targets/vuln-express --patch     # demo app: SQL injection on POST /login
 uv run python -m proofpatch audit ../workdir/nodegoat --patch         # NodeGoat (after make nodegoat-prepare)
-# --exploit stops after the proof; --patch also fixes it and fires the same exploit again
+# --exploit stops after the proof; --patch also fixes it and fires the same exploit again.
+# Every run writes runs/<time>/result.json, routing.jsonl (model per call) and report.md.
 ```
 
 `--exploit` copies the repo into the run folder, builds it into a throwaway image, starts it (plus Mongo if the app uses it) on a fresh internal network, and tries the top exploitable findings (`--top`, default 3) until one is proven. Everything is removed afterwards.
@@ -66,6 +67,19 @@ uv run python -m proofpatch audit ../workdir/nodegoat --patch         # NodeGoat
 **What counts as fixed.** The model returns the fix as exact search-and-replace edits (applied all-or-nothing, only inside the repo copy; the diff shown is generated from them) plus a *normal-use check*: an ordinary request to the same route and a marker for success, such as a real login. The check must pass on the original app first, or it is rejected. The patched copy is rebuilt in a fresh sandbox and the saved exploit is fired again, request for request. Fixed means both: the exploit's marker is gone, and the normal-use check still passes, so deleting the route does not count. Patching runs only for marker proofs; a `judged` proof has no marker to re-fire against.
 
 Limit: the re-fire replays the one exploit that worked. A fix that only blocks that payload would pass, so the prompt asks for the standard root-cause fix (parameterized queries, `parseInt` instead of `eval`), and the diff is always shown.
+
+**The report.** Code fills in every fact: location, CWE and OWASP ASVS 5.0 tags, the proof requests, the evidence, the diff, and the before/after results. One Nexus call writes only the plain-language prose (what was wrong, how it was proven, what changed); if its reply is unusable, prose built from the same facts is used. Tags come from a fixed lookup by flaw class (`backend/proofpatch/standards.py`), checked against the OWASP ASVS repository at tag v5.0.0, never from a model:
+
+| Flaw class | CWE | ASVS 5.0 |
+|---|---|---|
+| SQL injection | CWE-89 | v5.0.0-1.2.4 |
+| NoSQL injection | CWE-943 | v5.0.0-1.2.4 |
+| Server-side code injection (eval) | CWE-95 | v5.0.0-1.3.2 |
+| OS command injection | CWE-78 | v5.0.0-1.2.5 |
+| Path traversal | CWE-22 | v5.0.0-5.3.2 |
+| Route only registered outside production | CWE-489 | v5.0.0-13.4.2 |
+
+Findings that were found but not proven are listed as leads, marked "found, not yet proven"; paths judged unlikely carry no tag.
 
 ### OWASP NodeGoat (benchmark target)
 
@@ -110,6 +124,7 @@ docs/       Notes
 - 2026-12-15: phase 1 CLI (ingest, map, triage, routing log): `cd backend && uv run python -m proofpatch audit <path-or-url>`. Offline tests: `cd backend && uv run pytest`.
 - 2026-12-15: exploit + verify in the sandbox (`--exploit`). Proven by marker on the demo app (SQL injection, POST /login) and on NodeGoat (server-side JS injection via `eval`, POST /contributions, after logging in as the seeded user1).
 - 2026-12-15: patch + re-prove (`--patch`). 5 of 5 full runs proven and fixed (3 on the demo app, 2 on NodeGoat; some needed their one retry). Fixes: parameterized query on the demo app; `eval` replaced with `parseInt(..., 10)` on NodeGoat, matching the fix NodeGoat's authors left in a comment.
+- 2026-12-15: report step with CWE and ASVS 5.0 tags (`report.md` per run). Nexus calls now retry once on timeouts, 429 and 5xx, with a 180 s timeout, after one run died when a slow exploit call passed the old 90 s limit.
 
 ## Prior work and AI disclosure
 

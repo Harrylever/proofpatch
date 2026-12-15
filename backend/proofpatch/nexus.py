@@ -14,6 +14,10 @@ class NexusError(RuntimeError):
     pass
 
 
+TIMEOUT_S = 180  # exploit calls on larger models have taken 74 s; 90 s was too tight
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
 class Nexus:
     def __init__(self, settings: Settings, log_path: Path | None = None,
                  transport: httpx.BaseTransport | None = None):
@@ -22,7 +26,7 @@ class Nexus:
         self.s = settings
         self.log_path = log_path
         self.client = httpx.Client(
-            base_url=settings.base_url, timeout=90, transport=transport,
+            base_url=settings.base_url, timeout=TIMEOUT_S, transport=transport,
             headers={"Authorization": f"Bearer {settings.api_key}"},
         )
 
@@ -37,8 +41,23 @@ class Nexus:
         if reasoning_effort:  # low | medium | high; keeps reasoning models from spending the whole budget thinking
             body["reasoning_effort"] = reasoning_effort
         t0 = time.time()
-        r = self.client.post("/chat/completions", json=body)
+        r = None
+        for attempt in (1, 2):  # one retry on timeouts, dropped connections, rate limits and 5xx
+            try:
+                r = self.client.post("/chat/completions", json=body)
+            except httpx.TransportError as e:  # includes timeouts
+                self._log({"step": step, "error": f"{type(e).__name__}: {e}"[:200], "attempt": attempt,
+                           "latency_s": round(time.time() - t0, 2)})
+                if attempt == 2:
+                    raise NexusError(f"{step}: {type(e).__name__} after retry") from e
+                continue
+            if r.status_code in RETRY_STATUS and attempt == 1:
+                self._log({"step": step, "error": f"HTTP {r.status_code}", "attempt": attempt,
+                           "latency_s": round(time.time() - t0, 2)})
+                continue
+            break
         if r.status_code >= 400:
+            self._log({"step": step, "error": f"HTTP {r.status_code}", "latency_s": round(time.time() - t0, 2)})
             raise NexusError(f"{step}: HTTP {r.status_code}: {r.text[:200]}")
         data = r.json()
         choice = data["choices"][0]

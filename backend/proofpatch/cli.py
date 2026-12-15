@@ -10,8 +10,9 @@ from .config import Settings
 from .exploit import prove, visible
 from .ingest import ingest
 from .mapper import map_repo
-from .nexus import Nexus
+from .nexus import Nexus, NexusError
 from .patch import patch_and_reprove
+from .report import build_report
 from .sandbox import Sandbox, SandboxError, copy_source, detect_spec
 from .triage import triage
 
@@ -28,6 +29,9 @@ def audit(src: str, settings: Settings, nexus: Nexus | None = None, run_dir: Pat
               "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
     if exploit:
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch)
+    report = build_report(result, nexus)
+    (run_dir / "report.md").write_text(report["markdown"])
+    result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
     (run_dir / "result.json").write_text(json.dumps(result, indent=2))
     return result
 
@@ -57,8 +61,8 @@ def run_exploits(ranked: list[dict], ing, nexus: Nexus, run_dir: Path, top: int,
                 else:
                     f = next(f for f in targets if f["path"]["id"] == out["proven"]["finding_id"])
                     out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work")
-    except SandboxError as e:
-        out["error"] = str(e)
+    except (SandboxError, NexusError) as e:  # recorded, so the run file and report are still written
+        out["error"] = f"{type(e).__name__}: {e}"
     return out
 
 
@@ -128,6 +132,10 @@ def render(res: dict) -> str:
             f"{', through ' + p['via'] if p['via'] else ''})\n   {f['reason']}")
     if "exploit" in res:
         out += render_exploit(res["exploit"])
+    if rp := res.get("report"):
+        if rp.get("prose"):
+            out.append(f"Report: {rp['prose']['summary']}" + (" (template prose)" if rp["prose_by"] == "template" else ""))
+        out.append(f"Report written to {rp['path']}")
     out.append(f"Run saved to {res['run_dir']} (routing.jsonl has the model per call)")
     return "\n".join(out)
 
