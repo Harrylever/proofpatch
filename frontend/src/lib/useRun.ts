@@ -1,0 +1,184 @@
+"use client";
+
+import { useEffect, useReducer } from "react";
+import {
+  type Attempt,
+  eventsUrl,
+  type FindingCard,
+  type ModelCall,
+  type Mode,
+  type Plan,
+  type ProbeResponse,
+  type StepName,
+  type StepStatus,
+} from "./api";
+
+export const STEPS: StepName[] = ["ingest", "map", "triage", "exploit", "verify", "patch", "report"];
+
+export interface StepState {
+  status: StepStatus;
+  note?: string;
+}
+
+export interface Proof {
+  findingId: string;
+  plan: Plan;
+  proof: "marker" | "judged";
+  responses: ProbeResponse[];
+  markerSteps: number[];
+  judge?: string;
+}
+
+export interface Fix {
+  diff: string;
+  explanation: string | null;
+  exploitAfter: ProbeResponse[];
+  checkAfter: ProbeResponse[];
+  stillWorks: boolean;
+  blocked: boolean;
+}
+
+export interface RunState {
+  runId: string | null;
+  source: string | null;
+  mode: Mode | null;
+  steps: Record<StepName, StepState>;
+  files?: number;
+  candidates?: number;
+  findings: FindingCard[];
+  models: ModelCall[];
+  attempts: Attempt[];
+  proof: Proof | null;
+  fix: Fix | null;
+  fixed: boolean | null;
+  proposed: { findingId: string; plan: Plan } | null;
+  report: { markdown: string; prose: Record<string, string> | null; proseBy: string | null } | null;
+  finished: boolean;
+  error: string | null;
+  connection: "idle" | "open" | "lost";
+}
+
+const initial = (): RunState => ({
+  runId: null,
+  source: null,
+  mode: null,
+  steps: Object.fromEntries(STEPS.map((s) => [s, { status: "pending" }])) as Record<StepName, StepState>,
+  findings: [],
+  models: [],
+  attempts: [],
+  proof: null,
+  fix: null,
+  fixed: null,
+  proposed: null,
+  report: null,
+  finished: false,
+  error: null,
+  connection: "idle",
+});
+
+type Action =
+  | { type: "reset"; runId: string | null }
+  | { type: "event"; name: string; id: number; data: Record<string, unknown> }
+  | { type: "connection"; value: RunState["connection"] };
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function reduce(s: RunState, a: Action): RunState {
+  if (a.type === "reset") return { ...initial(), runId: a.runId };
+  if (a.type === "connection") return { ...s, connection: a.value };
+  const d = a.data as any;
+  switch (a.name) {
+    case "run":
+      return { ...s, source: d.source, mode: d.mode };
+    case "step": {
+      const step = d.step as StepName;
+      const note = d.reason ?? d.error ?? (d.status === "error" ? "failed" : undefined);
+      const next: RunState = { ...s, steps: { ...s.steps, [step]: { status: d.status, note } } };
+      if (step === "ingest" && d.status === "done") next.files = d.files;
+      if (step === "map" && d.status === "done") next.candidates = d.candidates;
+      if (step === "triage" && d.status === "done") next.findings = d.findings;
+      if (step === "patch" && d.status === "done") next.fixed = d.fixed;
+      if (step === "report" && d.status === "done")
+        next.report = { markdown: d.markdown, prose: d.prose ?? null, proseBy: d.prose_by ?? null };
+      return next;
+    }
+    case "model":
+      return { ...s, models: [...s.models, { ...d, id: a.id }] };
+    case "attempt": {
+      const att = d as Attempt;
+      const next: RunState = { ...s, attempts: [...s.attempts, att] };
+      if (att.stage === "verify" && att.confirmed) {
+        const plan = [...s.attempts]
+          .reverse()
+          .find((x) => x.stage === "exploit" && x.finding_id === att.finding_id && x.n === att.n) as
+          | Extract<Attempt, { stage: "exploit" }>
+          | undefined;
+        if (plan?.plan)
+          next.proof = {
+            findingId: att.finding_id,
+            plan: plan.plan,
+            proof: att.proof ?? "judged",
+            responses: att.responses,
+            markerSteps: att.marker_found_in_steps ?? [],
+            judge: att.judge?.reason,
+          };
+      }
+      if (att.stage === "reprove" && att.exploit_blocked && att.still_works) {
+        const patch = [...s.attempts].reverse().find((x) => x.stage === "patch" && x.n === att.n) as
+          | Extract<Attempt, { stage: "patch" }>
+          | undefined;
+        next.fix = {
+          diff: att.diff,
+          explanation: patch?.explanation ?? null,
+          exploitAfter: att.exploit_after,
+          checkAfter: att.check_after,
+          stillWorks: att.still_works,
+          blocked: att.exploit_blocked,
+        };
+      }
+      if (att.stage === "plan_only" && att.plan) next.proposed = { findingId: att.finding_id, plan: att.plan };
+      return next;
+    }
+    case "done":
+      return { ...s, finished: true, connection: "idle" };
+    case "error":
+      return { ...s, finished: true, error: String(d.message ?? "The run failed."), connection: "idle" };
+    default:
+      return s;
+  }
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+const EVENT_NAMES = ["run", "step", "model", "attempt", "done", "error"];
+
+/** Follows one run's event stream. EventSource reconnects on its own and sends Last-Event-ID,
+ *  so the worker resumes where the page left off; replaying a finished run gives the same state. */
+export function useRun(runId: string | null): RunState {
+  const [state, dispatch] = useReducer(reduce, undefined, initial);
+
+  useEffect(() => {
+    dispatch({ type: "reset", runId });
+    if (!runId) return;
+    const es = new EventSource(eventsUrl(runId));
+    let finished = false;
+    es.onopen = () => dispatch({ type: "connection", value: "open" });
+    for (const name of EVENT_NAMES) {
+      es.addEventListener(name, (e) => {
+        const ev = e as MessageEvent;
+        // EventSource fires its own data-less "error" on connection trouble; only the worker's carry data
+        if (typeof ev.data !== "string") return;
+        dispatch({ type: "event", name, id: Number(ev.lastEventId), data: JSON.parse(ev.data) });
+        if (name === "done" || name === "error") {
+          finished = true;
+          es.close();
+        }
+      });
+    }
+    es.onerror = () => {
+      // the worker closes the stream after the last event of a finished run; that is not an error
+      if (!finished) dispatch({ type: "connection", value: es.readyState === EventSource.CLOSED ? "lost" : "open" });
+    };
+    return () => es.close();
+  }, [runId]);
+
+  return state;
+}

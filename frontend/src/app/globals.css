@@ -1,0 +1,106 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/*
+  proofpatch: a proof bench, not a dashboard.
+  Color carries meaning only:
+    exploit  #C0262D  the attack worked (before the patch)
+    fixed    #1E7A4C  the same attack fails (after the patch)
+    route    #3949AB  Fireworks Nexus routing: which model served a call
+  Everything else is bench grey and navy ink.
+*/
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-plex-sans);
+  --font-mono: var(--font-plex-mono);
+  --font-heading: var(--font-plex-sans);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-exploit: var(--exploit);
+  --color-exploit-soft: var(--exploit-soft);
+  --color-fixed: var(--fixed);
+  --color-fixed-soft: var(--fixed-soft);
+  --color-route: var(--route);
+  --color-route-soft: var(--route-soft);
+  --color-code: var(--code);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  --background: #f4f6f8;      /* bench grey */
+  --foreground: #16213a;      /* navy ink */
+  --card: #ffffff;
+  --card-foreground: #16213a;
+  --popover: #ffffff;
+  --popover-foreground: #16213a;
+  --primary: #16213a;
+  --primary-foreground: #ffffff;
+  --secondary: #e9edf2;
+  --secondary-foreground: #16213a;
+  --muted: #e9edf2;
+  --muted-foreground: #556179;
+  --accent: #e9edf2;
+  --accent-foreground: #16213a;
+  --destructive: #c0262d;
+  --border: #d5dae2;          /* rules */
+  --input: #c6cdd8;
+  --ring: #3949ab;
+  --exploit: #c0262d;
+  --exploit-soft: #fbeceb;
+  --fixed: #1e7a4c;
+  --fixed-soft: #e8f3ed;
+  --route: #3949ab;
+  --route-soft: #eceefa;
+  --code: #0f1729;            /* request and response panes */
+  --radius: 0.5rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "ss02"; /* Plex's single-storey g reads cleaner at UI sizes */
+  }
+  button:not(:disabled), [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  html {
+    @apply font-sans;
+  }
+  mark {
+    background: transparent;
+    color: inherit;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -227,7 +227,8 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         for d in sorted(st.settings.runs_dir.glob("*-*"), reverse=True):
             if RUN_ID.match(d.name) and (d / "result.json").exists():
                 try:
-                    out.append({"run_id": d.name, **summarize(json.loads((d / "result.json").read_text()))})
+                    out.append({"run_id": d.name, "replayable": (d / "events.jsonl").exists(),
+                                **summarize(json.loads((d / "result.json").read_text()))})
                 except (json.JSONDecodeError, KeyError):
                     continue
             if len(out) >= limit:

@@ -1,0 +1,68 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import type { ModelCall } from "@/lib/api";
+import { CALL_LABEL } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+/** Fireworks Nexus Auto picks a model per call; this lists each call and the model that served it. */
+export function TracePanel({ calls, live }: { calls: ModelCall[]; live: boolean }) {
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (live) end.current?.scrollIntoView({ block: "nearest" });
+  }, [calls.length, live]);
+
+  const served = calls.filter((c) => c.model);
+  const byModel = new Map<string, number>();
+  for (const c of served) byModel.set(c.model!, (byModel.get(c.model!) ?? 0) + 1);
+
+  return (
+    <section aria-labelledby="trace-title" className="flex max-h-[calc(100vh-6rem)] flex-col rounded-lg border bg-card">
+      <header className="border-b px-4 py-3">
+        <h2 id="trace-title" className="text-sm font-semibold">
+          Nexus routing
+        </h2>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Every model call is sent to <code className="font-mono">model=&quot;auto&quot;</code>. Each row shows the
+          model Nexus picked.
+        </p>
+        {byModel.size > 0 && (
+          <ul className="mt-3 flex flex-wrap gap-1.5">
+            {[...byModel].map(([m, n]) => (
+              <li key={m} className="rounded bg-route-soft px-1.5 py-0.5 font-mono text-[11px] text-route">
+                {m} <span className="text-route/70">×{n}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </header>
+      <div className="min-h-24 flex-1 overflow-y-auto px-2 py-2" aria-live="polite">
+        {calls.length === 0 ? (
+          <p className="px-2 py-6 text-center text-sm text-muted-foreground">Model calls appear here as the run goes.</p>
+        ) : (
+          <ol className="space-y-px">
+            {calls.map((c) => (
+              <li
+                key={c.id}
+                className={cn(
+                  "grid grid-cols-[1fr_auto] items-baseline gap-x-3 rounded px-2 py-1.5 motion-safe:animate-in motion-safe:fade-in-0",
+                  c.error && "bg-exploit-soft",
+                )}
+              >
+                <span className="truncate text-[13px]">{CALL_LABEL[c.step] ?? c.step}</span>
+                <span className="text-right text-xs tabular-nums text-muted-foreground">
+                  {c.latency_s !== undefined ? `${c.latency_s.toFixed(1)} s` : ""}
+                </span>
+                <span className={cn("col-span-2 truncate font-mono text-[11.5px]", c.error ? "text-exploit" : "text-route")}>
+                  {c.error ? `${c.error}${c.attempt === 1 ? ", retrying" : ""}` : c.model}
+                  {c.finish_reason === "length" && <span className="text-muted-foreground"> (ran out of room)</span>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+        <div ref={end} />
+      </div>
+    </section>
+  );
+}

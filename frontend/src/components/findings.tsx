@@ -1,0 +1,67 @@
+import type { FindingCard } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { TagLinks } from "./tag-links";
+
+function status(f: FindingCard, provenId: string | null, mode: string | null) {
+  if (f.id === provenId) return { text: "Proven", className: "text-exploit font-medium" };
+  if (!f.parsed) return { text: "Not scored", className: "text-muted-foreground" };
+  if (f.exploitable) return { text: mode === "reason" ? "Found, not yet proven" : "Found, not proven", className: "" };
+  return { text: "Unlikely", className: "text-muted-foreground" };
+}
+
+/** Every path triage scored, most likely first. Only the proven one is a fact; the rest are leads. */
+export function Findings({
+  findings,
+  provenId,
+  mode,
+}: {
+  findings: FindingCard[];
+  provenId: string | null;
+  mode: string | null;
+}) {
+  if (findings.length === 0) return null;
+  return (
+    <section aria-labelledby="findings-title">
+      <h2 id="findings-title" className="text-base font-semibold">
+        What the scan found
+      </h2>
+      <p className="mt-0.5 text-sm text-muted-foreground">
+        Paths from user input to a risky call, scored by Nexus. Only a proven one is a confirmed flaw.
+      </p>
+      <ul className="mt-3 divide-y rounded-lg border bg-card">
+        {findings.map((f) => {
+          const st = status(f, provenId, mode);
+          return (
+            <li key={f.id} className={cn("grid gap-x-4 gap-y-1.5 px-4 py-3 sm:grid-cols-[1fr_auto]", f.id === provenId && "bg-exploit-soft/60")}>
+              <div className="min-w-0">
+                <p className="flex flex-wrap items-baseline gap-x-2">
+                  <code className="font-mono text-[13px] font-medium">{f.route}</code>
+                  <span className="text-sm text-muted-foreground">{f.tags?.title ?? f.vuln_type}</span>
+                </p>
+                <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                  <code className="font-mono">{f.where}</code> via {f.call}
+                  {f.via && <>, through {f.via}</>}
+                </p>
+                {f.reason && <p className="mt-1 text-sm">{f.reason}</p>}
+              </div>
+              <div className="flex flex-row items-center gap-3 sm:flex-col sm:items-end sm:gap-1.5">
+                <span className={cn("text-sm", st.className)}>{st.text}</span>
+                {f.parsed && (
+                  <span className="flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground" aria-label={`risk score ${f.score} of 10`}>
+                    <span className="flex gap-px" aria-hidden>
+                      {Array.from({ length: 10 }, (_, i) => (
+                        <span key={i} className={cn("h-2 w-1 rounded-[1px]", i < f.score ? "bg-foreground/70" : "bg-border")} />
+                      ))}
+                    </span>
+                    {f.score}/10
+                  </span>
+                )}
+                {f.tags && <TagLinks tags={f.tags} />}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

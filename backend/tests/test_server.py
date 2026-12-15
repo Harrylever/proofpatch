@@ -82,6 +82,7 @@ def test_finished_run_replays_from_disk_and_shows_in_gallery(make, tmp_path):
     assert got["report_markdown"] == "# report" and "run_dir" not in got["result"]
     gallery = fresh.get("/runs").json()
     assert gallery[0]["run_id"] == rid and gallery[0]["summary"] == "fixed it"
+    assert gallery[0]["replayable"] is True
 
 
 def test_paste_is_always_reason_mode(make):

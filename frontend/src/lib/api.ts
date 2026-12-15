@@ -1,0 +1,153 @@
+// Types and calls for the FastAPI worker (backend/proofpatch/server.py, events from pipeline.py).
+
+// Inlined at build time (NEXT_PUBLIC_*); set it before `bun run build` for a deployed page.
+export const WORKER_URL = (process.env.NEXT_PUBLIC_WORKER_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
+
+export type StepName = "ingest" | "map" | "triage" | "exploit" | "verify" | "patch" | "report";
+export type StepStatus = "pending" | "start" | "done" | "skipped" | "error";
+export type Mode = "full" | "reason";
+
+export interface Tags {
+  title: string;
+  cwe: { id: string; name: string; url: string };
+  asvs: { id: string; text: string; url: string };
+}
+
+export interface FindingCard {
+  id: string;
+  route: string;
+  kind: string;
+  where: string;
+  call: string;
+  via: string | null;
+  score: number;
+  exploitable: boolean;
+  parsed: boolean;
+  vuln_type: string;
+  reason: string;
+  tags: Tags | null;
+}
+
+export interface PlanStep {
+  method: string;
+  path: string;
+  headers?: Record<string, string>;
+  body: unknown;
+  form?: boolean;
+}
+
+export interface Plan {
+  steps: PlanStep[];
+  marker: string;
+  explanation: string;
+}
+
+export interface ProbeResponse {
+  method?: string;
+  path?: string;
+  status?: number;
+  location?: string | null;
+  body?: string;
+  body_length?: number;
+  marker_excerpt?: string;
+  error?: string;
+}
+
+export interface ModelCall {
+  id: number;
+  step: string;
+  model?: string;
+  latency_s?: number;
+  finish_reason?: string;
+  tokens?: number;
+  error?: string;
+  attempt?: number;
+  t: number;
+}
+
+export type Attempt =
+  | { stage: "exploit"; finding_id: string; n: number; plan: Plan | null; problem: string | null }
+  | {
+      stage: "verify";
+      finding_id: string;
+      n: number;
+      confirmed: boolean;
+      proof: "marker" | "judged" | null;
+      responses: ProbeResponse[];
+      marker_found_in_steps?: number[];
+      judge?: { confirmed: boolean; reason: string };
+    }
+  | { stage: "patch"; finding_id: string; n: number; explanation: string | null; problem: string | null }
+  | { stage: "patch_problem"; finding_id: string; n: number; problem: string }
+  | {
+      stage: "reprove";
+      finding_id: string;
+      n: number;
+      diff: string;
+      exploit_blocked: boolean;
+      still_works: boolean;
+      exploit_after: ProbeResponse[];
+      check_after: ProbeResponse[];
+    }
+  | { stage: "plan_only"; finding_id: string; n: number; plan: Plan | null; problem: string | null };
+
+export interface RunSummary {
+  run_id: string;
+  replayable: boolean; // false for runs started from the command line (no event record)
+  source: string;
+  mode: Mode;
+  files: number;
+  findings: number;
+  leads: number;
+  proven: FindingCard | null;
+  proof: "marker" | "judged" | null;
+  fixed: boolean;
+  summary: string | null;
+  error: string | null;
+}
+
+export interface Health {
+  ok: boolean;
+  public: boolean;
+  sandbox: boolean;
+  busy: string | null;
+}
+
+async function json<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    let detail = `The worker answered ${res.status}.`;
+    try {
+      const body = await res.json();
+      const d = body.detail;
+      detail = typeof d === "string" ? d : d?.message ?? (Array.isArray(d) ? d.map((x) => x.msg).join("; ") : detail);
+    } catch {}
+    throw new Error(detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+export async function getHealth(): Promise<Health> {
+  return json(await fetch(`${WORKER_URL}/health`, { cache: "no-store" }));
+}
+
+export async function startRun(input: { source: string } | { code: string }, mode: Mode) {
+  const res = await fetch(`${WORKER_URL}/runs`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...input, mode }),
+  });
+  return json<{ run_id: string; mode: Mode }>(res);
+}
+
+export async function listRuns(): Promise<RunSummary[]> {
+  return json(await fetch(`${WORKER_URL}/runs?limit=24`, { cache: "no-store" }));
+}
+
+export async function getReport(runId: string): Promise<string | null> {
+  const r = await json<{ report_markdown: string | null }>(await fetch(`${WORKER_URL}/runs/${runId}`));
+  return r.report_markdown;
+}
+
+export function eventsUrl(runId: string) {
+  return `${WORKER_URL}/runs/${runId}/events`;
+}
