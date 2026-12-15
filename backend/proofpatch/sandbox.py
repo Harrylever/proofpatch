@@ -158,7 +158,7 @@ const cookie = () => Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ')
       for (const c of r.headers.getSetCookie()) { const [kv] = c.split(';'); const i = kv.indexOf('=');
         jar[kv.slice(0, i).trim()] = kv.slice(i + 1).trim(); }
       out.status = r.status; out.location = r.headers.get('location');
-      out.body = (await r.text()).slice(0, 4000);
+      out.body = (await r.text()).slice(0, 1000000);  // full page: markers often sit below a long <head>
     } catch (e) { out.error = String(e && e.message || e); }
     console.log(JSON.stringify(out));
   }

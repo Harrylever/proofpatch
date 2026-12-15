@@ -4,7 +4,7 @@
 
 Entry for the Fireworks Ultra-fast Buildathon, Indie track, open-weight-only model option.
 
-> Status: steps 1 to 5 run from the command line (ingest, map, triage, exploit, verify in the sandbox). Patch, report and the web page are next. See [Build log](#build-log).
+> Status: steps 1 to 6 run from the command line (ingest, map, triage, exploit, verify, patch and re-prove in the sandbox). The report and the web page are next. See [Build log](#build-log).
 
 ## Why
 
@@ -54,13 +54,18 @@ make nexus                 # one prompt to model="auto", prints which model answ
 
 ```bash
 cd backend
-uv run python -m proofpatch audit ../targets/vuln-express --exploit   # demo app: SQL injection on POST /login
-uv run python -m proofpatch audit ../workdir/nodegoat --exploit       # NodeGoat (after make nodegoat-prepare)
+uv run python -m proofpatch audit ../targets/vuln-express --patch     # demo app: SQL injection on POST /login
+uv run python -m proofpatch audit ../workdir/nodegoat --patch         # NodeGoat (after make nodegoat-prepare)
+# --exploit stops after the proof; --patch also fixes it and fires the same exploit again
 ```
 
 `--exploit` copies the repo into the run folder, builds it into a throwaway image, starts it (plus Mongo if the app uses it) on a fresh internal network, and tries the top exploitable findings (`--top`, default 3) until one is proven. Everything is removed afterwards.
 
 **What counts as proof.** The exploit plan names a *marker*: text that can appear in a response only if the payload ran, such as `pp1337` from `res.end('pp'+(7*191))`, or `admin` built by SQL from `char(97,100,109,105,110)`. A marker that appears anywhere in the request is rejected, so an app that echoes input cannot fake a proof. If no marker shows up, a small model judges the responses and logs; such results are labelled `judged`, never `marker`. A failed attempt is retried once with its evidence as feedback.
+
+**What counts as fixed.** The model returns the fix as exact search-and-replace edits (applied all-or-nothing, only inside the repo copy; the diff shown is generated from them) plus a *normal-use check*: an ordinary request to the same route and a marker for success, such as a real login. The check must pass on the original app first, or it is rejected. The patched copy is rebuilt in a fresh sandbox and the saved exploit is fired again, request for request. Fixed means both: the exploit's marker is gone, and the normal-use check still passes, so deleting the route does not count. Patching runs only for marker proofs; a `judged` proof has no marker to re-fire against.
+
+Limit: the re-fire replays the one exploit that worked. A fix that only blocks that payload would pass, so the prompt asks for the standard root-cause fix (parameterized queries, `parseInt` instead of `eval`), and the diff is always shown.
 
 ### OWASP NodeGoat (benchmark target)
 
@@ -104,6 +109,7 @@ docs/       Notes
 - 2026-12-15: NodeGoat + Mongo run under the sandbox rules (`make nodegoat-up`).
 - 2026-12-15: phase 1 CLI (ingest, map, triage, routing log): `cd backend && uv run python -m proofpatch audit <path-or-url>`. Offline tests: `cd backend && uv run pytest`.
 - 2026-12-15: exploit + verify in the sandbox (`--exploit`). Proven by marker on the demo app (SQL injection, POST /login) and on NodeGoat (server-side JS injection via `eval`, POST /contributions, after logging in as the seeded user1).
+- 2026-12-15: patch + re-prove (`--patch`). 5 of 5 full runs proven and fixed (3 on the demo app, 2 on NodeGoat; some needed their one retry). Fixes: parameterized query on the demo app; `eval` replaced with `parseInt(..., 10)` on NodeGoat, matching the fix NodeGoat's authors left in a comment.
 
 ## Prior work and AI disclosure
 

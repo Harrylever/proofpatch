@@ -1,0 +1,204 @@
+"""Step 6: Nexus Auto writes a minimal fix for a proven flaw; the patched copy is rebuilt and the
+same saved exploit plan is fired again.
+
+A patch counts as fixed only if both hold on the rebuilt app:
+  1. the exploit's marker is gone from every response (same requests, byte for byte), and
+  2. a normal-use check still passes, so "fixed" can't mean "the route was deleted".
+The normal-use check comes from the model with the fix, and must pass on the ORIGINAL app first;
+a check that fails before the patch proves nothing and is rejected.
+
+Edits are exact search-and-replace pairs rather than a model-written diff: they either apply
+cleanly or fail loudly. The diff shown to people is generated here with difflib.
+"""
+import difflib
+import json
+import re
+import shutil
+from pathlib import Path
+
+from .exploit import _json_obj, _summary, build_context, marker_hits, parse_plan, trim
+from .nexus import Nexus
+from .sandbox import Sandbox, SandboxError
+
+PATCH_TOKENS = 8000
+MAX_EDITS = 6
+LINE_PREFIX = re.compile(r"^\s*\d+  ", re.M)  # the "  42  " prefix our context excerpts carry
+
+SYSTEM = (
+    "You fix one proven security flaw in a Node.js/Express app with the smallest safe change. "
+    'Reply with ONLY a JSON object: {"edits": [{"file": string, "find": string, "replace": string}], '
+    '"explanation": string under 40 words, "check": {"steps": [...], "marker": string}}. '
+    '"find" is copied exactly from the code shown (without the line-number prefix) and must occur exactly '
+    "once in that file; keep it to the few lines that change. Fix the root cause the standard way "
+    "(parameterized queries, parseInt/Number instead of eval, input type checks), not by blocking one payload. "
+    "Keep the feature working for normal input and do not delete routes or add dependencies. "
+    '"check" proves the feature still works after the fix: request steps in the same format as the exploit '
+    "plan (method, path, headers, body, form; cookies carry over) doing NORMAL valid use of the same route, "
+    'and a "marker" that appears in the response when it works (for example the logged-in username). '
+    "The marker is required, at least 3 characters, and must not appear anywhere in the check's own requests, "
+    "keys included: pick text only the server produces, such as '\"role\":\"user\"' or a success message, "
+    "never a word like 'user' that also sits in a field name you send."
+)
+STRICT = " Output the JSON object only: no prose, no markdown fences."
+
+
+class PatchError(RuntimeError):
+    pass
+
+
+# edits ---------------------------------------------------------------------------------------
+def parse_patch(text: str) -> tuple[dict | None, str]:
+    v = _json_obj(text)
+    edits = v.get("edits")
+    if not isinstance(edits, list) or not edits:
+        return None, "reply had no edits list"
+    clean = []
+    for e in edits[:MAX_EDITS]:
+        if not isinstance(e, dict) or not all(isinstance(e.get(k), str) for k in ("file", "find", "replace")):
+            return None, "every edit needs string file, find and replace"
+        if not e["find"].strip():
+            return None, "an edit has an empty find"
+        clean.append({"file": e["file"].removeprefix("./"),
+                      "find": e["find"], "replace": e["replace"]})
+    check_raw = v.get("check") if isinstance(v.get("check"), dict) else {}
+    check, problem = parse_plan(json.dumps(check_raw))
+    if check is None:
+        return None, f"normal-use check unusable: {problem}"
+    return {"edits": clean, "explanation": str(v.get("explanation", ""))[:300], "check": check}, ""
+
+
+def _safe(root: Path, rel: str) -> Path:
+    p = (root / rel).resolve()
+    if not p.is_relative_to(root.resolve()) or not p.is_file():
+        raise PatchError(f"edit names a file that is not in the repo: {rel}")
+    return p
+
+
+def _indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+def _reindented(cur: str, find: str, replace: str) -> str | None:
+    """Fallback when the find text is right but its indentation isn't (models misread indentation
+    next to our line-number prefixes): match line by line ignoring leading whitespace, only if
+    exactly one block matches, and shift the replacement to the file's real indentation."""
+    key = [line.strip() for line in find.strip("\n").split("\n")]
+    lines = cur.split("\n")
+    hits = [i for i in range(len(lines) - len(key) + 1)
+            if [line.strip() for line in lines[i:i + len(key)]] == key]
+    if len(hits) != 1:
+        return None
+    i = hits[0]
+    have, want = _indent(find.strip("\n").split("\n")[0]), _indent(lines[i])
+    new = [want + r[len(have):] if r.startswith(have) else r for r in replace.strip("\n").split("\n")]
+    return "\n".join(lines[:i] + new + lines[i + len(key):])
+
+
+def apply_edits(root: Path, edits: list[dict]) -> dict[str, tuple[str, str]]:
+    """Apply in memory first, write only if every edit applies. Returns {file: (before, after)}."""
+    texts: dict[str, tuple[str, str]] = {}
+    for e in edits:
+        p = _safe(root, e["file"])
+        before, cur = texts.get(e["file"], (p.read_text(), p.read_text()))
+        find, replace = e["find"], e["replace"]
+        if cur.count(find) != 1 and cur.count(LINE_PREFIX.sub("", find)) == 1:
+            find, replace = LINE_PREFIX.sub("", find), LINE_PREFIX.sub("", replace)  # model kept our prefixes
+        n = cur.count(find)
+        if n == 1:
+            texts[e["file"]] = (before, cur.replace(find, replace, 1))
+        elif n == 0 and (fixed := _reindented(cur, LINE_PREFIX.sub("", find), LINE_PREFIX.sub("", replace))):
+            texts[e["file"]] = (before, fixed)
+        else:
+            raise PatchError(f"{e['file']}: the find text occurs {n} times, it must occur exactly once "
+                             "(copy it exactly, including indentation)")
+    for rel, (_, after) in texts.items():
+        _safe(root, rel).write_text(after)
+    return texts
+
+
+def unified_diff(texts: dict[str, tuple[str, str]]) -> str:
+    return "".join(
+        "".join(difflib.unified_diff(b.splitlines(keepends=True), a.splitlines(keepends=True),
+                                     fromfile=f"a/{rel}", tofile=f"b/{rel}"))
+        for rel, (b, a) in texts.items())
+
+
+# run -----------------------------------------------------------------------------------------
+def _prompt(finding: dict, proven: dict, context: str, feedback: str) -> str:
+    plan = proven["plan"]
+    steps = "\n".join(f"{i + 1}. {s['method']} {s['path']} body={s['body']!r}" for i, s in enumerate(plan["steps"]))
+    return (f"Proven flaw: {finding.get('vuln_type')} on {finding['path']['method']} {finding['path']['route']}\n"
+            f"Exploit that worked (its marker {plan['marker']!r} appeared in the response):\n{steps}\n"
+            f"Why it works: {plan['explanation']}\n\n{context[:9000]}"
+            + (f"\n\nYour previous fix did not hold:\n{feedback}" if feedback else ""))
+
+
+def _passes(responses: list[dict], marker: str) -> bool:
+    return bool(marker_hits(responses, marker))
+
+
+def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nexus, src: Path,
+                      files: list[str], work: Path, attempts: int = 2) -> dict:
+    """`original` must still be up (the normal-use check is validated against it). Each attempt
+    patches a fresh copy of `src` in `work/patched`, rebuilds it, and fires the same exploit."""
+    plan = proven["plan"]
+    context = build_context(finding["path"], src, files)
+    record: dict = {"finding_id": proven["finding_id"], "fixed": False, "attempts": []}
+    feedback = ""
+    for n in range(attempts):
+        prompt = _prompt(finding, proven, context, feedback)
+        raw = nexus.chat("patch", SYSTEM, prompt, max_tokens=PATCH_TOKENS, reasoning_effort="medium")
+        fix, problem = parse_patch(raw)
+        if fix is None:
+            raw = nexus.chat("patch_retry", SYSTEM + STRICT, prompt + f"\n\nProblem with your last reply: {problem}",
+                             max_tokens=PATCH_TOKENS, reasoning_effort="medium")
+            fix, problem = parse_patch(raw)
+        att: dict = {"n": n + 1, "explanation": fix and fix["explanation"], "problem": problem or None}
+        record["attempts"].append(att)
+        if fix is None:
+            feedback = f"Your reply was unusable: {problem}"
+            continue
+        att["check"] = fix["check"]
+        att["edits"] = fix["edits"]  # kept even if they fail to apply, so a failed run can be read later
+        # the normal-use check has to pass on the unpatched app, or it can't vouch for the patched one
+        if not original.running():
+            original.restart()
+        before = original.fire(fix["check"]["steps"])
+        att["check_before"] = trim(before, fix["check"]["marker"])
+        if not _passes(before, fix["check"]["marker"]):
+            att["problem"] = "normal-use check fails on the original app"
+            feedback = (f"Your normal-use check failed on the ORIGINAL app (marker {fix['check']['marker']!r} "
+                        f"not found), so it proves nothing. Responses:\n{_summary(before)}")
+            continue
+        patched = work / "patched"
+        if patched.exists():
+            shutil.rmtree(patched)
+        shutil.copytree(src, patched)
+        try:
+            texts = apply_edits(patched, fix["edits"])
+        except PatchError as e:
+            att["problem"] = str(e)
+            feedback = f"Your edits could not be applied: {e}"
+            continue
+        att["diff"] = unified_diff(texts)
+        try:
+            with Sandbox(patched, original.spec) as sb:
+                exploit_after = sb.fire(plan["steps"])
+                check_after = sb.fire(fix["check"]["steps"])
+                att["logs_after"] = sb.logs()
+        except SandboxError as e:  # e.g. the patch broke the build or the app no longer starts
+            att["problem"] = f"patched app did not run: {e}"
+            feedback = f"The patched app did not build or start: {e}"
+            continue
+        att["exploit_blocked"] = not marker_hits(exploit_after, plan["marker"])
+        att["still_works"] = _passes(check_after, fix["check"]["marker"])
+        att["exploit_after"] = trim(exploit_after, plan["marker"])
+        att["check_after"] = trim(check_after, fix["check"]["marker"])
+        if att["exploit_blocked"] and att["still_works"]:
+            record.update(fixed=True, diff=att["diff"], explanation=fix["explanation"])
+            break
+        feedback = ("The exploit marker still appeared after your fix.\n" if not att["exploit_blocked"] else "") + \
+                   ("Normal use broke after your fix (check marker missing).\n" if not att["still_works"] else "") + \
+                   f"Exploit responses after the fix:\n{_summary(exploit_after)}\n" \
+                   f"Check responses after the fix:\n{_summary(check_after)}"
+    return record
