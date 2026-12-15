@@ -1,0 +1,273 @@
+"""Step 5 (plain code): build the target from a copy of its source, run it under the sandbox
+rules, fire a request plan from a probe container on the same internal network, collect evidence.
+
+Sandbox rules: internal Docker network (no internet, nothing published to the host), memory
+caps, read-only root filesystems with tmpfs scratch, all capabilities dropped, no new
+privileges, pid limits, and a hard timeout on every probe. The source copy, not the user's
+checkout, is what gets built, so the patch step can edit it freely.
+"""
+import json
+import re
+import shutil
+import subprocess
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PROBE_IMG = "node:22-slim"
+HARDEN = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256"]
+PROBE_TIMEOUT_S = 60
+COPY_SKIP = shutil.ignore_patterns("node_modules", ".git", ".next", "coverage", "dist")
+
+DEFAULT_DOCKERFILE = """FROM node:22-slim
+WORKDIR /app
+COPY package*.json ./
+RUN npm install --omit=dev --no-audit --no-fund
+COPY . .
+USER node
+CMD ["npm", "start"]
+"""
+
+
+class SandboxError(RuntimeError):
+    pass
+
+
+@dataclass
+class Service:
+    name: str
+    image: str
+    alias: str
+    args: list[str] = field(default_factory=list)
+    ready_cmd: list[str] = field(default_factory=list)  # docker exec check, retried until it passes
+
+
+@dataclass
+class TargetSpec:
+    """How to run one target. `notes` go to the exploit prompt (seeded accounts and the like)."""
+    label: str
+    port: int
+    health_path: str = "/"
+    env: dict[str, str] = field(default_factory=dict)
+    cmd: list[str] = field(default_factory=list)  # empty: the image's own CMD
+    services: list[Service] = field(default_factory=list)
+    notes: str = ""
+
+    @property
+    def base_url(self) -> str:
+        return f"http://target:{self.port}"
+
+
+MONGO = Service(
+    name="mongo", image="mongo:4.4", alias="mongo",
+    args=["--memory", "512m", *HARDEN, "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "CHOWN",
+          "--cap-add", "DAC_OVERRIDE", "--read-only", "--tmpfs", "/data/db:uid=999,gid=999",
+          "--tmpfs", "/data/configdb:uid=999,gid=999", "--tmpfs", "/tmp"],
+    ready_cmd=["mongo", "--quiet", "--eval", "db.runCommand({ping:1}).ok"],
+)
+
+
+def _pkg(root: Path) -> dict:
+    try:
+        return json.loads((root / "package.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _guess_port(root: Path) -> int:
+    df = root / "Dockerfile"
+    if df.exists() and (m := re.search(r"^EXPOSE\s+(\d+)", df.read_text(), re.M)):
+        return int(m.group(1))
+    for f in ("server.js", "app.js", "index.js", "bin/www"):
+        p = root / f
+        if p.exists() and (m := re.search(r"(?:listen\(|PORT\s*\|\|\s*)(\d{4,5})", p.read_text(errors="replace"))):
+            return int(m.group(1))
+    return 3000
+
+
+def detect_spec(root: Path) -> TargetSpec:
+    """Known benchmark targets get a profile; anything else gets a generic Node profile."""
+    pkg = _pkg(root)
+    deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+    if pkg.get("name") == "owasp-nodejs-goat":
+        return TargetSpec(
+            label="nodegoat", port=4000, health_path="/login",
+            env={"MONGODB_URI": "mongodb://mongo:27017/nodegoat"},
+            cmd=["sh", "-c", "node artifacts/db-reset.js && exec node server.js"],
+            services=[MONGO],
+            notes=("The database is seeded with NodeGoat's own data. Test account: userName=user1, "
+                   "password=User1_123 (log in with POST /login as a form, which sets a session cookie "
+                   "and redirects to /dashboard). Forms are urlencoded. Cookies carry over between steps."),
+        )
+    services, env = [], {}
+    if "mongodb" in deps or "mongoose" in deps:
+        services.append(MONGO)
+        env = {k: "mongodb://mongo:27017/app" for k in ("MONGODB_URI", "MONGO_URL", "MONGO_URI", "DATABASE_URL")}
+    return TargetSpec(label=pkg.get("name") or root.name, port=_guess_port(root), env=env, services=services,
+                      health_path="/health" if "'/health'" in _read(root / "server.js") else "/")
+
+
+def _read(p: Path) -> str:
+    try:
+        return p.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def copy_source(root: Path, dest: Path) -> Path:
+    """Copy the repo (without node_modules/.git) to where it can be built and later patched."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(root, dest, ignore=COPY_SKIP)
+    return dest
+
+
+def _docker(*args: str, timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess:
+    r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+    if check and r.returncode != 0:
+        raise SandboxError(f"docker {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r
+
+
+# The probe runs the plan step by step with a cookie jar, never follows redirects (so a login's
+# Set-Cookie is kept), and prints one JSON line per step.
+PROBE_JS = r"""
+const plan = JSON.parse(process.env.PLAN);
+const jar = {};
+const cookie = () => Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ');
+(async () => {
+  for (const s of plan.steps) {
+    const headers = {};  // lower-cased so a model's Content-Type can't duplicate ours
+    for (const [k, v] of Object.entries(s.headers || {})) headers[k.toLowerCase()] = v;
+    let body;
+    if (s.body !== undefined && s.body !== null) {
+      if (s.form && typeof s.body === 'object') {
+        body = new URLSearchParams(s.body).toString();
+        headers['content-type'] = 'application/x-www-form-urlencoded';
+      } else if (typeof s.body === 'object') {
+        body = JSON.stringify(s.body);
+        headers['content-type'] = headers['content-type'] || 'application/json';
+      } else body = String(s.body);
+    }
+    if (Object.keys(jar).length) headers.cookie = cookie();
+    const out = { method: s.method || 'GET', path: s.path };
+    try {
+      const r = await fetch(plan.base + s.path, { method: out.method, headers, body, redirect: 'manual',
+                                                  signal: AbortSignal.timeout(15000) });
+      for (const c of r.headers.getSetCookie()) { const [kv] = c.split(';'); const i = kv.indexOf('=');
+        jar[kv.slice(0, i).trim()] = kv.slice(i + 1).trim(); }
+      out.status = r.status; out.location = r.headers.get('location');
+      out.body = (await r.text()).slice(0, 4000);
+    } catch (e) { out.error = String(e && e.message || e); }
+    console.log(JSON.stringify(out));
+  }
+})();
+"""
+
+
+class Sandbox:
+    """Context manager: `with Sandbox(src_dir, spec) as sb: sb.fire(plan)`. Always torn down."""
+
+    def __init__(self, src: Path, spec: TargetSpec, tag: str | None = None):
+        self.src, self.spec = src, spec
+        self.id = tag or uuid.uuid4().hex[:8]
+        self.net = f"pp-net-{self.id}"
+        self.app = f"pp-app-{self.id}"
+        self.image = f"proofpatch/run:{spec.label.lower().replace('/', '-')[:40]}-{self.id}"
+        self.containers: list[str] = []
+        self.build_log = ""
+
+    # lifecycle -------------------------------------------------------------------------------
+    def build(self) -> None:
+        if not (self.src / "Dockerfile").exists():
+            (self.src / "Dockerfile").write_text(DEFAULT_DOCKERFILE)
+        r = _docker("build", "-q", "-t", self.image, str(self.src), timeout=600, check=False)
+        self.build_log = (r.stdout + r.stderr)[-2000:]
+        if r.returncode != 0:
+            raise SandboxError(f"image build failed: {self.build_log[-400:]}")
+
+    def up(self) -> "Sandbox":
+        self.build()
+        _docker("network", "create", "--internal", self.net)
+        for svc in self.spec.services:
+            name = f"pp-{svc.name}-{self.id}"
+            _docker("run", "-d", "--name", name, "--network", self.net, "--network-alias", svc.alias,
+                    *svc.args, svc.image)
+            self.containers.append(name)
+            if svc.ready_cmd:
+                self._wait(lambda n=name, c=svc.ready_cmd: _docker("exec", n, *c, check=False, timeout=15).returncode == 0,
+                           f"{svc.name} did not become ready")
+        env = [a for k, v in self.spec.env.items() for a in ("-e", f"{k}={v}")]
+        _docker("run", "-d", "--name", self.app, "--network", self.net, "--network-alias", "target",
+                "--memory", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp", *env,
+                self.image, *self.spec.cmd)
+        self.containers.append(self.app)
+        self._wait_healthy()
+        return self
+
+    def _wait_healthy(self) -> None:
+        health = {"base": self.spec.base_url, "steps": [{"method": "GET", "path": self.spec.health_path}]}
+        self._wait(lambda: any("status" in s for s in self._probe(health, timeout=20)),
+                   "target did not answer its health check")
+
+    def down(self) -> None:
+        for c in reversed(self.containers):
+            _docker("rm", "-f", c, check=False)
+        self.containers.clear()
+        _docker("network", "rm", self.net, check=False)
+        _docker("rmi", "-f", self.image, check=False)
+
+    def __enter__(self) -> "Sandbox":
+        try:
+            return self.up()
+        except Exception:
+            self.down()
+            raise
+
+    def __exit__(self, *exc) -> None:
+        self.down()
+
+    # use ---------------------------------------------------------------------------------------
+    def fire(self, steps: list[dict]) -> list[dict]:
+        return self._probe({"base": self.spec.base_url, "steps": steps})
+
+    def restart(self) -> None:
+        _docker("start", self.app)
+        self._wait_healthy()
+
+    def logs(self, tail: int = 60) -> str:
+        r = _docker("logs", "--tail", str(tail), self.app, check=False)
+        return (r.stdout + r.stderr)[-4000:]
+
+    def running(self) -> bool:
+        r = _docker("inspect", "-f", "{{.State.Running}}", self.app, check=False)
+        return r.stdout.strip() == "true"
+
+    # internals ---------------------------------------------------------------------------------
+    def _probe(self, plan: dict, timeout: int = PROBE_TIMEOUT_S) -> list[dict]:
+        try:
+            r = subprocess.run(
+                ["docker", "run", "--rm", "--network", self.net, "--memory", "128m", *HARDEN, "--read-only",
+                 "-e", "PLAN=" + json.dumps(plan), PROBE_IMG, "node", "-e", PROBE_JS],
+                capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return [{"error": f"probe timed out after {timeout}s"}]
+        out = []
+        for line in r.stdout.splitlines():
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+        if not out and r.returncode != 0:
+            out.append({"error": r.stderr.strip()[-300:]})
+        return out
+
+    @staticmethod
+    def _wait(ok, msg: str, seconds: int = 60) -> None:
+        end = time.time() + seconds
+        while time.time() < end:
+            if ok():
+                return
+            time.sleep(1)
+        raise SandboxError(msg)

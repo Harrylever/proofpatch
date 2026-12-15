@@ -4,7 +4,7 @@
 
 Entry for the Fireworks Ultra-fast Buildathon, Indie track, open-weight-only model option.
 
-> Status: setup only. Pipeline code starts at kickoff (see [Build log](#build-log)).
+> Status: steps 1 to 5 run from the command line (ingest, map, triage, exploit, verify in the sandbox). Patch, report and the web page are next. See [Build log](#build-log).
 
 ## Why
 
@@ -48,6 +48,18 @@ make smoke                 # runs the demo target under sandbox rules, fires a n
 make nexus                 # one prompt to model="auto", prints which model answered
 ```
 
+### Audit and prove from the command line
+
+```bash
+cd backend
+uv run python -m proofpatch audit ../targets/vuln-express --exploit   # demo app: SQL injection on POST /login
+uv run python -m proofpatch audit ../workdir/nodegoat --exploit       # NodeGoat (after make nodegoat-prepare)
+```
+
+`--exploit` copies the repo into the run folder, builds it into a throwaway image, starts it (plus Mongo if the app uses it) on a fresh internal network, and tries the top exploitable findings (`--top`, default 3) until one is proven. Everything is removed afterwards.
+
+**What counts as proof.** The exploit plan names a *marker*: text that can appear in a response only if the payload ran, such as `pp1337` from `res.end('pp'+(7*191))`, or `admin` built by SQL from `char(97,100,109,105,110)`. A marker that appears anywhere in the request is rejected, so an app that echoes input cannot fake a proof. If no marker shows up, a small model judges the responses and logs; such results are labelled `judged`, never `marker`. A failed attempt is retried once with its evidence as feedback.
+
 ### OWASP NodeGoat (benchmark target)
 
 ```bash
@@ -86,8 +98,9 @@ docs/       Notes
 ## Build log
 
 - 2026-12-14: repo created, toolchain and demo target set up.
-- 2026-12-16: NodeGoat + Mongo run under the sandbox rules (`make nodegoat-up`).
+- 2026-12-15: NodeGoat + Mongo run under the sandbox rules (`make nodegoat-up`).
 - 2026-12-15: phase 1 CLI (ingest, map, triage, routing log): `cd backend && uv run python -m proofpatch audit <path-or-url>`. Offline tests: `cd backend && uv run pytest`.
+- 2026-12-15: exploit + verify in the sandbox (`--exploit`). Proven by marker on the demo app (SQL injection, POST /login) and on NodeGoat (server-side JS injection via `eval`, POST /contributions, after logging in as the seeded user1).
 
 ## Prior work and AI disclosure
 
