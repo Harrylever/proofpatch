@@ -12,7 +12,7 @@ Small teams ship with no security review, and scanners bury them in warnings nob
 
 ## The demo flow
 
-1. Paste the URL of a small vulnerable Express app.
+1. Paste the URL of a small vulnerable Express app (or paste code in the "Paste code" tab).
 2. Steps stream live beside a routing trace naming the model Nexus Auto picked for every call.
 3. **Map** lists routes and risky calls with file and line.
 4. **Triage** ranks the paths; the top finding moves on.
@@ -32,7 +32,9 @@ Small teams ship with no security review, and scanners bury them in warnings nob
 | 6 Patch | Minimal diff, rebuild, re-fire | Fireworks Nexus Auto |
 | 7 Report | Plain-language summary | Fireworks Nexus Auto |
 
-Each model step is its own call to `model="auto"`; the app logs the response's `model` field per step and shows it in the trace panel. Stack: Next.js UI, Python FastAPI worker, server-sent events, one JSON file per run in `runs/`. No database.
+Each model step is its own call to `model="auto"`; the app logs the response's `model` field per step and shows it in the trace panel. Stack: Next.js UI with Tailwind and shadcn/ui, Python FastAPI worker, server-sent events, one JSON file per run in `runs/`. No database.
+
+**Where proof happens.** Only runs on a machine with Docker (the author's laptop, and the demo video) reach the sandbox. Pasted code is saved as a one-file repo and goes through map, triage and exploit reasoning; a snippet is not a runnable app, so its findings show as "found, not yet proven". A public try-it link, if deployed, runs the same reasoning-only flow on a server with no Docker, never strangers' code, and shows a gallery of saved laptop runs that carry full sandbox proof.
 
 ## Setup
 
@@ -83,12 +85,13 @@ Targets run on an internal Docker network with no internet access and no ports p
 - Route discovery is by origin, not name (`express()`, `express.Router()`, aliases, imports, exports, mounts with full URL paths, `.route()` chains, `http(s).createServer`, environment checks). Routes in functions that receive a router as a parameter are found at low confidence until tier 2 lands. Pattern tests: `backend/tests/route_repo/`.
 - The map follows `require()` and `new Class(db)` one hop into data-access methods; deeper flows are not traced.
 - Public repos only; the patch is shown as a diff, not opened as a pull request.
+- Pasted code and the public link are never run: their findings are "found, not yet proven". The public link also has the same file cap and a few runs an hour per visitor, and keeps the Nexus key on the server.
 
 ## Repo layout
 
 ```
 backend/    FastAPI worker + pipeline (Python)
-frontend/   Next.js UI
+frontend/   Next.js UI (Tailwind, shadcn/ui)
 targets/    Deliberately vulnerable demo apps (never deploy)
 scripts/    Setup and smoke-check scripts
 runs/       Per-run JSON output (git-ignored)
@@ -109,7 +112,7 @@ docs/       Notes
 
 ## Credits
 
-Libraries: FastAPI, Uvicorn, sse-starlette, httpx, docker (Python SDK), tree-sitter, tree-sitter-javascript, python-dotenv, pydantic, Next.js, React, Express, better-sqlite3.
+Libraries: FastAPI, Uvicorn, sse-starlette, httpx, docker (Python SDK), tree-sitter, tree-sitter-javascript, python-dotenv, pydantic, Next.js, React, Tailwind CSS, shadcn/ui, Express, better-sqlite3.
 Models: served via Fireworks Nexus Auto (the actual model names seen in traces will be listed here after kickoff).
 Infrastructure: Docker, Node.js, Python, uv, MongoDB.
 Benchmark target: [OWASP NodeGoat](https://github.com/OWASP/NodeGoat) (Apache-2.0), cloned at run time, not included in this repo.
