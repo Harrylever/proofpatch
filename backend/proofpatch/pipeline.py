@@ -1,0 +1,159 @@
+"""The 7-step run, shared by the CLI and the web worker.
+
+`emit(event, **data)` is called as the run progresses; the worker streams these to the page:
+  step    {step, status: start|done|skipped|error, ...summary}
+  model   one Nexus call: {step, model, latency_s, finish_reason, tokens} or {step, error}
+  attempt one exploit / verify / patch / re-prove attempt (see exploit.prove, patch.patch_and_reprove)
+Modes: "full" proves in the Docker sandbox and patches; "reason" (pasted code, public worker) stops
+after writing an exploit plan for the top lead, which is shown but never run.
+"""
+import json
+import time
+from pathlib import Path
+
+from .config import Settings
+from .exploit import plan_only, prove
+from .ingest import IngestResult, collect_files, ingest, save_paste
+from .mapper import map_repo
+from .nexus import Nexus, NexusError
+from .patch import patch_and_reprove
+from .report import build_report
+from .sandbox import Sandbox, SandboxError, copy_source, detect_spec
+from .standards import tags_for
+from .triage import triage
+
+MODES = ("full", "reason")
+
+
+def _quiet(*_a, **_k) -> None:
+    pass
+
+
+def finding_card(f: dict) -> dict:
+    """What the page needs to draw one finding before any proof exists."""
+    p = f["path"]
+    lines = p.get("lines") or [p["sink"]["line"]]
+    return {"id": p["id"], "route": f"{p['method']} {p['route']}", "kind": p["sink"]["kind"],
+            "where": f"{p['sink'].get('file') or p['file']}:{','.join(map(str, lines))}",
+            "call": p["sink"]["call"], "via": p.get("via") or None, "score": f["score"],
+            "exploitable": f["exploitable"], "parsed": f["parsed"], "vuln_type": f["vuln_type"],
+            "reason": f["reason"], "tags": tags_for(p["sink"]["kind"]) if f["exploitable"] else None}
+
+
+def model_row(row: dict) -> dict:
+    keep = {k: row.get(k) for k in ("step", "model", "latency_s", "finish_reason", "error", "attempt")}
+    keep["tokens"] = (row.get("usage") or {}).get("total_tokens")
+    return {k: v for k, v in keep.items() if v is not None}
+
+
+def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
+          exploit: bool = True, patch: bool = True, top: int = 3, nexus: Nexus | None = None,
+          run_dir: Path | None = None, emit=_quiet) -> dict:
+    """Run the pipeline on a repo (`src`: local path or public GitHub URL) or on pasted `code`."""
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}")
+    run_dir = run_dir or settings.runs_dir / time.strftime("%Y%m%d-%H%M%S")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    nexus = nexus or Nexus(settings, log_path=run_dir / "routing.jsonl")
+    nexus.on_call = lambda row: emit("model", **model_row(row))
+    source = src if code is None else "pasted code"
+
+    emit("step", step="ingest", status="start", source=source)
+    ing: IngestResult = (collect_files(save_paste(code, run_dir / "work"), settings.max_files) if code is not None
+                         else ingest(src, run_dir / "work", settings.max_files))
+    emit("step", step="ingest", status="done", files=len(ing.files), truncated=ing.truncated)
+
+    emit("step", step="map", status="start")
+    paths = map_repo(ing.root, ing.files)
+    emit("step", step="map", status="done", candidates=len(paths),
+         routes=sorted({f"{p.method} {p.route}" for p in paths}))
+
+    emit("step", step="triage", status="start", limit=settings.max_triage)
+    ranked = triage(paths, nexus, settings.max_triage) if paths else []
+    emit("step", step="triage", status="done", findings=[finding_card(f) for f in ranked])
+
+    result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
+              "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
+    if exploit and mode == "full":
+        result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit)
+    elif exploit:
+        result["exploit"] = plan_leads(ranked, ing, nexus, emit)
+    else:
+        for s in ("exploit", "verify", "patch"):
+            emit("step", step=s, status="skipped", reason="not requested")
+
+    emit("step", step="report", status="start")
+    report = build_report(result, nexus)
+    (run_dir / "report.md").write_text(report["markdown"])
+    result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
+    emit("step", step="report", status="done", markdown=report["markdown"], prose=report["prose"],
+         prose_by=report["prose_by"])
+    (run_dir / "result.json").write_text(json.dumps(result, indent=2))
+    return result
+
+
+def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet) -> dict:
+    """Reasoning-only: a proposed proof for the top lead, never run."""
+    leads = [f for f in ranked if f["parsed"] and f["exploitable"]]
+    out: dict = {"mode": "reason", "sandbox": None, "tried": [], "proven": None, "planned": []}
+    emit("step", step="exploit", status="start", mode="reason")
+    if leads:
+        try:
+            out["planned"].append(plan_only(leads[0], nexus, ing.root, ing.files, emit))
+        except NexusError as e:
+            out["error"] = f"NexusError: {e}"
+    else:
+        out["error"] = "no finding was rated exploitable"
+    emit("step", step="exploit", status="done", mode="reason", planned=len(out["planned"]), error=out.get("error"))
+    for s in ("verify", "patch"):
+        emit("step", step=s, status="skipped", reason="no sandbox in this mode: findings stay \"found, not yet proven\"")
+    return out
+
+
+def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: Path, top: int,
+                 patch: bool = False, emit=_quiet) -> dict:
+    """Try the top `top` exploitable findings in one sandbox; stop at the first one proven. With
+    `patch`, fix it while the original app is still up (its normal-use check is validated there)."""
+    targets = [f for f in ranked if f["parsed"] and f["exploitable"]][:top]
+    out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None}
+    if not targets:
+        out["error"] = "no finding was rated exploitable"
+        for s in ("exploit", "verify", "patch"):
+            emit("step", step=s, status="skipped", reason=out["error"])
+        return out
+    src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
+    spec = detect_spec(src)
+    out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services]}
+    step = "exploit"
+    try:
+        emit("step", step="exploit", status="start", sandbox=out["sandbox"], trying=[f["path"]["id"] for f in targets])
+        with Sandbox(src, spec) as sb:
+            emit("step", step="verify", status="start", note="target is up in the sandbox")
+            for f in targets:
+                rec = prove(f, sb, nexus, src, ing.files, emit=emit)
+                out["tried"].append(rec)
+                if rec["confirmed"]:
+                    out["proven"] = rec
+                    break
+            emit("step", step="exploit", status="done", tried=len(out["tried"]))
+            emit("step", step="verify", status="done", proven=bool(out["proven"]),
+                 proof=out["proven"] and out["proven"]["proof"],
+                 finding_id=out["proven"] and out["proven"]["finding_id"])
+            step = "patch"
+            if not patch:
+                emit("step", step="patch", status="skipped", reason="not requested")
+            elif not out["proven"]:
+                emit("step", step="patch", status="skipped", reason="nothing was proven")
+            elif out["proven"]["proof"] != "marker":
+                out["patch"] = {"skipped": "proof was judged, so there is no marker to re-fire against"}
+                emit("step", step="patch", status="skipped", reason=out["patch"]["skipped"])
+            else:
+                emit("step", step="patch", status="start")
+                f = next(f for f in targets if f["path"]["id"] == out["proven"]["finding_id"])
+                out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work", emit=emit)
+                emit("step", step="patch", status="done", fixed=out["patch"]["fixed"], diff=out["patch"].get("diff"),
+                     explanation=out["patch"].get("explanation"))
+    except (SandboxError, NexusError) as e:  # recorded, so the run file and report are still written
+        out["error"] = f"{type(e).__name__}: {e}"
+        emit("step", step=step, status="error", error=out["error"])
+    return out

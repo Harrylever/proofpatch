@@ -3,70 +3,34 @@ Usage: python -m proofpatch audit <path-or-url> [--exploit] [--patch] [--top N]"
 import argparse
 import json
 import sys
-import time
 from pathlib import Path
 
+from . import pipeline
 from .config import Settings
-from .exploit import prove, visible
-from .ingest import ingest
-from .mapper import map_repo
-from .nexus import Nexus, NexusError
-from .patch import patch_and_reprove
-from .report import build_report
-from .sandbox import Sandbox, SandboxError, copy_source, detect_spec
-from .triage import triage
+from .exploit import visible
+from .nexus import Nexus
 
 
 def audit(src: str, settings: Settings, nexus: Nexus | None = None, run_dir: Path | None = None,
-          exploit: bool = False, top: int = 3, patch: bool = False) -> dict:
-    run_dir = run_dir or settings.runs_dir / time.strftime("%Y%m%d-%H%M%S")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    ing = ingest(src, run_dir / "work", settings.max_files)
-    paths = map_repo(ing.root, ing.files)
-    nexus = nexus or Nexus(settings, log_path=run_dir / "routing.jsonl")
-    ranked = triage(paths, nexus, settings.max_triage) if paths else []
-    result = {"source": src, "files": len(ing.files), "truncated": ing.truncated,
-              "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
-    if exploit:
-        result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch)
-    report = build_report(result, nexus)
-    (run_dir / "report.md").write_text(report["markdown"])
-    result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
-    (run_dir / "result.json").write_text(json.dumps(result, indent=2))
-    return result
-
-
-def run_exploits(ranked: list[dict], ing, nexus: Nexus, run_dir: Path, top: int, patch: bool = False) -> dict:
-    """Try the top `top` exploitable findings in one sandbox; stop at the first one proven. With
-    `patch`, fix it while the original app is still up (its normal-use check is validated there)."""
-    targets = [f for f in ranked if f["parsed"] and f["exploitable"]][:top]
-    out = {"sandbox": None, "tried": [], "proven": None}
-    if not targets:
-        out["error"] = "no finding was rated exploitable"
-        return out
-    src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
-    spec = detect_spec(src)
-    out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services]}
-    try:
-        with Sandbox(src, spec) as sb:
-            for f in targets:
-                rec = prove(f, sb, nexus, src, ing.files)
-                out["tried"].append(rec)
-                if rec["confirmed"]:
-                    out["proven"] = rec
-                    break
-            if patch and out["proven"]:
-                if out["proven"]["proof"] != "marker":
-                    out["patch"] = {"skipped": "proof was judged, so there is no marker to re-fire against"}
-                else:
-                    f = next(f for f in targets if f["path"]["id"] == out["proven"]["finding_id"])
-                    out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work")
-    except (SandboxError, NexusError) as e:  # recorded, so the run file and report are still written
-        out["error"] = f"{type(e).__name__}: {e}"
-    return out
+          exploit: bool = False, top: int = 3, patch: bool = False, mode: str = "full", code: str | None = None) -> dict:
+    """CLI defaults: map and triage only unless --exploit / --patch / --mode reason ask for more."""
+    return pipeline.audit(src, settings, code=code, mode=mode, exploit=exploit or patch or mode == "reason",
+                          patch=patch, top=top, nexus=nexus, run_dir=run_dir)
 
 
 def render_exploit(ex: dict) -> list[str]:
+    if ex.get("mode") == "reason":
+        out = ["No sandbox in this mode: findings stay \"found, not yet proven\"."]
+        if ex.get("error"):
+            out.append(f"  error: {ex['error']}")
+        for rec in ex.get("planned", []):
+            if rec["plan"]:
+                out.append(f"  proposed proof for {rec['finding_id']} (not run), marker {rec['plan']['marker']!r}:")
+                out += [f"    {s['method']} {s['path']} {json.dumps(s['body'])[:160] if s['body'] is not None else ''}"
+                        for s in rec["plan"]["steps"]]
+            else:
+                out.append(f"  no usable plan for {rec['finding_id']}: {rec['problem']}")
+        return out
     out = [f"Sandbox: {ex['sandbox']['target']} at {ex['sandbox']['base_url']}" if ex.get("sandbox") else "Sandbox: not started"]
     if ex.get("error"):
         out.append(f"  error: {ex['error']}")
@@ -144,12 +108,18 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="proofpatch")
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("audit", help="audit a local path or public GitHub URL")
-    a.add_argument("source")
+    a.add_argument("source", help="local path, public GitHub URL (a /tree/<branch>/<folder> URL works), "
+                                   "or - to read pasted code from stdin")
     a.add_argument("--exploit", action="store_true", help="prove the top findings in the Docker sandbox")
     a.add_argument("--top", type=int, default=3, help="how many exploitable findings to try (default 3)")
     a.add_argument("--patch", action="store_true", help="fix the proven flaw and re-fire the same exploit (implies --exploit)")
+    a.add_argument("--mode", choices=pipeline.MODES, default="full",
+                   help="reason: no sandbox; write a proposed proof for the top lead and stop (pasted code always uses this)")
     args = ap.parse_args(argv)
-    print(render(audit(args.source, Settings.load(), exploit=args.exploit or args.patch, top=args.top, patch=args.patch)))
+    code = sys.stdin.read() if args.source == "-" else None
+    mode = "reason" if code is not None else args.mode
+    print(render(audit(None if code is not None else args.source, Settings.load(), exploit=args.exploit,
+                       top=args.top, patch=args.patch, mode=mode, code=code)))
     return 0
 
 

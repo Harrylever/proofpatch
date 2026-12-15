@@ -51,7 +51,12 @@ def build_facts(result: dict) -> dict:
     proven = ex.get("proven")
     findings = result["findings"]
     facts: dict = {"source": result["source"], "files": result["files"], "candidates": result["candidates"],
-                   "triaged": result["triaged"], "sandbox": ex.get("sandbox"), "proven": None, "others": []}
+                   "triaged": result["triaged"], "sandbox": ex.get("sandbox"), "proven": None, "others": [],
+                   "mode": result.get("mode", "full"), "planned": []}
+    for rec in ex.get("planned", []):
+        if rec.get("plan"):
+            facts["planned"].append({"finding_id": rec["finding_id"], "steps": [_step_text(s) for s in rec["plan"]["steps"]],
+                                     "marker": rec["plan"]["marker"], "attack_idea": rec["plan"]["explanation"]})
     proven_id = proven and proven["finding_id"]
     for f in findings:
         p = f["path"]
@@ -184,6 +189,16 @@ def to_markdown(report: dict) -> str:
         elif pt:
             out += ["### Fix", "", f"Not fixed ({pt['status']}): "
                     + "; ".join(pt.get("problems") or [pt.get("reason") or ""]), ""]
+    elif f["mode"] == "reason":
+        out += ["This run did not use the sandbox (pasted code or the public try-it link), so nothing below is "
+                "proven. Findings are leads, marked \"found, not yet proven\".", ""]
+        by_id = {o["id"]: o for o in f["others"]}
+        for pl in f["planned"]:
+            o = by_id.get(pl["finding_id"], {})
+            out += [f"## Proposed proof for `{o.get('route', pl['finding_id'])}` (not run)", "",
+                    pl["attack_idea"], "", "```http", *pl["steps"], "```", "",
+                    f"If the flaw is real, a response would contain `{pl['marker']}`. Run proofpatch locally with "
+                    "Docker to prove it in the sandbox.", ""]
     else:
         out += ["No finding was proven in the sandbox.", ""]
     if f["others"]:

@@ -80,3 +80,11 @@ def test_report_without_proof_makes_no_model_call(tmp_path):
     res = {**RESULT, "exploit": {"sandbox": None, "tried": [], "proven": None}}
     r = build_report(res, scripted_nexus(tmp_path, []))  # an empty script would fail if called
     assert r["prose"] is None and "No finding was proven in the sandbox." in r["markdown"]
+
+
+def test_reason_mode_report_says_not_proven_and_shows_proposed_proof():
+    res = {**RESULT, "mode": "reason", "exploit": {"mode": "reason", "sandbox": None, "tried": [], "proven": None,
+                                                   "planned": [{"finding_id": "P1", "plan": PLAN, "problem": None}]}}
+    md = build_report(res)["markdown"]
+    assert "did not use the sandbox" in md and "Proposed proof for `POST /login` (not run)" in md
+    assert "proven and fixed" not in md and "No finding was proven in the sandbox." not in md

@@ -1,0 +1,154 @@
+"""Offline tests for the web worker: request rules, one run at a time, public-mode limits, the SSE
+stream (live and replayed), and the gallery. The pipeline is faked: no Docker, no Nexus credits."""
+import json
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+
+from proofpatch.config import Settings
+from proofpatch.server import create_app
+
+FINDING = {"path": {"id": "P1", "file": "server.js", "route": "/login", "method": "POST", "handler_line": 18,
+                    "sources": [{"expr": "req.body.username", "line": 19}], "via": "", "lines": [22],
+                    "sink": {"kind": "sql", "call": "db.prepare", "line": 22, "dynamic": True, "file": ""}},
+           "exploitable": True, "parsed": True, "score": 10, "vuln_type": "SQL injection", "reason": "string SQL"}
+
+
+def fake_audit(gate: threading.Event | None = None, fail: bool = False, calls: list | None = None):
+    def audit(src, settings, *, code=None, mode="full", exploit=True, patch=True, run_dir=None, emit=None, **_):
+        if calls is not None:
+            calls.append({"src": src, "code": code, "mode": mode})
+        emit("step", step="ingest", status="start")
+        emit("model", step="triage", model="fake-model-1", latency_s=0.1)
+        if gate:
+            gate.wait(5)
+        if fail:
+            raise RuntimeError("boom")
+        result = {"source": src or "pasted code", "mode": mode, "files": 1, "truncated": False, "candidates": 1,
+                  "triaged": 1, "findings": [FINDING], "run_dir": str(run_dir),
+                  "exploit": {"proven": {"finding_id": "P1", "proof": "marker"}, "patch": {"fixed": True}},
+                  "report": {"prose": {"summary": "fixed it"}}}
+        (run_dir / "result.json").write_text(json.dumps(result))
+        (run_dir / "report.md").write_text("# report")
+        return result
+    return audit
+
+
+@pytest.fixture
+def make(tmp_path, monkeypatch):
+    def _make(public=False, sandbox=True, **kw):
+        s = Settings("k", "https://x.test/v1", "auto", 200, tmp_path / "runs")
+        s.runs_dir.mkdir(exist_ok=True)
+        return TestClient(create_app(s, audit=fake_audit(**kw), sandbox_available=lambda: sandbox, public=public))
+    return _make
+
+
+def events(client, run_id, last_id=None):
+    headers = {"Last-Event-ID": str(last_id)} if last_id is not None else {}
+    with client.stream("GET", f"/runs/{run_id}/events", headers=headers) as r:
+        assert r.status_code == 200
+        text = "".join(r.iter_text())
+    out = []
+    for block in text.replace("\r\n", "\n").split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line and not line.startswith(":"))
+        if "event" in fields:
+            out.append((fields["event"], json.loads(fields["data"]), int(fields["id"])))
+    return out
+
+
+def test_full_run_streams_steps_models_and_done(make, tmp_path):
+    c = make()
+    r = c.post("/runs", json={"source": str(tmp_path)})
+    assert r.status_code == 202 and r.json()["mode"] == "full"
+    rid = r.json()["run_id"]
+    evs = events(c, rid)
+    names = [e[0] for e in evs]
+    assert names == ["run", "step", "model", "done"]
+    assert evs[2][1]["model"] == "fake-model-1"
+    done = evs[-1][1]
+    assert done["fixed"] and done["proof"] == "marker" and done["proven"]["tags"]["cwe"]["id"] == "CWE-89"
+    # replay after a reconnect skips what the page already has
+    assert [e[0] for e in events(c, rid, last_id=1)] == ["model", "done"]
+
+
+def test_finished_run_replays_from_disk_and_shows_in_gallery(make, tmp_path):
+    c = make()
+    rid = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(c, rid)
+    fresh = make()  # a new worker process: nothing in memory
+    assert [e[0] for e in events(fresh, rid)] == ["run", "step", "model", "done"]
+    got = fresh.get(f"/runs/{rid}").json()
+    assert got["report_markdown"] == "# report" and "run_dir" not in got["result"]
+    gallery = fresh.get("/runs").json()
+    assert gallery[0]["run_id"] == rid and gallery[0]["summary"] == "fixed it"
+
+
+def test_paste_is_always_reason_mode(make):
+    calls = []
+    c = make(calls=calls)
+    r = c.post("/runs", json={"code": "app.get('/x', (req, res) => eval(req.query.a))", "mode": "full"})
+    assert r.json()["mode"] == "reason"
+    events(c, r.json()["run_id"])
+    assert calls[0]["mode"] == "reason" and calls[0]["src"] is None
+
+
+def test_input_rules(make, tmp_path):
+    c = make()
+    assert c.post("/runs", json={}).status_code == 422
+    assert c.post("/runs", json={"source": "x", "code": "y"}).status_code == 422
+    assert c.post("/runs", json={"code": "   "}).status_code == 422
+    assert c.post("/runs", json={"source": "https://gitlab.com/a/b"}).status_code == 400
+    assert c.post("/runs", json={"source": str(tmp_path / "missing")}).status_code == 400
+    assert c.get("/runs/../../etc/passwd").status_code == 404
+    assert c.get("/runs/not-a-run").status_code == 404
+
+
+def test_github_urls_accepted(make):
+    calls = []
+    c = make(calls=calls)
+    for url in ("https://github.com/OWASP/NodeGoat", "https://github.com/OWASP/NodeGoat.git",
+                "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express"):
+        r = c.post("/runs", json={"source": url})
+        assert r.status_code == 202, (url, r.text)
+        events(c, r.json()["run_id"])
+
+
+def test_one_run_at_a_time(make, tmp_path):
+    gate = threading.Event()
+    c = make(gate=gate)
+    first = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    busy = c.post("/runs", json={"source": str(tmp_path)})
+    assert busy.status_code == 409 and busy.json()["detail"]["run_id"] == first
+    assert c.get(f"/runs/{first}").status_code == 425  # not finished yet
+    gate.set()
+    events(c, first)
+    assert c.post("/runs", json={"source": str(tmp_path)}).status_code == 202
+
+
+def test_pipeline_error_becomes_error_event_and_frees_the_worker(make, tmp_path):
+    c = make(fail=True)
+    rid = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    evs = events(c, rid)
+    assert evs[-1][0] == "error" and "RuntimeError: boom" in evs[-1][1]["message"]
+    assert c.get("/health").json()["busy"] is None
+
+
+def test_full_mode_needs_docker(make, tmp_path):
+    c = make(sandbox=False)
+    assert c.post("/runs", json={"source": str(tmp_path)}).status_code == 503
+    assert c.post("/runs", json={"source": str(tmp_path), "mode": "reason"}).status_code == 202
+
+
+def test_public_mode_reasons_only_github_only_and_rate_limited(make, tmp_path, monkeypatch):
+    monkeypatch.setattr("proofpatch.server.RUNS_PER_HOUR", 2)
+    calls = []
+    c = make(public=True, calls=calls)
+    assert c.get("/health").json() == {"ok": True, "public": True, "sandbox": False, "busy": None}
+    assert c.post("/runs", json={"source": str(tmp_path)}).status_code == 400  # no local paths
+    for _ in range(2):
+        r = c.post("/runs", json={"source": "https://github.com/OWASP/NodeGoat", "mode": "full"})
+        assert r.status_code == 202 and r.json()["mode"] == "reason"
+        events(c, r.json()["run_id"])
+    assert c.post("/runs", json={"source": "https://github.com/OWASP/NodeGoat"}).status_code == 429
+    assert {x["mode"] for x in calls} == {"reason"}

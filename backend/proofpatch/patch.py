@@ -137,8 +137,12 @@ def _passes(responses: list[dict], marker: str) -> bool:
     return bool(marker_hits(responses, marker))
 
 
+def _quiet(*_a, **_k) -> None:
+    pass
+
+
 def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nexus, src: Path,
-                      files: list[str], work: Path, attempts: int = 2) -> dict:
+                      files: list[str], work: Path, attempts: int = 2, emit=_quiet) -> dict:
     """`original` must still be up (the normal-use check is validated against it). Each attempt
     patches a fresh copy of `src` in `work/patched`, rebuilds it, and fires the same exploit."""
     plan = proven["plan"]
@@ -155,6 +159,8 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
             fix, problem = parse_patch(raw)
         att: dict = {"n": n + 1, "explanation": fix and fix["explanation"], "problem": problem or None}
         record["attempts"].append(att)
+        emit("attempt", stage="patch", finding_id=proven["finding_id"], n=n + 1,
+             explanation=att["explanation"], problem=att["problem"])
         if fix is None:
             feedback = f"Your reply was unusable: {problem}"
             continue
@@ -167,6 +173,7 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
         att["check_before"] = trim(before, fix["check"]["marker"])
         if not _passes(before, fix["check"]["marker"]):
             att["problem"] = "normal-use check fails on the original app"
+            emit("attempt", stage="patch_problem", finding_id=proven["finding_id"], n=n + 1, problem=att["problem"])
             feedback = (f"Your normal-use check failed on the ORIGINAL app (marker {fix['check']['marker']!r} "
                         f"not found), so it proves nothing. Responses:\n{_summary(before)}")
             continue
@@ -178,6 +185,7 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
             texts = apply_edits(patched, fix["edits"])
         except PatchError as e:
             att["problem"] = str(e)
+            emit("attempt", stage="patch_problem", finding_id=proven["finding_id"], n=n + 1, problem=att["problem"])
             feedback = f"Your edits could not be applied: {e}"
             continue
         att["diff"] = unified_diff(texts)
@@ -188,12 +196,16 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
                 att["logs_after"] = sb.logs()
         except SandboxError as e:  # e.g. the patch broke the build or the app no longer starts
             att["problem"] = f"patched app did not run: {e}"
+            emit("attempt", stage="patch_problem", finding_id=proven["finding_id"], n=n + 1, problem=att["problem"])
             feedback = f"The patched app did not build or start: {e}"
             continue
         att["exploit_blocked"] = not marker_hits(exploit_after, plan["marker"])
         att["still_works"] = _passes(check_after, fix["check"]["marker"])
         att["exploit_after"] = trim(exploit_after, plan["marker"])
         att["check_after"] = trim(check_after, fix["check"]["marker"])
+        emit("attempt", stage="reprove", finding_id=proven["finding_id"], n=n + 1, diff=att["diff"],
+             exploit_blocked=att["exploit_blocked"], still_works=att["still_works"],
+             exploit_after=att["exploit_after"], check_after=att["check_after"])
         if att["exploit_blocked"] and att["still_works"]:
             record.update(fixed=True, diff=att["diff"], explanation=fix["explanation"])
             break

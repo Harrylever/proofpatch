@@ -20,11 +20,12 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 
 class Nexus:
     def __init__(self, settings: Settings, log_path: Path | None = None,
-                 transport: httpx.BaseTransport | None = None):
+                 transport: httpx.BaseTransport | None = None, on_call=None):
         if not settings.api_key and transport is None:
             raise NexusError("FIREWORKS_API_KEY is empty (see .env.example)")
         self.s = settings
         self.log_path = log_path
+        self.on_call = on_call  # called with each routing row, so the web page can show the model live
         self.client = httpx.Client(
             base_url=settings.base_url, timeout=TIMEOUT_S, transport=transport,
             headers={"Authorization": f"Bearer {settings.api_key}"},
@@ -75,6 +76,8 @@ class Nexus:
         return text
 
     def _log(self, row: dict) -> None:
+        if self.on_call:
+            self.on_call(row)
         if self.log_path:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             with self.log_path.open("a") as f:

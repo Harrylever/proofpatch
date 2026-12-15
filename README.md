@@ -4,7 +4,7 @@
 
 Entry for the Fireworks Ultra-fast Buildathon, Indie track, open-weight-only model option.
 
-> Status: all 7 steps run from the command line (ingest, map, triage, exploit, verify, patch and re-prove, report). The web page is next. See [Build log](#build-log).
+> Status: all 7 steps run from the command line and through the web worker (FastAPI, streaming each step over server-sent events). The Next.js page is next. See [Build log](#build-log).
 
 ## Why
 
@@ -81,6 +81,24 @@ Limit: the re-fire replays the one exploit that worked. A fix that only blocks t
 
 Findings that were found but not proven are listed as leads, marked "found, not yet proven"; paths judged unlikely carry no tag.
 
+### The web worker
+
+```bash
+cd backend && uv run uvicorn proofpatch.server:app --port 8000     # binds 127.0.0.1
+```
+
+| Endpoint | Does |
+|---|---|
+| `POST /runs` | `{"source": "<public GitHub URL or local folder>"}` or `{"code": "<pasted code>"}`, optional `"mode": "full" \| "reason"`. Returns `run_id`. |
+| `GET /runs/{id}/events` | Server-sent events: `run`, `step` (ingest, map, triage, exploit, verify, patch, report; start, done, skipped or error), `model` (one per Nexus call, with the model that served it), `attempt`, then `done` or `error`. Replays from the start, or from `Last-Event-ID`; finished runs replay from `events.jsonl`. |
+| `GET /runs/{id}` | The run's result and report. |
+| `GET /runs` | Saved runs, newest first (the gallery). |
+| `GET /health` | Whether the sandbox (Docker) is available, public mode, and the active run. |
+
+One run at a time. GitHub URLs may point at a folder: `https://github.com/<owner>/<repo>/tree/<branch>/<folder>`. Pasted code always runs in `reason` mode: map, triage and a proposed proof for the top lead, never executed, so its findings stay "found, not yet proven".
+
+`PUBLIC_MODE=1` is for the public try-it link: every run is `reason` mode (it never runs anyone's code), only public `https://github.com/` URLs or pasted code are accepted, and each visitor gets `RUNS_PER_HOUR` runs (default 5). `FRONTEND_ORIGIN` sets the allowed page origin (default `http://localhost:3000`). From the command line, `--mode reason` does the same, and `-` reads pasted code from stdin.
+
 ### OWASP NodeGoat (benchmark target)
 
 ```bash
@@ -125,6 +143,7 @@ docs/       Notes
 - 2026-12-15: exploit + verify in the sandbox (`--exploit`). Proven by marker on the demo app (SQL injection, POST /login) and on NodeGoat (server-side JS injection via `eval`, POST /contributions, after logging in as the seeded user1).
 - 2026-12-15: patch + re-prove (`--patch`). 5 of 5 full runs proven and fixed (3 on the demo app, 2 on NodeGoat; some needed their one retry). Fixes: parameterized query on the demo app; `eval` replaced with `parseInt(..., 10)` on NodeGoat, matching the fix NodeGoat's authors left in a comment.
 - 2026-12-15: report step with CWE and ASVS 5.0 tags (`report.md` per run). Nexus calls now retry once on timeouts, 429 and 5xx, with a 180 s timeout, after one run died when a slow exploit call passed the old 90 s limit.
+- 2026-12-15: web worker (FastAPI + server-sent events), reason-only mode for pasted code and the public link, GitHub folder URLs. Live: the demo app's folder URL ran proven and fixed through the worker; a pasted `exec` snippet got a proposed proof, not run.
 
 ## Prior work and AI disclosure
 

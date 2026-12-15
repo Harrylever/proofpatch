@@ -1,0 +1,240 @@
+"""FastAPI worker: starts runs and streams their progress to the page over server-sent events.
+
+  POST /runs                 {"source": url-or-path} or {"code": "..."}; optional "mode": full|reason
+  GET  /runs/{id}/events     SSE: step, model, attempt, done, error (replays from the start, or from
+                             Last-Event-ID on reconnect; works for finished runs too, for the gallery)
+  GET  /runs/{id}            result.json plus report.md
+  GET  /runs                 saved runs, newest first (the gallery)
+  GET  /health               whether Docker (the sandbox) is available, and public mode
+
+One run at a time. Local mode (default) binds 127.0.0.1 and may use the sandbox. PUBLIC_MODE=1 is for
+the try-it link: reasoning only (never runs code), public GitHub URLs or pasted code only, and a
+per-visitor hourly limit. Run with: uv run uvicorn proofpatch.server:app --port 8000
+"""
+import asyncio
+import json
+import os
+import re
+import secrets
+import subprocess
+import threading
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, model_validator
+from sse_starlette.sse import EventSourceResponse
+
+from . import pipeline
+from .config import Settings
+
+PUBLIC = os.environ.get("PUBLIC_MODE", "") == "1"
+ORIGINS = [o.strip() for o in os.environ.get("FRONTEND_ORIGIN", "http://localhost:3000").split(",") if o.strip()]
+RUNS_PER_HOUR = int(os.environ.get("RUNS_PER_HOUR", "5"))
+MAX_PASTE_BYTES = int(os.environ.get("MAX_PASTE_BYTES", "100000"))
+GITHUB_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+?(\.git)?(/tree/[\w.-]+(/[\w./-]*)?)?/?$")
+RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?$")  # CLI runs have no random suffix
+TERMINAL = {"done", "error"}
+
+
+class RunRequest(BaseModel):
+    source: str | None = None
+    code: str | None = None
+    mode: Literal["full", "reason"] = "full"
+
+    @model_validator(mode="after")
+    def one_input(self) -> "RunRequest":
+        if self.source is not None and not self.source.strip():
+            self.source = None
+        if (self.source is None) == (self.code is None):
+            raise ValueError("send exactly one of source or code")
+        if self.code is not None:
+            if not self.code.strip():
+                raise ValueError("code is empty")
+            if len(self.code.encode()) > MAX_PASTE_BYTES:
+                raise ValueError(f"pasted code is over {MAX_PASTE_BYTES} bytes")
+            self.mode = "reason"  # a snippet is not a runnable app
+        return self
+
+
+class Run:
+    """Events for one run, kept in memory while it streams and appended to events.jsonl."""
+
+    def __init__(self, run_id: str, run_dir: Path):
+        self.id, self.dir = run_id, run_dir
+        self.events: list[dict] = []
+        self.lock = threading.Lock()
+        self.done = False
+
+    def emit(self, event: str, **data) -> None:
+        with self.lock:
+            e = {"id": len(self.events), "event": event, "t": round(time.time(), 3), "data": data}
+            self.events.append(e)
+            with (self.dir / "events.jsonl").open("a") as f:
+                f.write(json.dumps(e, default=str) + "\n")
+            if event in TERMINAL:
+                self.done = True
+
+
+class State:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.runs: dict[str, Run] = {}
+        self.active: str | None = None
+        self.lock = threading.Lock()
+        self.hits: dict[str, deque] = defaultdict(deque)
+
+    def rate_ok(self, client: str) -> bool:
+        q, now = self.hits[client], time.time()
+        while q and now - q[0] > 3600:
+            q.popleft()
+        if len(q) >= RUNS_PER_HOUR:
+            return False
+        q.append(now)
+        return True
+
+
+def docker_ok() -> bool:
+    try:
+        return subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def summarize(result: dict) -> dict:
+    """One line per run for the gallery and the done event."""
+    ex = result.get("exploit") or {}
+    pr, pt = ex.get("proven"), ex.get("patch") or {}
+    proven_card = None
+    if pr:
+        f = next((f for f in result["findings"] if f["path"]["id"] == pr["finding_id"]), None)
+        proven_card = f and pipeline.finding_card(f)
+    rp = result.get("report") or {}
+    return {"source": result["source"], "mode": result.get("mode", "full"), "files": result["files"],
+            "findings": len(result["findings"]), "leads": sum(f["exploitable"] for f in result["findings"]),
+            "proven": proven_card, "proof": pr and pr["proof"], "fixed": bool(pt.get("fixed")),
+            "summary": (rp.get("prose") or {}).get("summary"), "error": ex.get("error")}
+
+
+def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_available=docker_ok,
+               public: bool = PUBLIC) -> FastAPI:
+    st = State(settings or Settings.load())
+    app = FastAPI(title="proofpatch worker")
+    app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"],
+                       allow_headers=["Content-Type", "Last-Event-ID"])
+
+    def run_dir(run_id: str) -> Path:
+        if not RUN_ID.match(run_id):
+            raise HTTPException(404, "no such run")
+        return st.settings.runs_dir / run_id
+
+    def work(run: Run, req: RunRequest) -> None:
+        try:
+            result = audit(req.source, st.settings, code=req.code, mode=req.mode, exploit=True, patch=True,
+                           run_dir=run.dir, emit=run.emit)
+            run.emit("done", run_id=run.id, **summarize(result))
+        except Exception as e:  # reported to the page; the run folder keeps whatever was written
+            run.emit("error", run_id=run.id, message=f"{type(e).__name__}: {str(e)[:300]}")
+        finally:
+            with st.lock:
+                st.active = None
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"ok": True, "public": public, "sandbox": (not public) and sandbox_available(), "busy": st.active}
+
+    @app.post("/runs", status_code=202)
+    def start(req: RunRequest, request: Request) -> dict:
+        if req.source is not None:
+            src = req.source.strip()
+            if src.startswith(("http://", "https://", "git@")):
+                if not GITHUB_URL.match(src):
+                    raise HTTPException(400, "only public https://github.com/<owner>/<repo> URLs are supported")
+            elif public:
+                raise HTTPException(400, "paste a public GitHub URL")
+            elif not Path(src).expanduser().is_dir():
+                raise HTTPException(400, f"not a folder on this machine: {src}")
+            req.source = src
+        if public:
+            req.mode = "reason"  # the public worker never runs anyone's code
+            client = request.client.host if request.client else "unknown"
+            if not st.rate_ok(client):
+                raise HTTPException(429, f"limit is {RUNS_PER_HOUR} runs an hour; try again later")
+        elif req.mode == "full" and not sandbox_available():
+            raise HTTPException(503, "Docker is not running, so the sandbox is unavailable; use mode reason")
+        with st.lock:
+            if st.active:
+                raise HTTPException(409, {"message": "a run is already in progress", "run_id": st.active})
+            run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+            d = st.settings.runs_dir / run_id
+            d.mkdir(parents=True)
+            run = Run(run_id, d)
+            st.runs[run_id], st.active = run, run_id
+        run.emit("run", run_id=run_id, source=req.source or "pasted code", mode=req.mode)
+        threading.Thread(target=work, args=(run, req), daemon=True, name=f"run-{run_id}").start()
+        return {"run_id": run_id, "mode": req.mode, "events": f"/runs/{run_id}/events"}
+
+    @app.get("/runs/{run_id}/events")
+    async def events(run_id: str, request: Request) -> EventSourceResponse:
+        d = run_dir(run_id)
+        run = st.runs.get(run_id)
+        if run is None and not (d / "events.jsonl").exists():
+            raise HTTPException(404, "no such run")
+        try:
+            start_at = int(request.headers.get("last-event-id", "-1")) + 1
+        except ValueError:
+            start_at = 0
+
+        def saved() -> list[dict]:  # finished runs from an earlier worker process
+            return [json.loads(line) for line in (d / "events.jsonl").read_text().splitlines() if line.strip()]
+
+        async def stream():
+            i = start_at
+            while True:
+                evs = run.events if run else saved()
+                while i < len(evs):
+                    e = evs[i]
+                    yield {"id": str(e["id"]), "event": e["event"], "data": json.dumps(e["data"] | {"t": e["t"]},
+                                                                                      default=str)}
+                    i += 1
+                if run is None or (run.done and i >= len(run.events)):
+                    return
+                if await request.is_disconnected():
+                    return
+                await asyncio.sleep(0.2)
+
+        return EventSourceResponse(stream(), ping=15)
+
+    @app.get("/runs/{run_id}")
+    def get_run(run_id: str) -> dict:
+        d = run_dir(run_id)
+        if not (d / "result.json").exists():
+            if run_id in st.runs or (d / "events.jsonl").exists():
+                raise HTTPException(425, "run has not finished")
+            raise HTTPException(404, "no such run")
+        result = json.loads((d / "result.json").read_text())
+        report = (d / "report.md").read_text() if (d / "report.md").exists() else None
+        result.pop("run_dir", None)  # a path on the worker's machine
+        return {"run_id": run_id, "summary": summarize(result), "result": result, "report_markdown": report}
+
+    @app.get("/runs")
+    def list_runs(limit: int = 50) -> list[dict]:
+        out = []
+        for d in sorted(st.settings.runs_dir.glob("*-*"), reverse=True):
+            if RUN_ID.match(d.name) and (d / "result.json").exists():
+                try:
+                    out.append({"run_id": d.name, **summarize(json.loads((d / "result.json").read_text()))})
+                except (json.JSONDecodeError, KeyError):
+                    continue
+            if len(out) >= limit:
+                break
+        return out
+
+    return app
+
+
+app = create_app()
