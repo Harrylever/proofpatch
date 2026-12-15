@@ -12,6 +12,8 @@ from pathlib import Path
 import tree_sitter_javascript as tsjs
 from tree_sitter import Language, Node, Parser
 
+from .routes import FoundRoute, discover
+
 PARSER = Parser(Language(tsjs.language()))
 
 ROUTE_OBJECTS = {"app", "router", "server", "api"}
@@ -32,7 +34,7 @@ EVAL_FUNCS = {"eval", "Function"}
 
 DB_RECEIVER = re.compile(r"db|conn|pool|client|sql|knex|database|prepare\(", re.I)
 NOT_A_COLLECTION = re.compile(r"cipher|hash|hmac|array|map|set|list|\bres\b|\breq\b", re.I)
-KIND_ORDER = {"eval": 0, "shell": 1, "sql": 2, "nosql": 3, "path": 4}
+KIND_ORDER = {"eval": 0, "shell": 1, "sql": 2, "nosql": 3, "env_route": 3, "path": 4}
 
 
 @dataclass
@@ -43,7 +45,7 @@ class Source:
 
 @dataclass
 class Sink:
-    kind: str  # sql | nosql | shell | path | eval
+    kind: str  # sql | nosql | shell | path | eval | env_route
     call: str
     line: int
     dynamic: bool  # argument is built from a template, concatenation, or is not a literal
@@ -61,6 +63,8 @@ class Path_:
     sink: Sink
     route_file: str = ""
     via: str = ""  # e.g. "userDAO.validateLogin" when the sink is one hop away
+    confidence: str = "high"  # low: the route's app/router object could not be traced
+    condition: str = ""  # environment check the route sits in, if any
     snippet: str = field(repr=False, default="")
 
     def to_dict(self) -> dict:
@@ -269,13 +273,11 @@ def _sinks(fn_node: Node, file: str) -> list[Sink]:
 
 # ---------- mapping ----------
 
-def _resolve_handler(ri: RepoIndex, rel: str, route_call: Node) -> tuple[str, Node] | None:
-    args = route_call.child_by_field_name("arguments")
-    named = args.named_children if args else []
-    for a in reversed(named):
+def _resolve_handler(ri: RepoIndex, rel: str, handler_args: list[Node]) -> tuple[str, Node] | None:
+    for a in reversed(handler_args):
         if a.type in FUNC_TYPES:
             return rel, a
-    last = named[-1] if named else None
+    last = handler_args[-1] if handler_args else None
     if last is None:
         return None
     if last.type == "identifier":
@@ -306,46 +308,34 @@ def _hops(ri: RepoIndex, hfile: str, handler: Node):
             yield f"{_text(obj)}.{_text(prop)}", r[0], r[1]
 
 
-def _map_file(ri: RepoIndex, rel: str) -> list[Path_]:
-    paths: list[Path_] = []
-    for n in _walk(ri.idx[rel].root):
-        if n.type != "call_expression":
-            continue
-        fn = n.child_by_field_name("function")
-        if fn is None or fn.type != "member_expression":
-            continue
-        obj = _text(fn.child_by_field_name("object"))
-        method = _text(fn.child_by_field_name("property"))
-        if obj not in ROUTE_OBJECTS or method not in HTTP_METHODS:
-            continue
-        args = n.child_by_field_name("arguments")
-        first = args.named_children[0] if args and args.named_children else None
-        if first is None or first.type not in {"string", "template_string"}:
-            continue
-        resolved = _resolve_handler(ri, rel, n)
-        if resolved is None:
-            continue
-        hfile, handler = resolved
-        sources = _sources(handler)
-        if not sources:
-            continue
-        route, hsnip = _string_value(first), _text(handler)
-        candidates = [("", hfile, s, hsnip) for s in _sinks(handler, hfile)]
-        for via, dfile, dnode in _hops(ri, hfile, handler):
-            dsnip = hsnip + f"\n\n// --- {via} is defined in {dfile} ---\n" + _text(dnode)
-            candidates += [(via, dfile, s, dsnip) for s in _sinks(dnode, dfile)]
-        for i, (via, sfile, s, snip) in enumerate(candidates):
-            paths.append(Path_(
-                id=f"{route}:{sfile}:{s.line}:{i}", file=hfile, route=route, method=method.upper(),
-                handler_line=_line(handler), sources=sources, sink=s,
-                route_file=rel, via=via, snippet=snip,
-            ))
-    return paths
+def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
+    out: list[Path_] = []
+    resolved = _resolve_handler(ri, fr.file, fr.handler_args)
+    hfile, handler = resolved if resolved else (fr.file, None)
+    sources = _sources(handler) if handler is not None else []
+    hsnip = _text(handler) if handler is not None else _text(fr.call)
+    common = dict(file=hfile, route=fr.full_path, method=fr.method, route_file=fr.file,
+                  handler_line=_line(handler) if handler is not None else fr.line,
+                  confidence=fr.confidence, condition=fr.condition)
+    if fr.non_prod:  # a route that only exists outside production is a finding on its own
+        out.append(Path_(id=f"{fr.method} {fr.full_path}:env:{fr.line}", sources=sources, snippet=hsnip,
+                         sink=Sink("env_route", f"only when {fr.condition}", fr.line, False, fr.file),
+                         **common))
+    if handler is None or not sources:
+        return out
+    candidates = [("", hfile, s, hsnip) for s in _sinks(handler, hfile)]
+    for via, dfile, dnode in _hops(ri, hfile, handler):
+        dsnip = hsnip + f"\n\n// --- {via} is defined in {dfile} ---\n" + _text(dnode)
+        candidates += [(via, dfile, s, dsnip) for s in _sinks(dnode, dfile)]
+    for i, (via, sfile, s, snip) in enumerate(candidates):
+        out.append(Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
+                         via=via, snippet=snip, **common))
+    return out
 
 
 def map_sources(sources: dict[str, bytes]) -> list[Path_]:
     ri = RepoIndex(sources)
-    return [p for rel in sorted(sources) for p in _map_file(ri, rel)]
+    return [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
 
 
 def map_source(code: bytes, file: str) -> list[Path_]:
@@ -358,4 +348,5 @@ def map_repo(root: Path, files: list[str]) -> list[Path_]:
 
 def rank_paths(paths: list[Path_]) -> list[Path_]:
     """Most likely worth a model call first: dynamic argument, then the nastier sink kinds."""
-    return sorted(paths, key=lambda p: (not p.sink.dynamic, KIND_ORDER.get(p.sink.kind, 9), bool(p.via)))
+    return sorted(paths, key=lambda p: (not p.sink.dynamic, KIND_ORDER.get(p.sink.kind, 9),
+                                        p.confidence == "low", bool(p.via)))

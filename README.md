@@ -57,6 +57,7 @@ Target runs with no network beyond its test port, a 256 MB memory limit, a read-
 - JavaScript / Express only (Python next).
 - Up to **200 files** per repo (`MAX_FILES`); larger repos are truncated.
 - At most 15 candidate paths per run go to Nexus for triage (`MAX_TRIAGE`), most dangerous first.
+- Route discovery is by origin, not name (`express()`, `express.Router()`, aliases, imports, exports, mounts with full URL paths, `.route()` chains, `http(s).createServer`, environment checks). Routes in functions that receive a router as a parameter are found at low confidence until tier 2 lands. Pattern tests: `backend/tests/route_repo/`.
 - The map follows `require()` and `new Class(db)` one hop into data-access methods; deeper flows are not traced.
 - Public repos only; the patch is shown as a diff, not opened as a pull request.
 

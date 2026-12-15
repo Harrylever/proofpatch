@@ -16,7 +16,9 @@ SYSTEM = (
 
 def _prompt(p: Path_) -> str:
     return (
-        f"Route: {p.method} {p.route} ({p.file}, handler at line {p.handler_line})\n"
+        f"Route: {p.method} {p.route} ({p.file}, handler at line {p.handler_line})"
+        f"{'; only registered when ' + p.condition if p.condition else ''}"
+        f"{'; route discovery confidence: low' if p.confidence == 'low' else ''}\n"
         f"User input: {', '.join(s.expr for s in p.sources)}\n"
         f"Risky call: {p.sink.kind} via {p.sink.call} at {p.sink.file or p.file}:{p.sink.line}"
         f"{' (reached through ' + p.via + ')' if p.via else ''}; "

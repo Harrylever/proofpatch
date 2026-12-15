@@ -1,0 +1,461 @@
+"""Tier 1 route discovery: decide what an object is from where it came from, not from its name.
+
+A symbol table tracks each variable's origin (`express()`, `express.Router()`, aliases, local
+`require`/`import`, `module.exports`/`export`). Mounts (`app.use`, `router.use`) are joined into
+full URL paths, `.route()` chains and `http.createServer(app)` are understood, and routes inside
+environment checks keep their condition. A route call on an object that cannot be traced is kept,
+marked low confidence. Functions that receive a router as a parameter are tier 2 (Saturday)."""
+import re
+from dataclasses import dataclass, field
+
+from tree_sitter import Node
+
+FUNC_TYPES = {"arrow_function", "function_expression", "function", "function_declaration",
+              "generator_function", "method_definition"}
+HTTP_METHODS = {"get", "post", "put", "delete", "patch", "all", "head", "options"}
+ENV_RE = re.compile(r"process\.env|NODE_ENV|\.env\b|ENVIRONMENT|get\(['\"]env['\"]\)")
+HTTP_CLIENT_RE = re.compile(r"^(req|res|request|axios|http|https|superagent|needle|got|fetch|cache|"
+                            r"map|params|headers|\$|jquery|client|api_client)$", re.I)
+
+
+def _text(n: Node) -> str:
+    return n.text.decode("utf8", "replace")
+
+
+def _walk(n: Node):
+    yield n
+    for c in n.children:
+        yield from _walk(c)
+
+
+def _line(n: Node) -> int:
+    return n.start_point[0] + 1
+
+
+def _strval(n: Node) -> str:
+    return _text(n).strip("'\"`")
+
+
+def _req(n: Node | None) -> tuple[str | None, str | None]:
+    """`require('x')` -> ('x', None); `require('x').p` -> ('x', 'p'); otherwise (None, None)."""
+    if n is None:
+        return None, None
+    if n.type == "member_expression":
+        spec, _ = _req(n.child_by_field_name("object"))
+        prop = n.child_by_field_name("property")
+        return (spec, _text(prop)) if spec and prop is not None else (None, None)
+    if n.type == "call_expression":
+        fn, args = n.child_by_field_name("function"), n.child_by_field_name("arguments")
+        if fn is not None and _text(fn) == "require" and args and args.named_children \
+                and args.named_children[0].type == "string":
+            return _strval(args.named_children[0]), None
+    return None, None
+
+
+@dataclass(eq=False)
+class Obj:
+    id: str
+    kind: str  # app | router
+    file: str
+    line: int
+
+
+@dataclass
+class FoundRoute:
+    method: str
+    full_path: str
+    rel_path: str
+    file: str
+    line: int
+    handler_args: list[Node] = field(repr=False)
+    call: Node = field(repr=False)
+    confidence: str = "high"     # high | low (receiver could not be traced)
+    condition: str = ""          # enclosing environment check, if any
+    non_prod: bool = False       # the route only exists outside production
+    mounted: bool = True         # reached from an app through app.use / router.use
+    served: bool = False         # the app is passed to http(s).createServer
+    obj_id: str = ""
+
+
+class _Syms:
+    """Per-file symbol table."""
+
+    def __init__(self, rel: str, root: Node):
+        self.rel, self.root = rel, root
+        self.bindings: dict[str, Node] = {}                      # var -> initializer expression
+        self.imports: dict[str, tuple[str, str, str | None]] = {}  # var -> (spec, kind, prop)
+        self.exports: dict[str, Node | str] = {}                 # export name -> node, or a var name
+        self.express_names: set[str] = set()
+        self.router_names: set[str] = set()
+        for n in _walk(root):
+            if n.type == "variable_declarator":
+                self._declarator(n)
+            elif n.type == "assignment_expression":
+                self._assignment(n)
+            elif n.type == "import_statement":
+                self._import(n)
+            elif n.type == "export_statement":
+                self._export(n)
+
+    def _bind_import(self, local: str, spec: str, kind: str, prop: str | None) -> None:
+        if spec == "express":
+            if kind in {"default", "namespace"}:
+                self.express_names.add(local)
+            elif prop == "Router":
+                self.router_names.add(local)
+        else:
+            self.imports.setdefault(local, (spec, kind, prop))
+
+    def _declarator(self, n: Node) -> None:
+        name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
+        if name is None or value is None:
+            return
+        spec, prop = _req(value)
+        if name.type == "identifier":
+            nm = _text(name)
+            if spec is not None:
+                self._bind_import(nm, spec, "named" if prop else "default", prop)
+            else:
+                self.bindings.setdefault(nm, value)
+        elif name.type == "object_pattern" and spec is not None and prop is None:
+            for c in name.named_children:
+                if c.type == "shorthand_property_identifier_pattern":
+                    self._bind_import(_text(c), spec, "named", _text(c))
+                elif c.type == "pair_pattern":
+                    k, v = c.child_by_field_name("key"), c.child_by_field_name("value")
+                    if k is not None and v is not None and v.type == "identifier":
+                        self._bind_import(_text(v), spec, "named", _text(k))
+
+    def _assignment(self, n: Node) -> None:
+        left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+        if left is None or right is None:
+            return
+        lt = _text(left)
+        if left.type == "identifier":
+            self.bindings.setdefault(lt, right)
+        elif lt == "module.exports":
+            self.exports["default"] = right
+            if right.type == "object":
+                for c in right.named_children:
+                    if c.type == "shorthand_property_identifier":
+                        self.exports[_text(c)] = _text(c)
+                    elif c.type == "pair":
+                        k, v = c.child_by_field_name("key"), c.child_by_field_name("value")
+                        if k is not None and v is not None:
+                            self.exports[_strval(k)] = v
+        else:
+            for p in ("module.exports.", "exports."):
+                if lt.startswith(p) and "." not in lt[len(p):]:
+                    self.exports[lt[len(p):]] = right
+
+    def _import(self, n: Node) -> None:
+        src = n.child_by_field_name("source")
+        if src is None:
+            return
+        spec = _strval(src)
+        for clause in (c for c in n.children if c.type == "import_clause"):
+            for c in clause.children:
+                if c.type == "identifier":
+                    self._bind_import(_text(c), spec, "default", None)
+                elif c.type == "namespace_import":
+                    ids = [x for x in c.children if x.type == "identifier"]
+                    if ids:
+                        self._bind_import(_text(ids[0]), spec, "namespace", None)
+                elif c.type == "named_imports":
+                    for s in c.named_children:
+                        nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
+                        if nm is not None:
+                            self._bind_import(_text(al or nm), spec, "named", _text(nm))
+
+    def _export(self, n: Node) -> None:
+        value, decl = n.child_by_field_name("value"), n.child_by_field_name("declaration")
+        if value is not None:
+            self.exports["default"] = value
+        if decl is not None:
+            for d in _walk(decl):
+                if d.type == "variable_declarator":
+                    nm, v = d.child_by_field_name("name"), d.child_by_field_name("value")
+                    if nm is not None and v is not None and nm.type == "identifier":
+                        self.exports[_text(nm)] = v
+        for c in n.children:
+            if c.type == "export_clause":
+                for s in c.named_children:
+                    nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
+                    if nm is not None:
+                        self.exports[_text(al or nm)] = _text(nm)
+
+
+def _param_names(fn: Node) -> set[str]:
+    out: set[str] = set()
+    params = fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter")
+    if params is not None:
+        for c in _walk(params):
+            if c.type in {"identifier", "shorthand_property_identifier_pattern"}:
+                out.add(_text(c))
+    return out
+
+
+def _is_param(node: Node, name: str) -> bool:
+    p = node.parent
+    while p is not None:
+        if p.type in FUNC_TYPES and name in _param_names(p):
+            return True
+        p = p.parent
+    return False
+
+
+def _branch_non_prod(cond: str, in_consequence: bool) -> bool | None:
+    """True: this branch only exists outside production. False: it is the production branch."""
+    if re.search(r"!==?\s*['\"]production['\"]|['\"]production['\"]\s*!==?", cond):
+        return in_consequence
+    if re.search(r"===?\s*['\"]production['\"]|['\"]production['\"]\s*===?", cond):
+        return not in_consequence
+    nonprod = r"['\"](development|dev|test|local|staging)['\"]"
+    if re.search(r"!==?\s*" + nonprod + "|" + nonprod + r"\s*!==?", cond):
+        return not in_consequence
+    if re.search(r"===?\s*" + nonprod + "|" + nonprod + r"\s*===?", cond):
+        return in_consequence
+    return None
+
+
+def _conditions(node: Node) -> tuple[str, bool]:
+    """Environment checks that enclose `node` (within the same function)."""
+    conds: list[str] = []
+    non_prod = False
+    child, p = node, node.parent
+    while p is not None and p.type not in FUNC_TYPES:
+        cond = in_cons = None
+        if p.type in {"if_statement", "ternary_expression"}:
+            c = p.child_by_field_name("condition")
+            cons, alt = p.child_by_field_name("consequence"), p.child_by_field_name("alternative")
+            if c is not None and cons is not None and child.id == cons.id:
+                cond, in_cons = c, True
+            elif c is not None and alt is not None and child.id == alt.id:
+                cond, in_cons = c, False
+        elif p.type == "binary_expression":
+            op = p.child_by_field_name("operator")
+            left, right = p.child_by_field_name("left"), p.child_by_field_name("right")
+            if op is not None and _text(op) == "&&" and right is not None and child.id == right.id:
+                cond, in_cons = left, True
+        if cond is not None and ENV_RE.search(_text(cond)):
+            txt = _text(cond).strip().strip("()")
+            conds.append(txt if in_cons else f"not ({txt})")
+            if _branch_non_prod(txt, in_cons):
+                non_prod = True
+        child, p = p, p.parent
+    return " and ".join(reversed(conds)), non_prod
+
+
+def _join(a: str, b: str) -> str:
+    parts = [x.strip("/") for x in (a, b) if x and x.strip("/")]
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _path_of(arg: Node) -> str | None:
+    if arg.type in {"string", "template_string"}:
+        return _strval(arg)
+    if arg.type == "array":
+        for c in arg.named_children:
+            if c.type in {"string", "template_string"}:
+                return _strval(c)
+    return None
+
+
+class Discovery:
+    def __init__(self, ri):
+        self.ri = ri
+        self.syms = {rel: _Syms(rel, fi.root) for rel, fi in ri.idx.items()}
+        self.objs: dict[tuple[str, int], Obj] = {}
+        self.mounts: dict[str, list[tuple[str, Obj]]] = {}   # parent id -> [(prefix, child)]
+        # (receiver obj or None, method, path, call, handler args, file, condition, non_prod)
+        self.routes: list[tuple[Obj | None, str, str, Node, list[Node], str, str, bool]] = []
+        self.served: set[str] = set()
+
+    # ----- origin resolution -----
+    def _obj(self, rel: str, n: Node, kind: str) -> Obj:
+        key = (rel, n.start_byte)
+        if key not in self.objs:
+            self.objs[key] = Obj(f"{rel}:{_line(n)}:{kind}", kind, rel, _line(n))
+        return self.objs[key]
+
+    def _ctor_kind(self, rel: str, call: Node) -> str | None:
+        s, fn = self.syms[rel], call.child_by_field_name("function")
+        if fn is None:
+            return None
+        if _req(fn) == ("express", None):  # require('express')()
+            return "app"
+        if fn.type == "identifier":
+            nm = _text(fn)
+            if nm in s.express_names or nm == "express":
+                return "app"
+            if nm in s.router_names or nm == "Router":
+                return "router"
+        elif fn.type == "member_expression":
+            o, p = fn.child_by_field_name("object"), fn.child_by_field_name("property")
+            if o is not None and p is not None and _text(p) == "Router" \
+                    and (_text(o) in s.express_names or _text(o) == "express"
+                         or _req(o) == ("express", None)):
+                return "router"
+        return None
+
+    def _from_module(self, rel: str, spec: str, kind: str, prop: str | None, depth: int) -> Obj | None:
+        target = self.ri.resolve_module(rel, spec)
+        if target is None:
+            return None
+        node = self.syms[target].exports.get("default" if kind == "default" else prop or "")
+        if isinstance(node, str):
+            return self._name(target, node, depth + 1)
+        return self._expr(target, node, depth + 1)
+
+    def _name(self, rel: str, nm: str, depth: int = 0) -> Obj | None:
+        if depth > 12:
+            return None
+        s = self.syms[rel]
+        if nm in s.bindings:
+            return self._expr(rel, s.bindings[nm], depth + 1)
+        if nm in s.imports:
+            spec, kind, prop = s.imports[nm]
+            return self._from_module(rel, spec, kind, prop, depth + 1)
+        return None
+
+    def _expr(self, rel: str, n: Node | None, depth: int = 0) -> Obj | None:
+        if n is None or depth > 12:
+            return None
+        if n.type == "parenthesized_expression" and n.named_children:
+            return self._expr(rel, n.named_children[0], depth + 1)
+        if n.type == "identifier":
+            return self._name(rel, _text(n), depth + 1)
+        if n.type == "call_expression":
+            kind = self._ctor_kind(rel, n)
+            if kind:
+                return self._obj(rel, n, kind)
+            spec, _ = _req(n)
+            return self._from_module(rel, spec, "default", None, depth + 1) if spec else None
+        if n.type == "member_expression":
+            spec, prop = _req(n)
+            if spec:
+                return self._from_module(rel, spec, "named", prop, depth + 1)
+            o, p = n.child_by_field_name("object"), n.child_by_field_name("property")
+            if o is not None and o.type == "identifier" and p is not None:
+                imp = self.syms[rel].imports.get(_text(o))
+                if imp and imp[1] == "namespace":
+                    return self._from_module(rel, imp[0], "named", _text(p), depth + 1)
+        return None
+
+    def _resolve_at(self, rel: str, n: Node) -> Obj | None:
+        """Resolve an expression at a call site; a function parameter is tier 2 (unresolved)."""
+        if n.type == "identifier" and _is_param(n, _text(n)):
+            return None
+        return self._expr(rel, n)
+
+    # ----- registration scan -----
+    def scan(self) -> None:
+        for rel, s in self.syms.items():
+            for n in _walk(s.root):
+                if n.type == "call_expression":
+                    self._call(rel, n)
+
+    def _call(self, rel: str, n: Node) -> None:
+        fn, args_n = n.child_by_field_name("function"), n.child_by_field_name("arguments")
+        if fn is None or args_n is None:
+            return
+        args = args_n.named_children
+        if fn.type == "member_expression":
+            prop = _text(fn.child_by_field_name("property"))
+            recv = fn.child_by_field_name("object")
+            if prop == "use" and recv is not None:
+                self._mount(rel, recv, args, n)
+                return
+            if prop in HTTP_METHODS and recv is not None:
+                self._route(rel, n, prop, recv, args)
+        if _text(fn).endswith("createServer"):
+            for a in args:
+                o = self._resolve_at(rel, a)
+                if o is not None:
+                    self.served.add(o.id)
+
+    def _mount(self, rel: str, recv: Node, args: list[Node], call: Node) -> None:
+        parent = self._resolve_at(rel, recv)
+        if parent is None:
+            return
+        prefix = ""
+        if args and _path_of(args[0]) is not None:
+            prefix, args = _path_of(args[0]) or "", args[1:]
+        for a in args:
+            for item in (a.named_children if a.type == "array" else [a]):
+                child = self._resolve_at(rel, item)
+                if child is not None and child.id != parent.id:
+                    self.mounts.setdefault(parent.id, []).append((prefix, child))
+
+    def _route(self, rel: str, n: Node, method: str, recv: Node, args: list[Node]) -> None:
+        # chained: X.route('/p').get(h).post(h) -> descend to the .route() call
+        root, path_node = recv, None
+        while root.type == "call_expression":
+            f = root.child_by_field_name("function")
+            if f is None or f.type != "member_expression":
+                break
+            p = _text(f.child_by_field_name("property"))
+            if p == "route":
+                ra = root.child_by_field_name("arguments")
+                path_node = ra.named_children[0] if ra and ra.named_children else None
+                root = f.child_by_field_name("object")
+                break
+            if p in HTTP_METHODS:
+                root = f.child_by_field_name("object")
+                continue
+            break
+        if path_node is not None:
+            path, handlers = _path_of(path_node), args
+        else:
+            if len(args) < 2:
+                return  # app.get('setting') and friends
+            path, handlers = _path_of(args[0]), args[1:]
+        if path is None:
+            path = "<dynamic>"
+        obj = self._resolve_at(rel, root)
+        if obj is None:
+            if not self._safety_net_ok(root, path, handlers):
+                return
+        cond, non_prod = _conditions(n)
+        self.routes.append((obj, method, path, n, handlers, rel, cond, non_prod))
+
+    @staticmethod
+    def _safety_net_ok(recv: Node, path: str, handlers: list[Node]) -> bool:
+        if recv.type not in {"identifier", "member_expression", "call_expression"}:
+            return False
+        if HTTP_CLIENT_RE.match(_text(recv).split(".")[0]) or not path.startswith(("/", "*", "<")):
+            return False
+        return any(h.type in FUNC_TYPES or h.type in {"identifier", "member_expression"} for h in handlers)
+
+    # ----- assemble full paths -----
+    def found(self) -> list[FoundRoute]:
+        by_obj: dict[str, list] = {}
+        out: list[FoundRoute] = []
+        for obj, method, path, call, handlers, rel, cond, non_prod in self.routes:
+            if obj is None:
+                out.append(FoundRoute(method.upper(), path if path.startswith(("/", "<", "*")) else "/" + path,
+                                      path, rel, _line(call), handlers, call, "low", cond, non_prod, False))
+            else:
+                by_obj.setdefault(obj.id, []).append((obj, method, path, call, handlers, rel, cond, non_prod))
+        child_ids = {c.id for ms in self.mounts.values() for _, c in ms}
+        all_objs = {o.id: o for o in self.objs.values()}
+        for oid, root in all_objs.items():
+            if oid in child_ids or (oid not in by_obj and oid not in self.mounts):
+                continue
+            self._walk_obj(root, "", {oid}, root.kind == "app", by_obj, out, oid in self.served)
+        return out
+
+    def _walk_obj(self, obj: Obj, prefix: str, seen: set, mounted: bool, by_obj: dict,
+                  out: list, served: bool) -> None:
+        for _, method, path, call, handlers, rel, cond, non_prod in by_obj.get(obj.id, []):
+            out.append(FoundRoute(method.upper(), _join(prefix, path), path, rel, _line(call),
+                                  handlers, call, "high", cond, non_prod, mounted, served, obj.id))
+        for pfx, child in self.mounts.get(obj.id, []):
+            if child.id not in seen:
+                self._walk_obj(child, _join(prefix, pfx), seen | {child.id}, True, by_obj, out, served)
+
+
+def discover(ri) -> list[FoundRoute]:
+    d = Discovery(ri)
+    d.scan()
+    return d.found()

@@ -1,0 +1,10 @@
+const express = require('express');
+const one = express.Router();
+one.get('/one', (req, res) => res.json({}));
+const two = express.Router();
+two.get('/two', (req, res) => res.json({}));
+const three = express.Router();
+three.get('/three', (req, res) => res.json({}));
+module.exports = { one };
+exports.two = two;
+module.exports.three = three;
