@@ -25,7 +25,7 @@ Small teams ship with no security review, and scanners bury them in warnings nob
 | Step | Does | Who |
 |---|---|---|
 | 1 Ingest | Shallow clone, skip `node_modules`, cap files | Plain code |
-| 2 Map | Tree-sitter finds routes, user input, risky calls | Plain code |
+| 2 Map | Tree-sitter finds routes, user input, risky calls (SQL, MongoDB, file paths, shell, eval), following named handlers across files | Plain code |
 | 3 Triage | Scores each input-to-risky-call path | Fireworks Nexus Auto |
 | 4 Exploit | Writes a proof-of-concept request | Fireworks Nexus Auto |
 | 5 Verify | Runs target in Docker, fires request, judges logs | Plain code + small model |
@@ -56,6 +56,8 @@ Target runs with no network beyond its test port, a 256 MB memory limit, a read-
 
 - JavaScript / Express only (Python next).
 - Up to **200 files** per repo (`MAX_FILES`); larger repos are truncated.
+- At most 15 candidate paths per run go to Nexus for triage (`MAX_TRIAGE`), most dangerous first.
+- The map follows `require()` and `new Class(db)` one hop into data-access methods; deeper flows are not traced.
 - Public repos only; the patch is shown as a diff, not opened as a pull request.
 
 ## Repo layout
@@ -72,6 +74,7 @@ docs/       Notes
 ## Build log
 
 - 2026-12-14: repo created, toolchain and demo target set up.
+- 2026-12-15: phase 1 CLI (ingest, map, triage, routing log): `cd backend && uv run python -m proofpatch audit <path-or-url>`. Offline tests: `cd backend && uv run pytest`.
 
 ## Prior work and AI disclosure
 
