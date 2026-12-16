@@ -79,6 +79,12 @@ A normal Railway service can't start Docker containers, but a Railway Sandbox is
 
 The standard sandbox has 1 GB of RAM, which is enough for NodeGoat and Mongo. To change `FRONTEND_ORIGIN` later, restart the worker with it set on the command line (`FRONTEND_ORIGIN=https://... uv run uvicorn ...`).
 
+### Deploying a merge automatically
+
+`.github/workflows/deploy-worker.yml` runs on every push to `main` (and on demand from the Actions tab). It runs `scripts/worker_update.sh` inside the sandbox through `railway sandbox exec`: pulls `origin/main` (cloning the checkout if it is missing), rebuilds the prepared target images with `scripts/public_prepare.sh`, restarts the worker with `scripts/railway_worker.sh`, then checks the worker's `/health` lists all three prepared targets.
+
+It needs one repository secret, `RAILWAY_TOKEN`: a Railway token for the proofpatch project and production environment that may run commands in its sandbox. Optional repository variables: `RAILWAY_SANDBOX_ID` (defaults to the worker's sandbox) and `WORKER_URL` (defaults to the worker's public URL). To update the worker by hand inside the sandbox instead, run `bash /root/proofpatch/scripts/worker_update.sh`.
+
 ## Throwaway sandboxes for any public repo (REMOTE_SANDBOX=1)
 
 With `REMOTE_SANDBOX=1` on the public worker, a full run on any other public repo builds and runs on a fresh Railway Sandbox created for that run and destroyed when it ends. The repo's own `npm install` and Dockerfile run there, never on the worker. How it works:
