@@ -22,6 +22,7 @@ for img in node:22-slim node:12-alpine mongo:4.4; do docker pull -q "$img" >/dev
 
 echo "== target images (each built once, with network)"
 docker build -q -t proofpatch/cache:vuln-express targets/vuln-express >/dev/null
+docker build -q -t proofpatch/cache:vuln-nest targets/vuln-nest >/dev/null
 docker build -q -t proofpatch/cache:nodegoat workdir/nodegoat >/dev/null
 
 check() {  # key, source dir, work dir: build exactly like the public worker does
@@ -34,6 +35,7 @@ check() {  # key, source dir, work dir: build exactly like the public worker doe
 }
 echo "== offline build check"
 check vuln-express targets/vuln-express /app
+check vuln-nest targets/vuln-nest /app
 check nodegoat workdir/nodegoat /home/node/app
 
 echo "Ready."

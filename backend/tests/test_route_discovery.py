@@ -97,3 +97,22 @@ def test_12_safety_net_keeps_untraceable_routes_at_low_confidence():
 def test_tier2_helper_function_registration_resolves(case, path):
     rs = routes(case)
     assert [(r.method, r.full_path, r.confidence) for r in rs] == [("GET", path, "high")]
+
+
+# NestJS: routes come from @Controller(prefix) classes and @Get/@Post/... method decorators
+# imported from @nestjs/common (named, aliased or namespace), joined with app.setGlobalPrefix.
+def test_13_nestjs_decorated_controllers():
+    rs = routes("13_nestjs")
+    assert {(r.method, r.full_path, r.confidence) for r in rs} == {
+        ("GET", "/api/users", "high"), ("GET", "/api/users/search", "high"), ("GET", "/api/users/:id", "high"),
+        ("POST", "/api/users", "high"), ("DELETE", "/api/users/:id", "high"),
+        ("PATCH", "/api/admin/a", "high"), ("PATCH", "/api/admin/b", "high"),
+        ("GET", "/api/healthz", "high")}
+
+
+def test_13_nestjs_handler_is_the_decorated_method():
+    by = {(r.method, r.full_path): r for r in routes("13_nestjs")}
+    r = by[("GET", "/api/users/:id")]
+    assert r.file == "src/users/users.controller.ts" and r.line == 18
+    assert [h.type for h in r.handler_args] == ["method_definition"]
+    assert r.handler_args[0].child_by_field_name("name").text == b"find"

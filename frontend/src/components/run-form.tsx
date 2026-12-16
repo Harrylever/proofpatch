@@ -11,6 +11,7 @@ import { type Health, type Mode, normalizeRepoUrl, startRun } from "@/lib/api";
 
 const EXAMPLES = [
   { label: "Demo app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express" },
+  { label: "NestJS app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest" },
   { label: "OWASP NodeGoat", url: "https://github.com/OWASP/NodeGoat" },
 ];
 
@@ -120,7 +121,7 @@ export function RunForm({
                 : "Runs in a Docker sandbox with no internet access, then patches and re-fires the same attack."
               : health.public
                 ? health.sandbox
-                  ? "Only the two example repos run in the sandbox here. Any other repo is read and reasoned about, never run."
+                  ? "Only the example repos run in the sandbox here. Any other repo is read and reasoned about, never run."
                   : "This public version never runs code: it finds and reasons, but proves nothing."
                 : tab === "repo"
                   ? "Docker isn't running, so this run can find and reason but not prove."

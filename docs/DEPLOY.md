@@ -3,7 +3,7 @@
 The public link is the page plus a worker with `PUBLIC_MODE=1` on a server that has Docker.
 
 - **Any public GitHub repo or pasted code:** read and reasoned about (map, triage, a proposed exploit). Never built, never run.
-- **The two prepared targets** (the demo app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`): the full run, live in the sandbox. Exploit, patch, and re-fire the same exploit.
+- **The prepared targets** (the demo app, the NestJS app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`): the full run, live in the sandbox. Exploit, patch, and re-fire the same exploit.
 
 ## Why only prepared targets run
 

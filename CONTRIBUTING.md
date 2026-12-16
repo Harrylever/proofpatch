@@ -43,7 +43,17 @@ Please run the backend tests before opening a pull request.
 - Commit messages are plain imperative sentences describing what changed
   (for example, "Add saved demo runs to the gallery").
 - For user-visible changes, add a line to the README's Build log.
-- Use the pull request template and issue templates.
+- Use the pull request template and issue templates. A CI check
+  (`scripts/check_pr_template.py`, run by `.github/workflows/pr-template.yml`)
+  fails while a PR description is missing the template's sections, has an empty
+  section, or drops a checklist item; edit the description to re-run it.
+- PR titles follow Conventional Commits: `<type>(scope): <description>`, for
+  example `feat: add login check` or `fix(api): handle empty body`. Types:
+  `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`,
+  `style`, `test`; the scope and `!` (breaking change) are optional. The
+  description starts lowercase, has no trailing period, and the whole title is
+  at most 72 characters. A `WIP:`/`Draft:` prefix is allowed only on draft PRs.
+  The same CI check enforces this.
 
 ## Repo rules
 

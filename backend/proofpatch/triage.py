@@ -6,7 +6,7 @@ from .mapper import Path_, group_paths, rank_paths
 from .nexus import Nexus
 
 SYSTEM = (
-    "You are a code security triager. Given one Express route handler and a candidate "
+    "You are a code security triager. Given one web route handler and a candidate "
     "path from user input to a risky call, judge whether it is really exploitable. "
     'Reply with ONLY a JSON object: {"exploitable": bool, "vuln_type": string, '
     '"score": integer 0-10, "reason": string under 25 words}. '
@@ -19,7 +19,8 @@ def _prompt(p: Path_) -> str:
     return (
         f"Route: {p.method} {p.route} ({p.file}, handler at line {p.handler_line})"
         f"{'; only registered when ' + p.condition if p.condition else ''}"
-        f"{'; route discovery confidence: low' if p.confidence == 'low' else ''}\n"
+        f"{'; route discovery confidence: low' if p.confidence == 'low' else ''}"
+        f"{'; guarded by ' + ', '.join(p.guards) if p.guards else ''}\n"
         f"User input: {', '.join(s.expr for s in p.sources)}\n"
         f"Risky call: {p.sink.kind} via {p.sink.call} at {p.sink.file or p.file}:"
         f"{','.join(map(str, p.lines)) if len(p.lines) > 1 else p.sink.line}"
