@@ -4,7 +4,7 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      content: |
+      value: |
         Thanks for taking the time to report a bug.
 
         **Do not report security vulnerabilities here** — see [SECURITY.md](https://github.com/Harrylever/proofpatch/blob/main/SECURITY.md) and use the repository's private vulnerability reporting instead.
