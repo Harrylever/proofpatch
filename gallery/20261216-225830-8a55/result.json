@@ -1,0 +1,401 @@
+{
+  "source": "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest",
+  "mode": "full",
+  "files": 9,
+  "truncated": false,
+  "candidates": 2,
+  "triaged": 2,
+  "findings": [
+    {
+      "path": {
+        "id": "POST /login:src/users/users.repository.ts:7:0",
+        "file": "src/users/users.controller.ts",
+        "route": "/login",
+        "method": "POST",
+        "handler_line": 14,
+        "sources": [
+          {
+            "expr": "@Body() body",
+            "line": 14
+          }
+        ],
+        "sink": {
+          "kind": "sql",
+          "call": "db.prepare",
+          "line": 7,
+          "dynamic": true,
+          "file": "src/users/users.repository.ts",
+          "tainted": true,
+          "trace": "@Body() body (src/users/users.controller.ts:14) -> username (src/users/users.controller.ts:16) -> username (src/users/users.service.ts:10) -> sql (src/users/users.repository.ts:6)"
+        },
+        "route_file": "src/users/users.controller.ts",
+        "via": "this.users.login -> this.repo.findByCredentials",
+        "confidence": "high",
+        "condition": "",
+        "guards": [],
+        "lines": [
+          7
+        ],
+        "snippet": null
+      },
+      "exploitable": true,
+      "vuln_type": "SQL injection",
+      "score": 10,
+      "parsed": true,
+      "inferred": false,
+      "reason": "Username/password from @Body interpolated directly into SQL string with no parameterization or sanitization.",
+      "retried": false
+    },
+    {
+      "path": {
+        "id": "GET /users/:id:src/users/users.repository.ts:12:0",
+        "file": "src/users/users.controller.ts",
+        "route": "/users/:id",
+        "method": "GET",
+        "handler_line": 25,
+        "sources": [
+          {
+            "expr": "@Param('id') id",
+            "line": 25
+          }
+        ],
+        "sink": {
+          "kind": "sql",
+          "call": "db.prepare",
+          "line": 12,
+          "dynamic": true,
+          "file": "src/users/users.repository.ts",
+          "tainted": true,
+          "trace": "@Param('id') id (src/users/users.controller.ts:25) -> id (src/users/users.controller.ts:27) -> id (src/users/users.service.ts:14) -> sql (src/users/users.repository.ts:11)"
+        },
+        "route_file": "src/users/users.controller.ts",
+        "via": "this.users.byId -> this.repo.findById",
+        "confidence": "high",
+        "condition": "",
+        "guards": [],
+        "lines": [
+          12
+        ],
+        "snippet": null
+      },
+      "exploitable": true,
+      "vuln_type": "SQL injection",
+      "score": 9,
+      "parsed": true,
+      "inferred": false,
+      "reason": "Untrusted @Param('id') concatenated directly into SQL string with no parameterization or sanitization.",
+      "retried": false
+    }
+  ],
+  "run_dir": "/Users/mac/Desktop/kha1ide/projects/good-work-projects/hackathons/fireworks-Ultrafast-hackathon/proofpatch/runs/20261216-225830-8a55",
+  "exploit": {
+    "mode": "full",
+    "sandbox": {
+      "target": "vuln-nest-target",
+      "base_url": "http://target:3000",
+      "services": [],
+      "remote": false
+    },
+    "tried": [
+      {
+        "finding_id": "POST /login:src/users/users.repository.ts:7:0",
+        "vuln_type": "SQL injection",
+        "confirmed": true,
+        "proof": "marker",
+        "attempts": [
+          {
+            "n": 1,
+            "plan": {
+              "steps": [
+                {
+                  "method": "POST",
+                  "path": "/login",
+                  "headers": {
+                    "content-type": "application/json"
+                  },
+                  "body": {
+                    "username": "' OR role != 'user' --",
+                    "password": "x"
+                  },
+                  "form": false
+                }
+              ],
+              "marker": "admin",
+              "explanation": "Injected username comments out password check and returns the admin row, proving SQL injection."
+            },
+            "problem": null,
+            "target_running": true,
+            "logs": "\n> vuln-nest-target@1.0.0 start\n> ts-node --transpile-only src/main.ts\n\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[NestFactory] \u001b[39m\u001b[32mStarting Nest application...\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[InstanceLoader] \u001b[39m\u001b[32mAppModule dependencies initialized\u001b[39m\u001b[38;5;3m +11ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[InstanceLoader] \u001b[39m\u001b[32mUsersModule dependencies initialized\u001b[39m\u001b[38;5;3m +0ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RoutesResolver] \u001b[39m\u001b[32mUsersController {/}:\u001b[39m\u001b[38;5;3m +6ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/health, GET} route\u001b[39m\u001b[38;5;3m +3ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/login, POST} route\u001b[39m\u001b[38;5;3m +1ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/users/:id, GET} route\u001b[39m\u001b[38;5;3m +1ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[NestApplication] \u001b[39m\u001b[32mNest application successfully started\u001b[39m\u001b[38;5;3m +2ms\u001b[39m\n",
+            "responses": [
+              {
+                "method": "POST",
+                "path": "/login",
+                "status": 201,
+                "location": null,
+                "body": "{\"ok\":true,\"users\":[{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}",
+                "marker_excerpt": "{\"ok\":true,\"users\":[{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}"
+              }
+            ],
+            "marker_found_in_steps": [
+              1
+            ]
+          }
+        ],
+        "plan": {
+          "steps": [
+            {
+              "method": "POST",
+              "path": "/login",
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": {
+                "username": "' OR role != 'user' --",
+                "password": "x"
+              },
+              "form": false
+            }
+          ],
+          "marker": "admin",
+          "explanation": "Injected username comments out password check and returns the admin row, proving SQL injection."
+        }
+      }
+    ],
+    "proven": {
+      "finding_id": "POST /login:src/users/users.repository.ts:7:0",
+      "vuln_type": "SQL injection",
+      "confirmed": true,
+      "proof": "marker",
+      "attempts": [
+        {
+          "n": 1,
+          "plan": {
+            "steps": [
+              {
+                "method": "POST",
+                "path": "/login",
+                "headers": {
+                  "content-type": "application/json"
+                },
+                "body": {
+                  "username": "' OR role != 'user' --",
+                  "password": "x"
+                },
+                "form": false
+              }
+            ],
+            "marker": "admin",
+            "explanation": "Injected username comments out password check and returns the admin row, proving SQL injection."
+          },
+          "problem": null,
+          "target_running": true,
+          "logs": "\n> vuln-nest-target@1.0.0 start\n> ts-node --transpile-only src/main.ts\n\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[NestFactory] \u001b[39m\u001b[32mStarting Nest application...\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[InstanceLoader] \u001b[39m\u001b[32mAppModule dependencies initialized\u001b[39m\u001b[38;5;3m +11ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[InstanceLoader] \u001b[39m\u001b[32mUsersModule dependencies initialized\u001b[39m\u001b[38;5;3m +0ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RoutesResolver] \u001b[39m\u001b[32mUsersController {/}:\u001b[39m\u001b[38;5;3m +6ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/health, GET} route\u001b[39m\u001b[38;5;3m +3ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/login, POST} route\u001b[39m\u001b[38;5;3m +1ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/users/:id, GET} route\u001b[39m\u001b[38;5;3m +1ms\u001b[39m\n\u001b[32m[Nest] 20  - \u001b[39m12/16/2026, 9:58:43 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[NestApplication] \u001b[39m\u001b[32mNest application successfully started\u001b[39m\u001b[38;5;3m +2ms\u001b[39m\n",
+          "responses": [
+            {
+              "method": "POST",
+              "path": "/login",
+              "status": 201,
+              "location": null,
+              "body": "{\"ok\":true,\"users\":[{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}",
+              "marker_excerpt": "{\"ok\":true,\"users\":[{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}"
+            }
+          ],
+          "marker_found_in_steps": [
+            1
+          ]
+        }
+      ],
+      "plan": {
+        "steps": [
+          {
+            "method": "POST",
+            "path": "/login",
+            "headers": {
+              "content-type": "application/json"
+            },
+            "body": {
+              "username": "' OR role != 'user' --",
+              "password": "x"
+            },
+            "form": false
+          }
+        ],
+        "marker": "admin",
+        "explanation": "Injected username comments out password check and returns the admin row, proving SQL injection."
+      }
+    },
+    "patch": {
+      "finding_id": "POST /login:src/users/users.repository.ts:7:0",
+      "fixed": true,
+      "attempts": [
+        {
+          "n": 1,
+          "explanation": "Use parameterized placeholders in the login query so username and password are bound as data, preventing SQL injection while preserving normal login.",
+          "problem": null,
+          "check": {
+            "steps": [
+              {
+                "method": "POST",
+                "path": "/login",
+                "headers": {
+                  "content-type": "application/json"
+                },
+                "body": {
+                  "username": "alice",
+                  "password": "correct-horse"
+                },
+                "form": false
+              }
+            ],
+            "marker": "\"role\":\"user\"",
+            "explanation": ""
+          },
+          "edits": [
+            {
+              "file": "src/users/users.repository.ts",
+              "find": "    const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;\n    return db.prepare(sql).all();",
+              "replace": "    const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';\n    return db.prepare(sql).all(username, password);"
+            }
+          ],
+          "check_before": [
+            {
+              "method": "POST",
+              "path": "/login",
+              "status": 201,
+              "location": null,
+              "body": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}",
+              "marker_excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}"
+            }
+          ],
+          "diff": "--- a/src/users/users.repository.ts\n+++ b/src/users/users.repository.ts\n@@ -3,8 +3,8 @@\n \n export class UsersRepository implements IUsersRepository {\n   findByCredentials(username: string, password: string) {\n-    const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;\n-    return db.prepare(sql).all();\n+    const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';\n+    return db.prepare(sql).all(username, password);\n   }\n \n   findById(id: string) {\n",
+          "logs_after": "\n> vuln-nest-target@1.0.0 start\n> ts-node --transpile-only src/main.ts\n\n\u001b[32m[Nest] 21  - \u001b[39m12/16/2026, 9:58:53 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[NestFactory] \u001b[39m\u001b[32mStarting Nest application...\u001b[39m\n\u001b[32m[Nest] 21  - \u001b[39m12/16/2026, 9:58:53 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[InstanceLoader] \u001b[39m\u001b[32mAppModule dependencies initialized\u001b[39m\u001b[38;5;3m +10ms\u001b[39m\n\u001b[32m[Nest] 21  - \u001b[39m12/16/2026, 9:58:53 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[InstanceLoader] \u001b[39m\u001b[32mUsersModule dependencies initialized\u001b[39m\u001b[38;5;3m +0ms\u001b[39m\n\u001b[32m[Nest] 21  - \u001b[39m12/16/2026, 9:58:53 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RoutesResolver] \u001b[39m\u001b[32mUsersController {/}:\u001b[39m\u001b[38;5;3m +4ms\u001b[39m\n\u001b[32m[Nest] 21  - \u001b[39m12/16/2026, 9:58:53 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/health, GET} route\u001b[39m\u001b[38;5;3m +2ms\u001b[39m\n\u001b[32m[Nest] 21  - \u001b[39m12/16/2026, 9:58:53 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/login, POST} route\u001b[39m\u001b[38;5;3m +1ms\u001b[39m\n\u001b[32m[Nest] 21  - \u001b[39m12/16/2026, 9:58:53 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[RouterExplorer] \u001b[39m\u001b[32mMapped {/users/:id, GET} route\u001b[39m\u001b[38;5;3m +1ms\u001b[39m\n\u001b[32m[Nest] 21  - \u001b[39m12/16/2026, 9:58:53 PM \u001b[32m    LOG\u001b[39m \u001b[38;5;3m[NestApplication] \u001b[39m\u001b[32mNest application successfully started\u001b[39m\u001b[38;5;3m +1ms\u001b[39m\n",
+          "exploit_blocked": true,
+          "still_works": true,
+          "exploit_after": [
+            {
+              "method": "POST",
+              "path": "/login",
+              "status": 201,
+              "location": null,
+              "body": "{\"error\":\"invalid credentials\"}"
+            }
+          ],
+          "check_after": [
+            {
+              "method": "POST",
+              "path": "/login",
+              "status": 201,
+              "location": null,
+              "body": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}",
+              "marker_excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}"
+            }
+          ]
+        }
+      ],
+      "diff": "--- a/src/users/users.repository.ts\n+++ b/src/users/users.repository.ts\n@@ -3,8 +3,8 @@\n \n export class UsersRepository implements IUsersRepository {\n   findByCredentials(username: string, password: string) {\n-    const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;\n-    return db.prepare(sql).all();\n+    const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';\n+    return db.prepare(sql).all(username, password);\n   }\n \n   findById(id: string) {\n",
+      "explanation": "Use parameterized placeholders in the login query so username and password are bound as data, preventing SQL injection while preserving normal login."
+    }
+  },
+  "report": {
+    "facts": {
+      "source": "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest",
+      "files": 9,
+      "candidates": 2,
+      "triaged": 2,
+      "sandbox": {
+        "target": "vuln-nest-target",
+        "base_url": "http://target:3000",
+        "services": [],
+        "remote": false
+      },
+      "proven": {
+        "route": "POST /login",
+        "where": "src/users/users.repository.ts:7",
+        "kind": "sql",
+        "tags": {
+          "title": "SQL injection",
+          "cwe": {
+            "id": "CWE-89",
+            "name": "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+            "url": "https://cwe.mitre.org/data/definitions/89.html"
+          },
+          "asvs": {
+            "id": "v5.0.0-1.2.4",
+            "text": "Data selection or database queries (e.g., SQL, HQL, NoSQL, Cypher) use parameterized queries, ORMs, entity frameworks, or are otherwise protected from SQL Injection and other database injection attacks.",
+            "url": "https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x10-V1-Encoding-and-Sanitization.md"
+          }
+        },
+        "input": [
+          "@Body() body"
+        ],
+        "risky_call": "db.prepare",
+        "via": "this.users.login -> this.repo.findByCredentials",
+        "proof": "marker",
+        "attempts": 1,
+        "steps": [
+          "POST /login {\"username\": \"' OR role != 'user' --\", \"password\": \"x\"}"
+        ],
+        "marker": "admin",
+        "attack_idea": "Injected username comments out password check and returns the admin row, proving SQL injection.",
+        "evidence": {
+          "step": 1,
+          "status": 201,
+          "excerpt": "{\"ok\":true,\"users\":[{\"id\":2,\"username\":\"admin\",\"role\":\"admin\"}]}"
+        },
+        "judge": null,
+        "patch": {
+          "status": "fixed",
+          "attempts": 1,
+          "explanation": "Use parameterized placeholders in the login query so username and password are bound as data, preventing SQL injection while preserving normal login.",
+          "diff": "--- a/src/users/users.repository.ts\n+++ b/src/users/users.repository.ts\n@@ -3,8 +3,8 @@\n \n export class UsersRepository implements IUsersRepository {\n   findByCredentials(username: string, password: string) {\n-    const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;\n-    return db.prepare(sql).all();\n+    const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';\n+    return db.prepare(sql).all(username, password);\n   }\n \n   findById(id: string) {\n",
+          "exploit_after": {
+            "status": 201,
+            "excerpt": "{\"error\":\"invalid credentials\"}"
+          },
+          "normal_use": {
+            "steps": [
+              "POST /login {\"username\": \"alice\", \"password\": \"correct-horse\"}"
+            ],
+            "status": 201,
+            "excerpt": "{\"ok\":true,\"users\":[{\"id\":1,\"username\":\"alice\",\"role\":\"user\"}]}"
+          }
+        }
+      },
+      "others": [
+        {
+          "id": "GET /users/:id:src/users/users.repository.ts:12:0",
+          "route": "GET /users/:id",
+          "where": "src/users/users.repository.ts:12",
+          "kind": "sql",
+          "tags": {
+            "title": "SQL injection",
+            "cwe": {
+              "id": "CWE-89",
+              "name": "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+              "url": "https://cwe.mitre.org/data/definitions/89.html"
+            },
+            "asvs": {
+              "id": "v5.0.0-1.2.4",
+              "text": "Data selection or database queries (e.g., SQL, HQL, NoSQL, Cypher) use parameterized queries, ORMs, entity frameworks, or are otherwise protected from SQL Injection and other database injection attacks.",
+              "url": "https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x10-V1-Encoding-and-Sanitization.md"
+            }
+          },
+          "score": 9,
+          "exploitable": true,
+          "reason": "Untrusted @Param('id') concatenated directly into SQL string with no parameterization or sanitization.",
+          "status": "found, not yet proven"
+        }
+      ],
+      "mode": "full",
+      "planned": []
+    },
+    "prose": {
+      "summary": "The login endpoint POST /login had a SQL injection in src/users/users.repository.ts:7, and it was fixed by using parameterized placeholders.",
+      "what_was_wrong": "The POST /login route passed the request body into a database query at src/users/users.repository.ts:7 through db.prepare, allowing SQL injection (CWE-89).",
+      "how_it_was_proven": "One request to POST /login with username \"' OR role != 'user' --\" and password \"x\" returned status 201 with the admin user row, showing the password check was bypassed.",
+      "what_changed": "The login query now uses parameterized placeholders, so username and password are bound as data. The same attack now returns \"invalid credentials\", and normal login for alice still works."
+    },
+    "prose_by": "model",
+    "path": "/Users/mac/Desktop/kha1ide/projects/good-work-projects/hackathons/fireworks-Ultrafast-hackathon/proofpatch/runs/20261216-225830-8a55/report.md"
+  }
+}
