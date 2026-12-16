@@ -10,6 +10,8 @@
     fixed    #1E7A4C  the same attack fails (after the patch)
     route    #3949AB  Fireworks Nexus routing: which model served a call
   Dark code panes are the deliberate dark moments on a white page.
+  The .dark block below inverts the surfaces for the dark theme; the
+  semantic meanings and colour discipline stay identical.
 */
 
 @custom-variant dark (&:is(.dark *));
@@ -76,6 +78,37 @@
   --route-soft: #eceefa;
   --code: #101114;            /* request and response panes */
   --radius: 0.125rem;         /* 2px: square by default */
+  color-scheme: light;
+}
+
+/* Dark theme: the same Swiss Instrument system on inverted surfaces. */
+.dark {
+  --background: #0d0e11;
+  --foreground: #f1f2f4;
+  --card: #0d0e11;
+  --card-foreground: #f1f2f4;
+  --popover: #0d0e11;
+  --popover-foreground: #f1f2f4;
+  --primary: #f1f2f4;
+  --primary-foreground: #0d0e11;
+  --secondary: #16181d;
+  --secondary-foreground: #f1f2f4;
+  --muted: #16181d;
+  --muted-foreground: #9aa0ab;
+  --accent: #16181d;
+  --accent-foreground: #f1f2f4;
+  --destructive: #f2555c;
+  --border: #24272d;
+  --input: #3a3f49;
+  --ring: #8b9bff;
+  --exploit: #f2555c;
+  --exploit-soft: #2a1416;
+  --fixed: #3fbf85;
+  --fixed-soft: #0f2419;
+  --route: #8b9bff;
+  --route-soft: #171a2e;
+  --code: #171a20;
+  color-scheme: dark;
 }
 
 @layer base {

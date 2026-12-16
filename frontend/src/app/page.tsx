@@ -10,6 +10,7 @@ import { ProposedProof, Report } from "@/components/report";
 import { RunForm } from "@/components/run-form";
 import { SectionLabel } from "@/components/section-label";
 import { StepRail } from "@/components/step-rail";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { TracePanel } from "@/components/trace-panel";
 import { getHealth, getReport, type Health } from "@/lib/api";
 import { shortSource } from "@/lib/format";
@@ -94,20 +95,23 @@ export default function Home() {
           <span aria-hidden className="inline-block size-2.5 bg-foreground" />
           proofpatch
         </button>
-        <p className="flex items-center gap-2 text-right font-mono text-[11.5px] text-muted-foreground" aria-live="polite">
-          <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
-          {workerDown
-            ? "Worker offline: start it with uv run uvicorn proofpatch.server:app"
-            : health
-              ? health.public
-                ? health.sandbox
-                  ? "Public version: the examples run in the sandbox"
-                  : "Public version: finds and reasons, never runs code"
-                : health.sandbox
-                  ? "Sandbox ready"
-                  : "Docker is off: runs can find but not prove"
-              : ""}
-        </p>
+        <div className="flex items-center gap-3">
+          <ThemeToggle />
+          <p className="flex items-center gap-2 text-right font-mono text-[11.5px] text-muted-foreground" aria-live="polite">
+            <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
+            {workerDown
+              ? "Worker offline: start it with uv run uvicorn proofpatch.server:app"
+              : health
+                ? health.public
+                  ? health.sandbox
+                    ? "Public version: the examples run in the sandbox"
+                    : "Public version: finds and reasons, never runs code"
+                  : health.sandbox
+                    ? "Sandbox ready"
+                    : "Docker is off: runs can find but not prove"
+                : ""}
+          </p>
+        </div>
       </header>
 
       {!runId && (
@@ -169,7 +173,7 @@ export default function Home() {
                     This run was started from the command line, so there is no step-by-step record. Its report:
                   </p>
                   {cliReport ? (
-                    <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-none bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]">{cliReport}</pre>
+                    <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-none border border-transparent dark:border-border bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]">{cliReport}</pre>
                   ) : (
                     <p className="mt-2 text-sm">No report was saved for this run.</p>
                   )}
