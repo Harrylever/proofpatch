@@ -145,3 +145,11 @@ def test_deploy_only_triggers_on_worker_relevant_paths():
     paths = set(on["push"]["paths"])
     assert {"backend/**", "scripts/**", "targets/**"} <= paths
     assert ".github/workflows/deploy-worker.yml" in paths  # its own changes redeploy it
+
+
+def test_full_run_limits_can_be_tuned_by_a_repo_variable():
+    d, _ = load_workflow("deploy-worker.yml")
+    job = d["jobs"]["update"]
+    assert job["env"]["FULL_RUNS_PER_HOUR"] == "${{ vars.FULL_RUNS_PER_HOUR || '2' }}"
+    run = next(str(s.get("run", "")) for s in job["steps"] if "worker_update.sh" in str(s.get("run", "")))
+    assert 'export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"' in run  # reaches uvicorn via railway_worker.sh

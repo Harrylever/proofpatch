@@ -39,6 +39,9 @@ jobs:
       WORKER_URL: ${{ vars.WORKER_URL || 'https://worker-0619237deb5d8e22.up.railway.app' }}
       PROJECT: abb66e76-5e9d-41cf-9e3a-fe6d38ecaf9a
       ENVIRONMENT: 49eacac8-1254-4abb-b9e6-2f16157f39fa
+      # Sandbox-run limits live in repo variables so they can be tuned without a code change
+      # (the worker defaults are 2 an hour per visitor, 30 a day in total).
+      FULL_RUNS_PER_HOUR: ${{ vars.FULL_RUNS_PER_HOUR || '2' }}
     steps:
       - name: Check the Railway token is set
         run: |
@@ -98,6 +101,7 @@ jobs:
           # starts while the images are rebuilding. Keep it short so the restart cannot outlast
           # the exec timeout below (which must exceed this wait plus the prepare and restart time).
           export WAIT_FOR_IDLE_S=300
+          export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"
           bash scripts/worker_update.sh'
           for attempt in 1 2 3; do  # a run that keeps the worker busy gets more than one try
             if railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
