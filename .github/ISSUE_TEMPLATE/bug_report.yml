@@ -37,11 +37,22 @@ body:
         - not applicable
     validations:
       required: true
+  - type: dropdown
+    id: docker
+    attributes:
+      label: Docker installed and running?
+      description: Full sandbox runs (proof and patch) need Docker. Without it, findings stay "found, not yet proven".
+      options:
+        - "yes"
+        - "no"
+        - not sure
+    validations:
+      required: true
   - type: input
     id: environment
     attributes:
       label: Environment
-      description: OS, whether Docker was installed and running, and (if relevant) backend/frontend versions.
+      description: OS and, if relevant, backend/frontend versions.
     validations:
       required: false
   - type: textarea

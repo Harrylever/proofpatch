@@ -23,10 +23,13 @@ Useful targets: `make smoke`, `make nexus`, `make worker`, `make web`, and
 
 ## Tests
 
+Run each from the repository root (the parentheses keep the `cd` local, so
+the block works when pasted whole):
+
 ```bash
-cd backend && uv run pytest        # offline test suite
-cd frontend && bun run lint        # frontend lint
-cd frontend && bun run build       # frontend production build
+(cd backend && uv run pytest)      # offline test suite
+(cd frontend && bun run lint)      # frontend lint
+(cd frontend && bun run build)     # frontend production build
 ```
 
 Please run the backend tests before opening a pull request.
