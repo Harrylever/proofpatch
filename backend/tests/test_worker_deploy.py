@@ -86,7 +86,7 @@ def test_deploy_waits_for_the_ci_tests_and_for_an_idle_worker():
     steps = jobs["update"]["steps"]
     names = [s.get("name", "") for s in steps]
     wait = next(i for i, s in enumerate(steps) if "wait" in s.get("name", "").lower())
-    exec_step = next(i for i, s in enumerate(steps) if "railway sandbox exec" in str(s.get("run", "")))
+    exec_step = next(i for i, s in enumerate(steps) if "worker_update.sh" in str(s.get("run", "")))
     assert wait < exec_step, names
     assert "/health" in steps[wait]["run"] and "busy" in steps[wait]["run"]
 
@@ -96,7 +96,7 @@ def test_deploy_exec_timeout_covers_its_own_idle_wait_and_the_prepare_time():
     # files are reset on disk while the old worker keeps running from memory
     d, _ = load_workflow("deploy-worker.yml")
     steps = d["jobs"]["update"]["steps"]
-    run = next(str(s.get("run", "")) for s in steps if "railway sandbox exec" in str(s.get("run", "")))
+    run = next(str(s.get("run", "")) for s in steps if "worker_update.sh" in str(s.get("run", "")))
     timeout = int(re.search(r"--timeout\s+(\d+)", run).group(1))
     wait = int(re.search(r"WAIT_FOR_IDLE_S=(\d+)", run).group(1))
     assert timeout >= wait + 600, (timeout, wait)  # prepare (npm ci, docker builds) + restart + health wait
@@ -106,7 +106,7 @@ def test_deploy_drains_the_worker_before_touching_the_checkout():
     # the drain flag must be set before git reset/public_prepare, and removed when the update ends
     d, _ = load_workflow("deploy-worker.yml")
     run = next(str(s.get("run", "")) for s in d["jobs"]["update"]["steps"]
-               if "railway sandbox exec" in str(s.get("run", "")))
+               if "worker_update.sh" in str(s.get("run", "")))
     drain_at = run.find("echo deploy > \"$DRAIN_FILE\"")
     reset_at = min(run.find("git reset"), run.find("git clone"))
     trap_at = run.find('trap "rm -f $DRAIN_FILE" EXIT')
@@ -121,3 +121,27 @@ def test_ci_pins_the_bun_version_instead_of_latest():
     setup = next(s for s in steps if "setup-bun" in str(s.get("uses", "")))
     version = str(setup["with"]["bun-version"])
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+
+
+def test_deploy_drains_before_waiting_and_clears_the_flag_when_it_gives_up():
+    d, _ = load_workflow("deploy-worker.yml")
+    steps = d["jobs"]["update"]["steps"]
+    wait = next(str(s.get("run", "")) for s in steps if "Drain the worker" in str(s.get("name", "")))
+    assert "echo deploy > /root/.draining" in wait          # no new runs while the deploy waits
+    assert "rm -f /root/.draining" in wait                  # the worker takes runs again on give-up
+    assert "::error::" in wait
+
+
+def test_a_failed_update_is_retried_and_says_to_re_run_deploy_worker():
+    d, _ = load_workflow("deploy-worker.yml")
+    steps = d["jobs"]["update"]["steps"]
+    run = next(str(s.get("run", "")) for s in steps if "worker_update.sh" in str(s.get("run", "")))
+    assert "for attempt in 1 2 3" in run                   # a busy worker gets more than one try
+    assert "re-run deploy worker" in run.lower()
+
+
+def test_deploy_only_triggers_on_worker_relevant_paths():
+    d, on = load_workflow("deploy-worker.yml")
+    paths = set(on["push"]["paths"])
+    assert {"backend/**", "scripts/**", "targets/**"} <= paths
+    assert ".github/workflows/deploy-worker.yml" in paths  # its own changes redeploy it
