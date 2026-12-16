@@ -33,6 +33,24 @@ USER node
 CMD ["npm", "start"]
 """
 
+# A repo with a build script (TypeScript starters, say) needs dev dependencies and a build
+# before `npm start`, which usually runs the compiled output.
+BUILD_DOCKERFILE = """FROM node:22-slim
+WORKDIR /app
+COPY package*.json ./
+RUN npm install --no-audit --no-fund
+COPY . .
+RUN npm run build
+USER node
+CMD ["npm", "start"]
+"""
+
+
+def default_dockerfile(root: Path) -> str:
+    """The generic image for a Node repo without its own Dockerfile."""
+    scripts = _pkg(root).get("scripts") or {}
+    return BUILD_DOCKERFILE if scripts.get("build") else DEFAULT_DOCKERFILE
+
 
 class SandboxError(RuntimeError):
     pass
@@ -81,14 +99,34 @@ def _pkg(root: Path) -> dict:
         return {}
 
 
+# A port wherever a Node app usually states one: `listen(4000)`, `PORT || 4100` (including
+# `Number(process.env.PORT) || 4100`, `?? 4100` and a quoted default), or a config object
+# (`port: 4500`, `const port = 4500`). `\bport\b` keeps dbPort and friends out of it.
+PORT_RE = re.compile(
+    r"""listen\(\s*['"]?(\d{4,5})['"]?
+    |\bport\b\s*\)?\s*(?:\|\||\?\?)\s*['"]?(\d{4,5})['"]?
+    |\bport\b['"]?\s*[:=]\s*['"]?(\d{4,5})['"]?
+    """, re.IGNORECASE | re.VERBOSE)
+
+
+def _first_port(text: str) -> int | None:
+    for m in PORT_RE.finditer(text):
+        for g in m.groups():
+            if g:
+                return int(g)
+    return None
+
+
 def _guess_port(root: Path) -> int:
     df = root / "Dockerfile"
     if df.exists() and (m := re.search(r"^EXPOSE\s+(\d+)", df.read_text(), re.M)):
         return int(m.group(1))
-    for f in ("server.js", "app.js", "index.js", "bin/www"):
+    for f in ("server.js", "app.js", "index.js", "bin/www", "server.ts", "app.ts", "index.ts",
+              "src/server.ts", "src/app.ts", "src/index.ts", "src/config/env.ts", "src/config.ts",
+              "src/config/env.js", "config.ts", "config.js"):
         p = root / f
-        if p.exists() and (m := re.search(r"(?:listen\(|PORT\s*\|\|\s*)(\d{4,5})", p.read_text(errors="replace"))):
-            return int(m.group(1))
+        if p.exists() and (port := _first_port(p.read_text(errors="replace"))) is not None:
+            return port
     return 3000
 
 
@@ -110,7 +148,9 @@ def detect_spec(root: Path) -> TargetSpec:
     if "mongodb" in deps or "mongoose" in deps:
         services.append(MONGO)
         env = {k: "mongodb://mongo:27017/app" for k in ("MONGODB_URI", "MONGO_URL", "MONGO_URI", "DATABASE_URL")}
-    return TargetSpec(label=pkg.get("name") or root.name, port=_guess_port(root), env=env, services=services,
+    port = _guess_port(root)
+    env.setdefault("PORT", str(port))  # apps that read process.env.PORT listen where the probe looks
+    return TargetSpec(label=pkg.get("name") or root.name, port=port, env=env, services=services,
                       health_path="/health" if "'/health'" in _read(root / "server.js") else "/")
 
 
@@ -201,7 +241,7 @@ class Sandbox:
             raise SandboxError("this worker only builds prepared targets (see scripts/public_prepare.sh)")
         else:
             if not (self.src / "Dockerfile").exists():
-                (self.src / "Dockerfile").write_text(DEFAULT_DOCKERFILE)
+                (self.src / "Dockerfile").write_text(default_dockerfile(self.src))
             args = ["build", "-q", "-t", self.image, str(self.src)]
         r = self._d(*args, timeout=600, check=False)
         self.build_log = (r.stdout + r.stderr)[-2000:]
