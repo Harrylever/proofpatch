@@ -17,3 +17,6 @@ Each folder is discovered on its own; `tests/test_route_discovery.py` holds the 
 | 10_conditional_routes | routes inside environment checks | 1 |
 | 11_middleware_generated | routes registered through helper functions | 2 |
 | 12_safety_net | untraceable `X.get('/path', fn)` kept at low confidence | 1 |
+| 13_nestjs | NestJS `@Controller` classes with `@Get`/`@Post`/... methods (named, aliased, namespace imports), `setGlobalPrefix` | 1 |
+| 14_nestjs_services | NestJS `@Inject` token + interface injection via `@Module` providers, 2–3 hop chains (4th hop cut off), destructured `@Param()`/`@Body()` | 1 |
+| 15_nestjs_inputs | NestJS `@Req()`, `Parse*Pipe`/`@UsePipes` safe coercions, DTO `@IsInt` field safe, `@UseGuards` recorded | 1 |

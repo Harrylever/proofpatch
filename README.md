@@ -55,6 +55,7 @@ make nexus                 # one prompt to model="auto", prints which model answ
 ```bash
 cd backend
 uv run python -m proofpatch audit ../targets/vuln-express --patch     # demo app: SQL injection on POST /login
+uv run python -m proofpatch audit ../targets/vuln-nest --patch        # NestJS app: SQL injection on POST /login
 uv run python -m proofpatch audit ../workdir/nodegoat --patch         # NodeGoat (after make nodegoat-prepare)
 # --exploit stops after the proof; --patch also fixes it and fires the same exploit again.
 # Every run writes runs/<time>/result.json, routing.jsonl (model per call) and report.md.
@@ -111,7 +112,7 @@ One run at a time. GitHub URLs may point at a folder: `https://github.com/<owner
 
 `PUBLIC_MODE=1` is for the public try-it link (setup: [docs/DEPLOY.md](docs/DEPLOY.md)). Only public `https://github.com/` URLs or pasted code are accepted, and each visitor gets `RUNS_PER_HOUR` runs (default 5).
 
-- **Full sandbox runs only for prepared targets:** the demo app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`. `scripts/public_prepare.sh` builds each target's image once on the server at a pinned commit. A public run starts from that image and only copies the source in, original or patched, with no network and no step of the repo's Dockerfile.
+- **Full sandbox runs only for prepared targets:** the demo app, the NestJS app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`. `scripts/public_prepare.sh` builds each target's image once on the server at a pinned commit. A public run starts from that image and only copies the source in, original or patched, with no network and no step of the repo's Dockerfile.
 - **Any other public repo, with `REMOTE_SANDBOX=1`:** proven on a throwaway Railway sandbox created for the run and destroyed when it ends. The repo's own build steps run there, never on the worker. Without it, other repos are `reason` mode, like all pasted code: no visitor's code is ever built or run.
 - **Limits on sandbox runs:** `FULL_RUNS_PER_HOUR` per visitor (default 2) and `FULL_RUNS_PER_DAY` across all visitors (default 30) cap Nexus spend. Every run stops after `RUN_TIMEOUT_S` (default 1200).
 - **Patches touch source only:** they may only edit source files, never the Dockerfile or `package.json`.
@@ -138,9 +139,9 @@ Targets run on an internal Docker network with no internet access and no ports p
 - JavaScript and TypeScript / Express only (Python next).
 - Up to **200 files** per repo (`MAX_FILES`); larger repos are truncated.
 - At most 15 candidate paths per run go to Nexus for triage (`MAX_TRIAGE`), most dangerous first.
-- Route discovery is by origin, not name (`express()`, `express.Router()`, aliases, imports, exports, mounts with full URL paths, `.route()` chains, `http(s).createServer`, environment checks, and helper functions that receive an app or router as a parameter). Modules resolve across `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx` and `index` files. Pattern tests: `backend/tests/route_repo/`.
+- Route discovery is by origin, not name (`express()`, `express.Router()`, aliases, imports, exports, mounts with full URL paths, `.route()` chains, `http(s).createServer`, environment checks, and helper functions that receive an app or router as a parameter). NestJS routes are discovered too (`@Controller` classes with `@Get`/`@Post`/... methods from `@nestjs/common`, joined with `setGlobalPrefix`). `@Body`/`@Param`/`@Query`/`@Headers`/`@Req` parameters (including destructured ones) are user input; `Parse*Pipe`, method `@UsePipes` and class-validator `@IsInt`/`@IsNumber`/`@IsBoolean`/`@IsEnum` DTO fields are treated as safe coercions, string validators stay tainted; `@UseGuards(...)` is recorded on the finding and shown to triage. `this.service.method()` and `this.method()` calls are followed up to 3 hops, through constructor injection, `@Inject` tokens and interface types resolved via `@Module` providers. Modules resolve across `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx` and `index` files. Pattern tests: `backend/tests/route_repo/`.
 - The map follows `require()` and `new Class(db)` one hop into data-access methods; deeper flows are not traced. Taint is traced within a function (plus one hop's arguments); it is a heuristic, and triage still reads the code.
-- TypeScript path aliases, middleware/auth context, SSRF and open-redirect sinks are not mapped yet.
+- TypeScript path aliases, Express middleware/auth context, SSRF and open-redirect sinks are not mapped yet (NestJS guards are; they are recorded, not evaluated).
 - Public repos only; the patch is shown as a diff, not opened as a pull request.
 - Pasted code is never run, and on the public link neither is any repo except the two prepared targets: their findings are "found, not yet proven". The public link also has the same file cap, a few runs an hour per visitor, a daily cap on sandbox runs, and keeps the Nexus key on the server.
 

@@ -26,7 +26,7 @@ MAX_EDITS = 6
 LINE_PREFIX = re.compile(r"^\s*\d+  ", re.M)  # the "  42  " prefix our context excerpts carry
 
 SYSTEM = (
-    "You fix one proven security flaw in a Node.js/Express app with the smallest safe change. "
+    "You fix one proven security flaw in a Node.js app (Express or NestJS) with the smallest safe change. "
     'Reply with ONLY a JSON object: {"edits": [{"file": string, "find": string, "replace": string}], '
     '"explanation": string under 40 words, "check": {"steps": [...], "marker": string}}. '
     '"find" is copied exactly from the code shown (without the line-number prefix) and must occur exactly '

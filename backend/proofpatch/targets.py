@@ -38,6 +38,11 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         path=REPO_ROOT / "targets" / "vuln-express", workdir="/app",
     ),
     AllowedTarget(
+        key="vuln-nest", label="NestJS app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest",),
+        path=REPO_ROOT / "targets" / "vuln-nest", workdir="/app",
+    ),
+    AllowedTarget(
         key="nodegoat", label="OWASP NodeGoat",
         urls=("https://github.com/OWASP/NodeGoat",),
         path=REPO_ROOT / "workdir" / "nodegoat", workdir="/home/node/app",

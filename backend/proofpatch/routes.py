@@ -15,6 +15,8 @@ from tree_sitter import Node
 FUNC_TYPES = {"arrow_function", "function_expression", "function", "function_declaration",
               "generator_function", "method_definition"}
 HTTP_METHODS = {"get", "post", "put", "delete", "patch", "all", "head", "options"}
+NEST_COMMON = "@nestjs/common"
+NEST_METHODS = {m.capitalize() for m in HTTP_METHODS}  # @Get, @Post, ... from @nestjs/common
 ENV_RE = re.compile(r"process\.env|NODE_ENV|\.env\b|ENVIRONMENT|get\(['\"]env['\"]\)")
 HTTP_CLIENT_RE = re.compile(r"^(req|res|request|axios|http|https|superagent|needle|got|fetch|cache|"
                             r"map|params|headers|\$|jquery|client|api_client)$", re.I)
@@ -77,6 +79,7 @@ class FoundRoute:
     mounted: bool = True         # reached from an app through app.use / router.use
     served: bool = False         # the app is passed to http(s).createServer
     obj_id: str = ""
+    guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...) on the class or method
 
 
 class _Syms:
@@ -322,6 +325,8 @@ class Discovery:
         # (receiver obj or None, method, path, call, handler args, file, condition, non_prod)
         self.routes: list[tuple[Obj | None, str, str, Node, list[Node], str, str, bool]] = []
         self.served: set[str] = set()
+        self.nest: list[FoundRoute] = []   # NestJS routes, paths before the global prefix
+        self.nest_prefix = ""               # app.setGlobalPrefix('...')
         self.param_objs: dict[tuple[str, int, str], list[Obj]] = {}  # (file, fn start, param) -> objects passed in
 
     # ----- origin resolution -----
@@ -472,9 +477,106 @@ class Discovery:
     # ----- registration scan -----
     def scan(self) -> None:
         for rel, s in self.syms.items():
+            nest_core = any(spec == "@nestjs/core" for spec, _, _ in s.imports.values())
             for n in _walk(s.root):
                 if n.type == "call_expression":
                     self._call(rel, n)
+                    if nest_core and not self.nest_prefix:
+                        self._global_prefix(n)
+                elif n.type == "class_declaration":
+                    self._nest_controller(rel, n)
+
+    # ----- NestJS: @Controller classes with @Get/@Post/... methods -----
+    def _nest_name(self, rel: str, n: Node) -> str | None:
+        """The @nestjs/common export a decorator names: `Get`, an alias of it, or `common.Get`."""
+        imports = self.syms[rel].imports
+        if n.type == "identifier":
+            imp = imports.get(_text(n))
+            if imp and imp[0] == NEST_COMMON and imp[1] == "named":
+                return imp[2]
+        elif n.type == "member_expression":
+            o, p = n.child_by_field_name("object"), n.child_by_field_name("property")
+            if o is not None and p is not None and o.type == "identifier":
+                imp = imports.get(_text(o))
+                if imp and imp[0] == NEST_COMMON and imp[1] == "namespace":
+                    return _text(p)
+        return None
+
+    def _nest_decorator(self, rel: str, d: Node) -> tuple[str, list[Node], Node] | None:
+        """(export name, arguments, call node) for a decorator imported from @nestjs/common."""
+        expr = d.named_children[0] if d.named_children else None
+        if expr is None:
+            return None
+        args: list[Node] = []
+        if expr.type == "call_expression":
+            a = expr.child_by_field_name("arguments")
+            args = a.named_children if a is not None else []
+            name = self._nest_name(rel, expr.child_by_field_name("function"))
+        else:
+            name = self._nest_name(rel, expr)
+        return (name, args, expr) if name else None
+
+    @staticmethod
+    def _nest_paths(args: list[Node]) -> list[str]:
+        """`()` -> [''], `('x')`, `(['a', 'b'])`, `({ path: 'x' })`; anything else is dynamic."""
+        if not args:
+            return [""]
+        a = args[0]
+        if a.type in {"string", "template_string"}:
+            return [_strval(a)]
+        if a.type == "array":
+            out = [_strval(c) for c in a.named_children if c.type in {"string", "template_string"}]
+            return out if len(out) == len(a.named_children) and out else ["<dynamic>"]
+        if a.type == "object":
+            for c in a.named_children:
+                k = c.child_by_field_name("key") if c.type == "pair" else None
+                if k is not None and _strval(k) == "path":
+                    return Discovery._nest_paths([c.child_by_field_name("value")])
+            return [""]  # @Controller({ host: ... }) with no path
+        return ["<dynamic>"]
+
+    def _nest_controller(self, rel: str, cls: Node) -> None:
+        decos = [c for c in cls.children if c.type == "decorator"]
+        if cls.parent is not None and cls.parent.type == "export_statement":
+            decos += [c for c in cls.parent.children if c.type == "decorator"]
+        prefixes = None
+        class_guards: list[str] = []
+        for d in decos:
+            nd = self._nest_decorator(rel, d)
+            if nd and nd[0] == "Controller":
+                prefixes = self._nest_paths(nd[1])
+            elif nd and nd[0] == "UseGuards":
+                class_guards += [_text(a) for a in nd[1]]
+        body = cls.child_by_field_name("body")
+        if prefixes is None or body is None:
+            return
+        pending: list[Node] = []
+        for c in body.children:
+            if c.type == "decorator":
+                pending.append(c)
+                continue
+            if c.type == "method_definition":
+                for d in pending:
+                    nd = self._nest_decorator(rel, d)
+                    if not nd or nd[0] not in NEST_METHODS:
+                        continue
+                    guards = list(class_guards)
+                    for d2 in pending:
+                        nd2 = self._nest_decorator(rel, d2)
+                        if nd2 and nd2[0] == "UseGuards":
+                            guards += [g for g in (_text(a) for a in nd2[1]) if g not in guards]
+                    for prefix in prefixes:
+                        for path in self._nest_paths(nd[1]):
+                            self.nest.append(FoundRoute(
+                                nd[0].upper(), _join(prefix, path), path, rel, _line(nd[2]), [c], nd[2],
+                                obj_id=f"{rel}:{_line(cls)}:controller", guards=list(guards)))
+            pending = []
+
+    def _global_prefix(self, n: Node) -> None:
+        fn, args = n.child_by_field_name("function"), n.child_by_field_name("arguments")
+        if fn is not None and fn.type == "member_expression" and args is not None and args.named_children \
+                and _text(fn.child_by_field_name("property")) == "setGlobalPrefix":
+            self.nest_prefix = _path_of(args.named_children[0]) or ""
 
     def _call(self, rel: str, n: Node) -> None:
         fn, args_n = n.child_by_field_name("function"), n.child_by_field_name("arguments")
@@ -565,6 +667,10 @@ class Discovery:
             if oid in child_ids or (oid not in by_obj and oid not in self.mounts):
                 continue
             self._walk_obj(root, "", {oid}, root.kind == "app", by_obj, out, oid in self.served)
+        for r in self.nest:
+            r.full_path = _join(self.nest_prefix, r.full_path)
+            out.append(r)
+        self.nest = []
         return out
 
     def _walk_obj(self, obj: Obj, prefix: str, seen: set, mounted: bool, by_obj: dict,

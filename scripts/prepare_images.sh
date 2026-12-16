@@ -5,5 +5,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 docker pull node:22-slim
 docker build -t proofpatch/vuln-express:latest targets/vuln-express
+docker build -t proofpatch/vuln-nest:latest targets/vuln-nest
 echo "Images ready:"
 docker images | grep -E 'proofpatch|node' || true
