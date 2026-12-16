@@ -24,7 +24,9 @@ def _prompt(p: Path_) -> str:
         f"Risky call: {p.sink.kind} via {p.sink.call} at {p.sink.file or p.file}:"
         f"{','.join(map(str, p.lines)) if len(p.lines) > 1 else p.sink.line}"
         f"{' (reached through ' + p.via + ')' if p.via else ''}; "
-        f"builds argument dynamically: {p.sink.dynamic}\n\nHandler code:\n{p.snippet[:3000]}"
+        f"builds argument dynamically: {p.sink.dynamic}; "
+        f"request input reaches it: {p.sink.tainted}"
+        f"{'; trace: ' + p.sink.trace if p.sink.trace else ''}\n\nHandler code:\n{p.snippet[:3000]}"
     )
 
 

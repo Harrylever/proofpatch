@@ -4,7 +4,9 @@ A symbol table tracks each variable's origin (`express()`, `express.Router()`, a
 `require`/`import`, `module.exports`/`export`). Mounts (`app.use`, `router.use`) are joined into
 full URL paths, `.route()` chains and `http.createServer(app)` are understood, and routes inside
 environment checks keep their condition. A route call on an object that cannot be traced is kept,
-marked low confidence. Functions that receive a router as a parameter are tier 2 (Saturday)."""
+marked low confidence. Tier 2: when a helper function is called with an app or router
+(`register(router)`), the parameter is bound to that object, so routes registered through helpers
+resolve with their mount paths."""
 import re
 from dataclasses import dataclass, field
 
@@ -87,11 +89,16 @@ class _Syms:
         self.exports: dict[str, Node | str] = {}                 # export name -> node, or a var name
         self.express_names: set[str] = set()
         self.router_names: set[str] = set()
+        self.funcs: dict[str, Node] = {}                         # name -> function node
         for n in _walk(root):
             if n.type == "variable_declarator":
                 self._declarator(n)
             elif n.type == "assignment_expression":
                 self._assignment(n)
+            elif n.type == "function_declaration":
+                nm = n.child_by_field_name("name")
+                if nm is not None:
+                    self.funcs[_text(nm)] = n
             elif n.type == "import_statement":
                 self._import(n)
             elif n.type == "export_statement":
@@ -117,6 +124,8 @@ class _Syms:
                 self._bind_import(nm, spec, "named" if prop else "default", prop)
             else:
                 self.bindings.setdefault(nm, value)
+                if value.type in FUNC_TYPES:
+                    self.funcs[nm] = value
         elif name.type == "object_pattern" and spec is not None and prop is None:
             for c in name.named_children:
                 if c.type == "shorthand_property_identifier_pattern":
@@ -133,6 +142,8 @@ class _Syms:
         lt = _text(left)
         if left.type == "identifier":
             self.bindings.setdefault(lt, right)
+            if right.type in FUNC_TYPES:
+                self.funcs.setdefault(lt, right)
         elif lt == "module.exports":
             self.exports["default"] = right
             if right.type == "object":
@@ -185,23 +196,64 @@ class _Syms:
                         self.exports[_text(al or nm)] = _text(nm)
 
 
+def _pattern_names(pat: Node | None) -> set[str]:
+    out: set[str] = set()
+    if pat is None:
+        return out
+    if pat.type in {"identifier", "shorthand_property_identifier_pattern"}:
+        out.add(_text(pat))
+    elif pat.type in {"assignment_pattern", "object_pattern", "array_pattern", "rest_pattern"}:
+        for c in pat.named_children:
+            out |= _pattern_names(c)
+    return out
+
+
+def _param_list(fn: Node) -> list[str | None]:
+    """Parameter names in order; None for a parameter that is not a plain name (destructuring)."""
+    params = fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter")
+    if params is None:
+        return []
+    if params.type == "identifier":
+        return [_text(params)]
+    out: list[str | None] = []
+    for c in params.named_children:
+        pat = c
+        if c.type in {"required_parameter", "optional_parameter"}:  # TypeScript: `app: Express`
+            pat = c.child_by_field_name("pattern")
+        elif c.type == "assignment_pattern":
+            pat = c.child_by_field_name("left")
+        out.append(_text(pat) if pat is not None and pat.type == "identifier" else None)
+    return out
+
+
 def _param_names(fn: Node) -> set[str]:
     out: set[str] = set()
     params = fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter")
     if params is not None:
-        for c in _walk(params):
-            if c.type in {"identifier", "shorthand_property_identifier_pattern"}:
-                out.add(_text(c))
+        if params.type == "identifier":
+            return {_text(params)}
+        for c in params.named_children:
+            pat = c
+            if c.type in {"required_parameter", "optional_parameter"}:
+                pat = c.child_by_field_name("pattern")
+            elif c.type == "assignment_pattern":
+                pat = c.child_by_field_name("left")
+            out |= _pattern_names(pat)
     return out
 
 
-def _is_param(node: Node, name: str) -> bool:
+def _param_owner(node: Node, name: str) -> Node | None:
+    """The nearest enclosing function that has `name` as a parameter."""
     p = node.parent
     while p is not None:
         if p.type in FUNC_TYPES and name in _param_names(p):
-            return True
+            return p
         p = p.parent
-    return False
+    return None
+
+
+def _is_param(node: Node, name: str) -> bool:
+    return _param_owner(node, name) is not None
 
 
 def _branch_non_prod(cond: str, in_consequence: bool) -> bool | None:
@@ -270,6 +322,7 @@ class Discovery:
         # (receiver obj or None, method, path, call, handler args, file, condition, non_prod)
         self.routes: list[tuple[Obj | None, str, str, Node, list[Node], str, str, bool]] = []
         self.served: set[str] = set()
+        self.param_objs: dict[tuple[str, int, str], list[Obj]] = {}  # (file, fn start, param) -> objects passed in
 
     # ----- origin resolution -----
     def _obj(self, rel: str, n: Node, kind: str) -> Obj:
@@ -342,11 +395,79 @@ class Discovery:
                     return self._from_module(rel, imp[0], "named", _text(p), depth + 1)
         return None
 
+    def _resolve_all(self, rel: str, n: Node) -> list[Obj]:
+        """Like _expr, but a parameter bound by _bind_params resolves to every object passed to it."""
+        if n.type == "identifier":
+            owner = _param_owner(n, _text(n))
+            if owner is not None:
+                return list(self.param_objs.get((rel, owner.start_byte, _text(n)), []))
+        o = self._expr(rel, n)
+        return [o] if o is not None else []
+
     def _resolve_at(self, rel: str, n: Node) -> Obj | None:
-        """Resolve an expression at a call site; a function parameter is tier 2 (unresolved)."""
-        if n.type == "identifier" and _is_param(n, _text(n)):
+        objs = self._resolve_all(rel, n)
+        return objs[0] if objs else None
+
+    # ----- tier 2: helper functions that receive an app or router -----
+    def _callee(self, rel: str, fn: Node) -> tuple[str, Node] | None:
+        s = self.syms[rel]
+        if fn.type == "identifier":
+            nm = _text(fn)
+            if nm in s.funcs:
+                return rel, s.funcs[nm]
+            if nm in s.imports:
+                spec, kind, prop = s.imports[nm]
+                return self._imported_func(rel, spec, prop if kind == "named" else "default")
             return None
-        return self._expr(rel, n)
+        if fn.type == "member_expression":
+            obj, prop = fn.child_by_field_name("object"), fn.child_by_field_name("property")
+            if obj is None or prop is None:
+                return None
+            if obj.type == "identifier":
+                imp = s.imports.get(_text(obj))
+                if imp and imp[1] == "namespace":
+                    return self._imported_func(rel, imp[0], _text(prop))
+            r = self.ri.lookup_member(rel, _text(obj), _text(prop))
+            return (r[0], r[1]) if r else None
+        return None
+
+    def _imported_func(self, rel: str, spec: str, name: str) -> tuple[str, Node] | None:
+        target = self.ri.resolve_module(rel, spec)
+        if target is None:
+            return None
+        exp = self.syms[target].exports.get(name)
+        if isinstance(exp, str):
+            node = self.syms[target].funcs.get(exp)
+        else:
+            node = exp if exp is not None and exp.type in FUNC_TYPES else None
+        return (target, node) if node is not None else None
+
+    def _bind_params(self) -> None:
+        """Bind each parameter of a helper function to the app/router objects callers pass in."""
+        for _ in range(3):  # a helper calling another helper settles in a pass or two
+            changed = False
+            for rel, s in self.syms.items():
+                for n in _walk(s.root):
+                    if n.type != "call_expression":
+                        continue
+                    fn, args_n = n.child_by_field_name("function"), n.child_by_field_name("arguments")
+                    if fn is None or args_n is None:
+                        continue
+                    callee = self._callee(rel, fn)
+                    if callee is None:
+                        continue
+                    frel, fnode = callee
+                    params = _param_list(fnode)
+                    for i, a in enumerate(args_n.named_children):
+                        if i >= len(params) or not params[i]:
+                            continue
+                        for o in self._resolve_all(rel, a):
+                            lst = self.param_objs.setdefault((frel, fnode.start_byte, params[i]), [])
+                            if o not in lst:
+                                lst.append(o)
+                                changed = True
+            if not changed:
+                break
 
     # ----- registration scan -----
     def scan(self) -> None:
@@ -375,17 +496,16 @@ class Discovery:
                     self.served.add(o.id)
 
     def _mount(self, rel: str, recv: Node, args: list[Node], call: Node) -> None:
-        parent = self._resolve_at(rel, recv)
-        if parent is None:
-            return
-        prefix = ""
-        if args and _path_of(args[0]) is not None:
-            prefix, args = _path_of(args[0]) or "", args[1:]
-        for a in args:
-            for item in (a.named_children if a.type == "array" else [a]):
-                child = self._resolve_at(rel, item)
-                if child is not None and child.id != parent.id:
-                    self.mounts.setdefault(parent.id, []).append((prefix, child))
+        for parent in self._resolve_all(rel, recv):
+            prefix = ""
+            rest = args
+            if args and _path_of(args[0]) is not None:
+                prefix, rest = _path_of(args[0]) or "", args[1:]
+            for a in rest:
+                for item in (a.named_children if a.type == "array" else [a]):
+                    for child in self._resolve_all(rel, item):
+                        if child.id != parent.id:
+                            self.mounts.setdefault(parent.id, []).append((prefix, child))
 
     def _route(self, rel: str, n: Node, method: str, recv: Node, args: list[Node]) -> None:
         # chained: X.route('/p').get(h).post(h) -> descend to the .route() call
@@ -412,12 +532,14 @@ class Discovery:
             path, handlers = _path_of(args[0]), args[1:]
         if path is None:
             path = "<dynamic>"
-        obj = self._resolve_at(rel, root)
-        if obj is None:
+        objs = self._resolve_all(rel, root)
+        if not objs:
             if not self._safety_net_ok(root, path, handlers):
                 return
+            objs = [None]
         cond, non_prod = _conditions(n)
-        self.routes.append((obj, method, path, n, handlers, rel, cond, non_prod))
+        for obj in objs:
+            self.routes.append((obj, method, path, n, handlers, rel, cond, non_prod))
 
     @staticmethod
     def _safety_net_ok(recv: Node, path: str, handlers: list[Node]) -> bool:
@@ -457,5 +579,6 @@ class Discovery:
 
 def discover(ri) -> list[FoundRoute]:
     d = Discovery(ri)
+    d._bind_params()
     d.scan()
     return d.found()

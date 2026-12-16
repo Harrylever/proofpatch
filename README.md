@@ -25,7 +25,7 @@ Small teams ship with no security review, and scanners bury them in warnings nob
 | Step | Does | Who |
 |---|---|---|
 | 1 Ingest | Shallow clone, skip `node_modules`, cap files | Plain code |
-| 2 Map | Tree-sitter finds routes, user input, risky calls (SQL, MongoDB, file paths, shell, eval), following named handlers across files | Plain code |
+| 2 Map | Tree-sitter finds routes, user input, risky calls (SQL, MongoDB, file paths, shell, eval), following named handlers and data-access methods across files. A light taint pass checks whether request input actually reaches each call (through assignments, destructuring and aliases, and across a data-access hop) | Plain code |
 | 3 Triage | Scores each input-to-risky-call path | Fireworks Nexus Auto |
 | 4 Exploit | Writes a proof-of-concept request | Fireworks Nexus Auto |
 | 5 Verify | Runs target in Docker, fires request, judges logs | Plain code + small model |
@@ -128,11 +128,12 @@ Targets run on an internal Docker network with no internet access and no ports p
 
 ## Limits
 
-- JavaScript / Express only (Python next).
+- JavaScript and TypeScript / Express only (Python next).
 - Up to **200 files** per repo (`MAX_FILES`); larger repos are truncated.
 - At most 15 candidate paths per run go to Nexus for triage (`MAX_TRIAGE`), most dangerous first.
-- Route discovery is by origin, not name (`express()`, `express.Router()`, aliases, imports, exports, mounts with full URL paths, `.route()` chains, `http(s).createServer`, environment checks). Routes in functions that receive a router as a parameter are found at low confidence until tier 2 lands. Pattern tests: `backend/tests/route_repo/`.
-- The map follows `require()` and `new Class(db)` one hop into data-access methods; deeper flows are not traced.
+- Route discovery is by origin, not name (`express()`, `express.Router()`, aliases, imports, exports, mounts with full URL paths, `.route()` chains, `http(s).createServer`, environment checks, and helper functions that receive an app or router as a parameter). Modules resolve across `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx` and `index` files. Pattern tests: `backend/tests/route_repo/`.
+- The map follows `require()` and `new Class(db)` one hop into data-access methods; deeper flows are not traced. Taint is traced within a function (plus one hop's arguments); it is a heuristic, and triage still reads the code.
+- TypeScript path aliases, middleware/auth context, SSRF and open-redirect sinks are not mapped yet.
 - Public repos only; the patch is shown as a diff, not opened as a pull request.
 - Pasted code and the public link are never run: their findings are "found, not yet proven". The public link also has the same file cap and a few runs an hour per visitor, and keeps the Nexus key on the server.
 
@@ -155,6 +156,7 @@ docs/       Notes
 - 2026-12-15: exploit + verify in the sandbox (`--exploit`). Proven by marker on the demo app (SQL injection, POST /login) and on NodeGoat (server-side JS injection via `eval`, POST /contributions, after logging in as the seeded user1).
 - 2026-12-15: patch + re-prove (`--patch`). 5 of 5 full runs proven and fixed (3 on the demo app, 2 on NodeGoat; some needed their one retry). Fixes: parameterized query on the demo app; `eval` replaced with `parseInt(..., 10)` on NodeGoat, matching the fix NodeGoat's authors left in a comment.
 - 2026-12-15: report step with CWE and ASVS 5.0 tags (`report.md` per run). Nexus calls now retry once on timeouts, 429 and 5xx, with a 180 s timeout, after one run died when a slow exploit call passed the old 90 s limit.
+- 2026-12-16: mapper improvements: helper-function route registration resolves at high confidence (the two tier-2 xfails now pass), light taint marks whether request input reaches each risky call with a trace (shown to triage; tainted dynamic calls rank first), TypeScript, `.mjs`/`.cjs` and `index` module resolution, dead `ROUTE_OBJECTS` removed. Live: NodeGoat and the demo app still proven and fixed.
 - 2026-12-15: saved demo runs in `gallery/`: the demo app and NodeGoat, both proven and fixed through the worker. On NodeGoat the first fix was rejected (its normal-use check failed on the original app) and the retry held.
 - 2026-12-15: web page (Next.js, Tailwind, shadcn/ui, bun). Live from the page: the demo app's folder URL ran proven and fixed, with every step, Nexus call, proof, diff and report streamed in.
 - 2026-12-15: web worker (FastAPI + server-sent events), reason-only mode for pasted code and the public link, GitHub folder URLs. Live: the demo app's folder URL ran proven and fixed through the worker; a pasted `exec` snippet got a proposed proof, not run.

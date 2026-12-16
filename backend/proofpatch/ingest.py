@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", "coverage", ".next"}
-JS_EXTS = {".js", ".mjs", ".cjs"}
+JS_EXTS = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
 MAX_FILE_BYTES = 200_000
 
 

@@ -87,21 +87,13 @@ def test_12_safety_net_keeps_untraceable_routes_at_low_confidence():
     assert [(r.method, r.full_path, r.confidence) for r in rs] == [("GET", "/mystery", "low")]
 
 
-# Tier 2 (Saturday): a router passed into a function. Tier 1 still finds the route, at low
-# confidence and without the mount prefix, which is the safety net doing its job.
-@pytest.mark.parametrize("case,path,tier1_path", [
-    ("09_dynamic_registration", "/api/dyn", "/dyn"),
-    ("11_middleware_generated", "/healthz", "/healthz"),
-])
-def test_tier2_patterns_are_found_but_only_at_low_confidence(case, path, tier1_path):
-    assert pairs(case) == {("GET", tier1_path)}
-    assert all(r.confidence == "low" for r in routes(case))
-
-
-@pytest.mark.xfail(strict=True, reason="tier 2 (Saturday): bind call arguments to function parameters")
+# Tier 2: an app or router passed into a helper function. The parameter is bound to the
+# object the caller passes, so the route resolves with high confidence and its full mount path,
+# and there is no leftover low-confidence copy from the safety net.
 @pytest.mark.parametrize("case,path", [
     ("09_dynamic_registration", "/api/dyn"),
     ("11_middleware_generated", "/healthz"),
 ])
-def test_tier2_patterns_resolve_with_high_confidence_and_full_path(case, path):
-    assert pairs(case, "high") == {("GET", path)}
+def test_tier2_helper_function_registration_resolves(case, path):
+    rs = routes(case)
+    assert [(r.method, r.full_path, r.confidence) for r in rs] == [("GET", path, "high")]
