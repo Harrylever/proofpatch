@@ -2,7 +2,14 @@
 import json
 
 from proofpatch import sandbox
-from proofpatch.sandbox import MONGO, Sandbox, TargetSpec, _guess_port, default_dockerfile, detect_spec
+from proofpatch.sandbox import (
+    MONGO,
+    Sandbox,
+    TargetSpec,
+    _guess_port,
+    default_dockerfile,
+    detect_spec,
+)
 
 
 def write_pkg(root, **pkg):
@@ -62,13 +69,11 @@ def test_detect_spec_ts_mongoose_project(tmp_path):
 
 def test_zero_candidates_explains_that_there_was_nothing_to_prove(tmp_path, monkeypatch):
     from proofpatch import pipeline
-    from proofpatch.config import Settings
     from proofpatch.ingest import collect_files
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "app.js").write_text("const app = require('express')();\napp.get('/', (req, res) => res.send('ok'));\n")
     ing = collect_files(repo, 200)
-    settings = Settings("k", "https://x.test/v1", "auto", 200, tmp_path)
     events = []
     out = pipeline.run_exploits([], ing, object(), tmp_path / "run", 3, emit=lambda *a, **k: events.append(k),
                                 candidates=0)
@@ -108,6 +113,22 @@ def test_generic_targets_get_port_set_so_env_port_apps_listen_where_probed(tmp_p
     assert spec.port == 3000
     assert spec.env.get("PORT") == "3000"  # the app reads PORT, so it listens where we probe
 
+
+def test_guess_port_prefers_listen_over_a_earlier_config_port(tmp_path):
+    entry = tmp_path / "dbport"
+    (entry / "src").mkdir(parents=True)
+    (entry / "src" / "server.ts").write_text(
+        "import config from './config';\n"
+        "const db = { port: 5432 };\n"          # earlier in the file, by position
+        "server.listen(3000, () => {});\n")
+    assert _guess_port(entry) == 3000  # a listen() call outranks a config-style port
+
+
+def test_guess_port_reads_nestjs_main_ts(tmp_path):
+    entry = tmp_path / "nest"
+    (entry / "src").mkdir(parents=True)
+    (entry / "src" / "main.ts").write_text("await app.listen(4000, '0.0.0.0');\n")
+    assert _guess_port(entry) == 4000
 
 def test_default_dockerfile_uses_npm_ci_when_a_lockfile_exists(tmp_path):
     write_pkg(tmp_path, scripts={"start": "node server.js"})
