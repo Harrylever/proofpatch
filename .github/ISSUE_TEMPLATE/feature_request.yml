@@ -6,7 +6,7 @@ body:
     attributes:
       content: |
         Thanks for the suggestion. Bugs and security issues have their own
-        templates — see [CONTRIBUTING.md](../CONTRIBUTING.md) for how to
+        templates — see [CONTRIBUTING.md](https://github.com/Harrylever/proofpatch/blob/main/CONTRIBUTING.md) for how to
         contribute a change.
   - type: textarea
     id: problem

@@ -7,7 +7,7 @@ body:
       content: |
         Thanks for taking the time to report a bug.
 
-        **Do not report security vulnerabilities here** — see [SECURITY.md](../SECURITY.md) and use the repository's private vulnerability reporting instead.
+        **Do not report security vulnerabilities here** — see [SECURITY.md](https://github.com/Harrylever/proofpatch/blob/main/SECURITY.md) and use the repository's private vulnerability reporting instead.
 
         Remove the Fireworks API key and anything else secret from anything you paste.
   - type: textarea
