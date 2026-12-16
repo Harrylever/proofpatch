@@ -78,9 +78,14 @@ jobs:
           else
             git clone --quiet --branch main https://github.com/Harrylever/proofpatch.git /root/proofpatch
           fi
-          cd /root/proofpatch && exec bash scripts/worker_update.sh'
+          cd /root/proofpatch
+          # The wait above already covered a run in progress; this one only handles a run that
+          # starts while the images are rebuilding. Keep it short so the restart cannot outlast
+          # the exec timeout below (which must exceed this wait plus the prepare and restart time).
+          export WAIT_FOR_IDLE_S=300
+          exec bash scripts/worker_update.sh'
           railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
-            --id "$RAILWAY_SANDBOX_ID" --timeout 900 -- "$CMD"
+            --id "$RAILWAY_SANDBOX_ID" --timeout 1800 -- "$CMD"
 
       - name: Check the worker health
         run: |
