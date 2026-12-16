@@ -111,8 +111,10 @@ export interface Health {
   ok: boolean;
   public: boolean;
   sandbox: boolean;
-  /** Public worker only: the prepared repos that run in the sandbox. Everything else reasons only. */
+  /** Public worker only: the prepared repos that run in the sandbox on the worker itself. */
   full_sources: { label: string; url: string }[] | null;
+  /** Public worker only: any other public repo is proven on a throwaway sandbox, destroyed after the run. */
+  remote_sandbox?: boolean;
   busy: string | null;
 }
 

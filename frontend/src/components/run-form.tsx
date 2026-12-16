@@ -29,10 +29,10 @@ export function RunForm({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // The public worker proves only its prepared repos; the local worker proves anything when Docker is up.
-  const provable = health?.public
-    ? (health.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(url))
-    : true;
+  // The public worker proves its prepared repos, and any public repo when throwaway sandboxes are on;
+  // the local worker proves anything when Docker is up.
+  const prepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(url));
+  const provable = health?.public ? prepared || !!health.remote_sandbox : true;
   const canProve = !!health?.sandbox && provable;
   const mode: Mode = tab === "paste" || !canProve ? "reason" : "full";
 
@@ -115,7 +115,9 @@ export function RunForm({
           {health === null
             ? "Connecting to the worker…"
             : mode === "full"
-              ? "Runs in a Docker sandbox with no internet access, then patches and re-fires the same attack."
+              ? health.public && !prepared
+                ? "Runs in a fresh sandbox that is destroyed afterwards: builds the repo, attacks it, patches it, re-fires the same attack."
+                : "Runs in a Docker sandbox with no internet access, then patches and re-fires the same attack."
               : health.public
                 ? health.sandbox
                   ? "Only the two example repos run in the sandbox here. Any other repo is read and reasoned about, never run."

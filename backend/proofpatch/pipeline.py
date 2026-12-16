@@ -9,6 +9,7 @@ after writing an exploit plan for the top lead, which is shown but never run.
 """
 import json
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from .config import Settings
@@ -17,6 +18,7 @@ from .ingest import IngestResult, collect_files, ingest, save_paste
 from .mapper import map_repo
 from .nexus import Nexus, NexusError
 from .patch import patch_and_reprove
+from .remote import Ledger, RemoteDocker, RemoteError
 from .report import build_report
 from .sandbox import Sandbox, SandboxError, copy_source, detect_spec
 from .standards import tags_for
@@ -49,10 +51,11 @@ def model_row(row: dict) -> dict:
 def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
           exploit: bool = True, patch: bool = True, top: int = 3, nexus: Nexus | None = None,
           run_dir: Path | None = None, emit=_quiet, label: str | None = None,
-          prebuilt: dict | None = None) -> dict:
+          prebuilt: dict | None = None, remote: bool = False) -> dict:
     """Run the pipeline on a repo (`src`: local path or public GitHub URL) or on pasted `code`.
     `label` is what the run calls its source (a prepared target's public URL, not its server path).
-    `prebuilt` runs the target from its prepared image (public worker) instead of building the repo."""
+    `prebuilt` runs the target from its prepared image (public worker) instead of building the repo.
+    `remote` runs the sandbox stage on a throwaway Railway sandbox, destroyed when the stage ends."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     run_dir = run_dir or settings.runs_dir / time.strftime("%Y%m%d-%H%M%S")
@@ -78,7 +81,8 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
               "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
     if exploit and mode == "full":
-        result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt)
+        result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
+                                         settings.runs_dir / "remote_sandboxes.json")
     elif exploit:
         result["exploit"] = plan_leads(ranked, ing, nexus, emit)
     else:
@@ -113,8 +117,14 @@ def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet)
     return out
 
 
+def _on(spec, docker_env: dict | None):
+    spec.docker_env = docker_env  # carried to the patched rebuild, which reuses the spec
+    return spec
+
+
 def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: Path, top: int,
-                 patch: bool = False, emit=_quiet, prebuilt: dict | None = None) -> dict:
+                 patch: bool = False, emit=_quiet, prebuilt: dict | None = None, remote: bool = False,
+                 ledger_path: Path | None = None) -> dict:
     """Try the top `top` exploitable findings in one sandbox; stop at the first one proven. With
     `patch`, fix it while the original app is still up (its normal-use check is validated there)."""
     targets = [f for f in ranked if f["parsed"] and f["exploitable"]][:top]
@@ -127,11 +137,13 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
     spec = detect_spec(src)
     spec.prebuilt = prebuilt
-    out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services]}
+    out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services],
+                      "remote": remote}
     step = "exploit"
+    host = RemoteDocker(Ledger(ledger_path or run_dir / "remote_sandboxes.json"), emit) if remote else nullcontext()
     try:
         emit("step", step="exploit", status="start", sandbox=out["sandbox"], trying=[f["path"]["id"] for f in targets])
-        with Sandbox(src, spec) as sb:
+        with host as docker_env, Sandbox(src, _on(spec, docker_env)) as sb:
             emit("step", step="verify", status="start", note="target is up in the sandbox")
             for f in targets:
                 rec = prove(f, sb, nexus, src, ing.files, emit=emit)
@@ -157,7 +169,7 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
                 out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work", emit=emit)
                 emit("step", step="patch", status="done", fixed=out["patch"]["fixed"], diff=out["patch"].get("diff"),
                      explanation=out["patch"].get("explanation"))
-    except (SandboxError, NexusError) as e:  # recorded, so the run file and report are still written
+    except (SandboxError, NexusError, RemoteError) as e:  # recorded, so the run file and report are still written
         out["error"] = f"{type(e).__name__}: {e}"
         emit("step", step=step, status="error", error=out["error"])
     return out

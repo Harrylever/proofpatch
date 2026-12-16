@@ -58,6 +58,7 @@ class TargetSpec:
     services: list[Service] = field(default_factory=list)
     notes: str = ""
     prebuilt: dict | None = None  # {"image", "workdir", "user"}: copy the source onto a prepared image
+    docker_env: dict | None = None  # Docker CLI settings for a remote host (a throwaway Railway sandbox)
 
     @property
     def base_url(self) -> str:
@@ -128,8 +129,9 @@ def copy_source(root: Path, dest: Path) -> Path:
     return dest
 
 
-def _docker(*args: str, timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+def _docker(*args: str, timeout: int = 120, check: bool = True, env: dict | None = None) -> subprocess.CompletedProcess:
+    r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout,
+                       env={**os.environ, **env} if env else None)
     if check and r.returncode != 0:
         raise SandboxError(f"docker {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[-400:]}")
     return r
@@ -182,6 +184,10 @@ class Sandbox:
         self.image = f"proofpatch/run:{spec.label.lower().replace('/', '-')[:40]}-{self.id}"
         self.containers: list[str] = []
         self.build_log = ""
+        self.env = spec.docker_env
+
+    def _d(self, *args: str, **kw) -> subprocess.CompletedProcess:
+        return _docker(*args, env=self.env, **kw)
 
     # lifecycle -------------------------------------------------------------------------------
     def build(self) -> None:
@@ -191,13 +197,13 @@ class Sandbox:
             df.write_text(f"FROM {pre['image']}\nCOPY --chown={pre['user']}:{pre['user']} . {pre['workdir']}\n"
                           f"USER {pre['user']}\n")
             args = ["build", "-q", "--network", "none", "-f", str(df), "-t", self.image, str(self.src)]
-        elif OFFLINE_BUILD:
+        elif OFFLINE_BUILD and not self.env:  # a throwaway remote sandbox may build anything
             raise SandboxError("this worker only builds prepared targets (see scripts/public_prepare.sh)")
         else:
             if not (self.src / "Dockerfile").exists():
                 (self.src / "Dockerfile").write_text(DEFAULT_DOCKERFILE)
             args = ["build", "-q", "-t", self.image, str(self.src)]
-        r = _docker(*args, timeout=600, check=False)
+        r = self._d(*args, timeout=600, check=False)
         self.build_log = (r.stdout + r.stderr)[-2000:]
         if r.returncode != 0:
             hint = " (is this target prepared? run scripts/public_prepare.sh)" if pre else ""
@@ -205,17 +211,17 @@ class Sandbox:
 
     def up(self) -> "Sandbox":
         self.build()
-        _docker("network", "create", "--internal", self.net)
+        self._d("network", "create", "--internal", self.net)
         for svc in self.spec.services:
             name = f"pp-{svc.name}-{self.id}"
-            _docker("run", "-d", "--name", name, "--network", self.net, "--network-alias", svc.alias,
+            self._d("run", "-d", "--name", name, "--network", self.net, "--network-alias", svc.alias,
                     *svc.args, svc.image)
             self.containers.append(name)
             if svc.ready_cmd:
-                self._wait(lambda n=name, c=svc.ready_cmd: _docker("exec", n, *c, check=False, timeout=15).returncode == 0,
+                self._wait(lambda n=name, c=svc.ready_cmd: self._d("exec", n, *c, check=False, timeout=15).returncode == 0,
                            f"{svc.name} did not become ready")
         env = [a for k, v in self.spec.env.items() for a in ("-e", f"{k}={v}")]
-        _docker("run", "-d", "--name", self.app, "--network", self.net, "--network-alias", "target",
+        self._d("run", "-d", "--name", self.app, "--network", self.net, "--network-alias", "target",
                 "--memory", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp", *env,
                 self.image, *self.spec.cmd)
         self.containers.append(self.app)
@@ -229,10 +235,10 @@ class Sandbox:
 
     def down(self) -> None:
         for c in reversed(self.containers):
-            _docker("rm", "-f", c, check=False)
+            self._d("rm", "-f", c, check=False)
         self.containers.clear()
-        _docker("network", "rm", self.net, check=False)
-        _docker("rmi", "-f", self.image, check=False)
+        self._d("network", "rm", self.net, check=False)
+        self._d("rmi", "-f", self.image, check=False)
 
     def __enter__(self) -> "Sandbox":
         try:
@@ -249,15 +255,15 @@ class Sandbox:
         return self._probe({"base": self.spec.base_url, "steps": steps})
 
     def restart(self) -> None:
-        _docker("start", self.app)
+        self._d("start", self.app)
         self._wait_healthy()
 
     def logs(self, tail: int = 60) -> str:
-        r = _docker("logs", "--tail", str(tail), self.app, check=False)
+        r = self._d("logs", "--tail", str(tail), self.app, check=False)
         return (r.stdout + r.stderr)[-4000:]
 
     def running(self) -> bool:
-        r = _docker("inspect", "-f", "{{.State.Running}}", self.app, check=False)
+        r = self._d("inspect", "-f", "{{.State.Running}}", self.app, check=False)
         return r.stdout.strip() == "true"
 
     # internals ---------------------------------------------------------------------------------
@@ -266,7 +272,7 @@ class Sandbox:
             r = subprocess.run(
                 ["docker", "run", "--rm", "--network", self.net, "--memory", "128m", *HARDEN, "--read-only",
                  "-e", "PLAN=" + json.dumps(plan), PROBE_IMG, "node", "-e", PROBE_JS],
-                capture_output=True, text=True, timeout=timeout)
+                capture_output=True, text=True, timeout=timeout, env={**os.environ, **self.env} if self.env else None)
         except subprocess.TimeoutExpired:
             return [{"error": f"probe timed out after {timeout}s"}]
         out = []

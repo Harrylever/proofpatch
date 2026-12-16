@@ -100,7 +100,9 @@ export default function Home() {
             ? "Worker offline: start it with uv run uvicorn proofpatch.server:app"
             : health
               ? health.public
-                ? health.sandbox
+                ? health.remote_sandbox
+                  ? "Public version: any public repo runs in a throwaway sandbox"
+                  : health.sandbox
                   ? "Public version: the examples run in the sandbox"
                   : "Public version: finds and reasons, never runs code"
                 : health.sandbox

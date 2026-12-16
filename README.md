@@ -112,7 +112,7 @@ One run at a time. GitHub URLs may point at a folder: `https://github.com/<owner
 `PUBLIC_MODE=1` is for the public try-it link (setup: [docs/DEPLOY.md](docs/DEPLOY.md)). Only public `https://github.com/` URLs or pasted code are accepted, and each visitor gets `RUNS_PER_HOUR` runs (default 5).
 
 - **Full sandbox runs only for prepared targets:** the demo app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`. `scripts/public_prepare.sh` builds each target's image once on the server at a pinned commit. A public run starts from that image and only copies the source in, original or patched, with no network and no step of the repo's Dockerfile.
-- **Everything else is `reason` mode:** any other repo and all pasted code. No visitor's code is ever built or run.
+- **Any other public repo, with `REMOTE_SANDBOX=1`:** proven on a throwaway Railway sandbox created for the run and destroyed when it ends. The repo's own build steps run there, never on the worker. Without it, other repos are `reason` mode, like all pasted code: no visitor's code is ever built or run.
 - **Limits on sandbox runs:** `FULL_RUNS_PER_HOUR` per visitor (default 2) and `FULL_RUNS_PER_DAY` across all visitors (default 30) cap Nexus spend. Every run stops after `RUN_TIMEOUT_S` (default 1200).
 - **Patches touch source only:** they may only edit source files, never the Dockerfile or `package.json`.
 
@@ -167,6 +167,7 @@ docs/       Notes
 - 2026-12-15: web page (Next.js, Tailwind, shadcn/ui, bun). Live from the page: the demo app's folder URL ran proven and fixed, with every step, Nexus call, proof, diff and report streamed in.
 - 2026-12-15: saved demo runs in `gallery/`: the demo app and NodeGoat, both proven and fixed through the worker. On NodeGoat the first fix was rejected (its normal-use check failed on the original app) and the retry held.
 - 2026-12-16: mapper improvements: helper-function route registration resolves at high confidence (the two tier-2 xfails now pass), light taint marks whether request input reaches each risky call with a trace (shown to triage; tainted dynamic calls rank first), TypeScript, `.mjs`/`.cjs` and `index` module resolution, dead `ROUTE_OBJECTS` removed. Live: NodeGoat and the demo app still proven and fixed.
+- 2026-12-16: public worker deployed on Railway (a Railway Sandbox as the worker host). With `REMOTE_SANDBOX=1`, any public repo is proven on a throwaway Railway sandbox per run, destroyed afterwards (token-guarded Docker bridge over the private network). Live: a third-party repo's command injection (`GET /lookup`) proven by marker in a throwaway sandbox, destroyed; the demo app and NodeGoat still proven and fixed.
 - 2026-12-16: public link can prove live, on prepared targets only (demo app, NodeGoat): built once by `scripts/public_prepare.sh`, then each run copies source onto that image with no network and no Dockerfile step. Per-visitor and daily sandbox-run caps, a whole-run time limit, and patches limited to source files. Live in public mode: the demo app proven and fixed from the page; an Express repo was kept to reasoning only.
 
 ## Prior work and AI disclosure

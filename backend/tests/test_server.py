@@ -18,9 +18,10 @@ FINDING = {"path": {"id": "P1", "file": "server.js", "route": "/login", "method"
 
 def fake_audit(gate: threading.Event | None = None, fail: bool = False, calls: list | None = None):
     def audit(src, settings, *, code=None, mode="full", exploit=True, patch=True, run_dir=None, emit=None,
-              label=None, prebuilt=None, **_):
+              label=None, prebuilt=None, remote=False, **_):
         if calls is not None:
-            calls.append({"src": src, "code": code, "mode": mode, "label": label, "prebuilt": prebuilt})
+            calls.append({"src": src, "code": code, "mode": mode, "label": label, "prebuilt": prebuilt,
+                          "remote": remote})
         emit("step", step="ingest", status="start")
         emit("model", step="triage", model="fake-model-1", latency_s=0.1)
         if gate:
@@ -39,10 +40,11 @@ def fake_audit(gate: threading.Event | None = None, fail: bool = False, calls: l
 
 @pytest.fixture
 def make(tmp_path, monkeypatch):
-    def _make(public=False, sandbox=True, **kw):
+    def _make(public=False, sandbox=True, remote_sandbox=False, **kw):
         s = Settings("k", "https://x.test/v1", "auto", 200, tmp_path / "runs")
         s.runs_dir.mkdir(exist_ok=True)
-        return TestClient(create_app(s, audit=fake_audit(**kw), sandbox_available=lambda: sandbox, public=public))
+        return TestClient(create_app(s, audit=fake_audit(**kw), sandbox_available=lambda: sandbox, public=public,
+                                     remote_sandbox=remote_sandbox))
     return _make
 
 
@@ -184,7 +186,8 @@ def test_public_mode_runs_only_prepared_targets_in_the_sandbox(make, prepared, m
     # built from the prepared copy on the server, but labelled with the public URL
     assert calls[-1] == {"src": str(prepared.path), "code": None, "mode": "full",
                          "label": "https://github.com/acme/demo/tree/main/app",
-                         "prebuilt": {"image": "proofpatch/cache:demo", "workdir": "/app", "user": "node"}}
+                         "prebuilt": {"image": "proofpatch/cache:demo", "workdir": "/app", "user": "node"},
+                         "remote": False}
     assert "prepared" not in json.dumps([e[1] for e in evs])  # the server path is never shown
     # second sandbox run this hour is refused; reasoning about the same repo is still allowed
     again = c.post("/runs", json={"source": "https://github.com/acme/demo/tree/main/app", "mode": "full"})
@@ -247,3 +250,36 @@ def test_featured_gallery_runs_listed_first_and_only_ones_public(make, tmp_path)
     assert [r["run_id"] for r in pub.get("/runs").json()] == [rid]  # visitors never see local runs
     assert [e[0] for e in events(pub, rid)] == ["run", "step", "model", "done"]  # replays from gallery/
     assert pub.get(f"/runs/{rid}").json()["report_markdown"] == "# report"
+
+
+def test_remote_sandboxes_let_the_public_worker_prove_any_public_repo(make, prepared, monkeypatch):
+    calls = []
+    c = make(public=True, remote_sandbox=True, calls=calls)
+    h = c.get("/health").json()
+    assert h["remote_sandbox"] is True and h["sandbox"] is True
+    # any other public repo: full run on a throwaway sandbox, from its URL
+    r = c.post("/runs", json={"source": "https://github.com/OWASP/NodeGoat", "mode": "full"})
+    assert r.json()["mode"] == "full"
+    events(c, r.json()["run_id"])
+    assert calls[-1] == {"src": "https://github.com/OWASP/NodeGoat", "code": None, "mode": "full",
+                         "label": None, "prebuilt": None, "remote": True}
+    # a prepared example still runs on the worker, from its prepared image
+    r = c.post("/runs", json={"source": prepared.urls[0], "mode": "full"})
+    events(c, r.json()["run_id"])
+    assert calls[-1]["remote"] is False and calls[-1]["prebuilt"]
+    # sandbox runs share the per-visitor limit (2 an hour by default)
+    r = c.post("/runs", json={"source": "https://github.com/OWASP/NodeGoat", "mode": "full"})
+    assert r.status_code == 429
+
+
+def test_remote_sandboxes_never_run_pasted_code(make):
+    calls = []
+    c = make(public=True, remote_sandbox=True, calls=calls)
+    r = c.post("/runs", json={"code": "app.get('/x', (req, res) => eval(req.query.q));", "mode": "full"})
+    events(c, r.json()["run_id"])
+    assert r.json()["mode"] == "reason" and calls[-1]["remote"] is False
+
+
+def test_remote_sandboxes_are_off_unless_public(make, tmp_path):
+    h = make(public=False, remote_sandbox=True).get("/health").json()
+    assert h["remote_sandbox"] is False
