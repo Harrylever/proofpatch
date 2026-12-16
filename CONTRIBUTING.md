@@ -6,7 +6,7 @@ public issue.
 
 ## Setup
 
-Requirements: Docker (running), Node 22+, Python 3.11+, [uv](https://docs.astral.sh/uv/), git, and [bun](https://bun.sh/).
+Requirements: Docker (running), Node 22+, Python 3.11+, [uv](https://docs.astral.sh/uv/), git, the [GitHub CLI](https://cli.github.com/) (`gh`, checked by `make check`), and [bun](https://bun.sh/).
 
 ```bash
 git clone <this repo> && cd proofpatch
