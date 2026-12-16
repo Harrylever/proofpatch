@@ -1,8 +1,10 @@
 name: Deploy worker
 
-# On every merge to main (and on demand), update the public worker inside its Railway sandbox:
-# run the CI tests first (ci.yml), wait for any visitor run in progress to finish, pull
-# origin/main, rebuild the prepared target images, restart the worker, then check /health.
+# On merges to main that touch the worker (backend, scripts or targets; and on demand), update the
+# public worker inside its Railway sandbox: run the CI tests first (ci.yml), drain the worker (no
+# new runs), wait for any visitor run in progress to finish, pull origin/main, rebuild the
+# prepared target images, restart the worker, then check /health. Merges that only change the
+# frontend or docs skip all of it, so they do not sit behind a 20-minute deploy.
 #
 # Needs a repository secret RAILWAY_TOKEN: a Railway token for the proofpatch project and
 # production environment that may run commands in its sandbox. Optionally a repository variable
@@ -10,6 +12,11 @@ name: Deploy worker
 on:
   push:
     branches: [main]
+    paths:
+      - backend/**
+      - scripts/**
+      - targets/**
+      - .github/workflows/deploy-worker.yml
   workflow_dispatch:
 
 permissions:
@@ -32,6 +39,9 @@ jobs:
       WORKER_URL: ${{ vars.WORKER_URL || 'https://worker-0619237deb5d8e22.up.railway.app' }}
       PROJECT: abb66e76-5e9d-41cf-9e3a-fe6d38ecaf9a
       ENVIRONMENT: 49eacac8-1254-4abb-b9e6-2f16157f39fa
+      # Sandbox-run limits live in repo variables so they can be tuned without a code change
+      # (the worker defaults are 2 an hour per visitor, 30 a day in total).
+      FULL_RUNS_PER_HOUR: ${{ vars.FULL_RUNS_PER_HOUR || '2' }}
     steps:
       - name: Check the Railway token is set
         run: |
@@ -43,11 +53,14 @@ jobs:
       - name: Install the Railway CLI
         run: npm install --global @railway/cli@5
 
-      - name: Wait for a running visitor run to finish
+      - name: Drain the worker and wait for a running visitor run to finish
         timeout-minutes: 25
         run: |
-          # A visitor's run can last up to RUN_TIMEOUT_S (20 min) and must not be killed mid-stream.
-          # Wait for /health to report busy: null; give a run hitting its own limit 21 min to clear.
+          # Drain first, then wait: while the flag is up the worker refuses new runs (/health shows
+          # it) and a run already in progress is left to finish. A visitor's run can last up to
+          # RUN_TIMEOUT_S (20 min), so give one hitting its own limit 21 minutes to clear.
+          railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+            --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- 'echo deploy > /root/.draining 2>/dev/null || true' || true
           cap=1260; waited=0
           while :; do
             health=$(curl -fsS --max-time 15 "$WORKER_URL/health" || true)
@@ -62,7 +75,9 @@ jobs:
             esac
             busy=$(printf '%s' "$health" | sed -n 's/.*"busy":"\([^"]*\)".*/\1/p')
             if [ "$waited" -ge "$cap" ]; then
-              echo "::error::a visitor run ($busy) is still in progress after ${cap}s; not deploying"
+              railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+                --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- 'rm -f /root/.draining' || true
+              echo "::error::a visitor run ($busy) is still in progress after ${cap}s. The worker is taking runs again; re-run Deploy worker once the link is quiet."
               exit 1
             fi
             echo "run ${busy:-unknown} is in progress; waiting (${waited}/${cap}s)"
@@ -86,9 +101,20 @@ jobs:
           # starts while the images are rebuilding. Keep it short so the restart cannot outlast
           # the exec timeout below (which must exceed this wait plus the prepare and restart time).
           export WAIT_FOR_IDLE_S=300
+          export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"
           bash scripts/worker_update.sh'
-          railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
-            --id "$RAILWAY_SANDBOX_ID" --timeout 1800 -- "$CMD"
+          for attempt in 1 2 3; do  # a run that keeps the worker busy gets more than one try
+            if railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+                 --id "$RAILWAY_SANDBOX_ID" --timeout 1800 -- "$CMD"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::the worker could not be updated (its checkout may be ahead of the running process). Re-run Deploy worker from the Actions tab once the link is quiet."
+              exit 1
+            fi
+            echo "update attempt $attempt failed; retrying in 2 minutes"
+            sleep 120
+          done
 
       - name: Check the worker health
         run: |

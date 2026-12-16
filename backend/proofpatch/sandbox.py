@@ -27,7 +27,7 @@ COPY_SKIP = shutil.ignore_patterns("node_modules", ".git", ".next", "coverage", 
 DEFAULT_DOCKERFILE = """FROM node:22-slim
 WORKDIR /app
 COPY package*.json ./
-RUN npm {install} --omit=dev --no-audit --no-fund
+RUN {install}
 COPY . .
 USER node
 CMD ["npm", "start"]
@@ -38,7 +38,7 @@ CMD ["npm", "start"]
 BUILD_DOCKERFILE = """FROM node:22-slim
 WORKDIR /app
 COPY package*.json ./
-RUN npm {install} --no-audit --no-fund
+RUN {install}
 COPY . .
 RUN npm run build
 USER node
@@ -46,12 +46,21 @@ CMD ["npm", "start"]
 """
 
 
+def _install_cmd(root: Path, dev: bool) -> str:
+    """`npm ci` when the repo carries a lockfile (COPY package*.json already includes it), so the
+    build is reproducible — falling back to `npm install`, because ci fails outright when the
+    lockfile is out of sync with package.json, which quick projects often have."""
+    flags = ("" if dev else " --omit=dev") + " --no-audit --no-fund"
+    install = f"npm install{flags}"
+    return f"npm ci{flags} || {install}" if (root / "package-lock.json").exists() else install
+
+
 def default_dockerfile(root: Path) -> str:
-    """The generic image for a Node repo without its own Dockerfile. `npm ci` when the repo
-    carries a lockfile (COPY package*.json already includes it), so the build is reproducible."""
+    """The generic image for a Node repo without its own Dockerfile."""
     scripts = _pkg(root).get("scripts") or {}
-    install = "ci" if (root / "package-lock.json").exists() else "install"
-    return (BUILD_DOCKERFILE if scripts.get("build") else DEFAULT_DOCKERFILE).format(install=install)
+    dev = bool(scripts.get("build"))
+    template = BUILD_DOCKERFILE if dev else DEFAULT_DOCKERFILE
+    return template.format(install=_install_cmd(root, dev))
 
 
 class SandboxError(RuntimeError):

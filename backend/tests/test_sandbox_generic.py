@@ -135,10 +135,29 @@ def test_default_dockerfile_uses_npm_ci_when_a_lockfile_exists(tmp_path):
     (tmp_path / "package-lock.json").write_text('{"lockfileVersion": 3}')
     lines = default_dockerfile(tmp_path).splitlines()
     assert "COPY package*.json ./" in lines          # the lockfile is copied too
-    assert "RUN npm ci --omit=dev --no-audit --no-fund" in lines
+    run = next(l for l in lines if l.startswith("RUN npm"))
+    assert "npm ci --omit=dev --no-audit --no-fund" in run
+
+
+def test_default_dockerfile_falls_back_to_npm_install_when_the_lockfile_is_out_of_sync(tmp_path):
+    # npm ci fails outright on a lockfile that does not match package.json, which is common in
+    # quick projects; the build must fall back to npm install instead of dying
+    write_pkg(tmp_path, scripts={"start": "node server.js"})
+    (tmp_path / "package-lock.json").write_text('{"lockfileVersion": 3, "mismatched": true}')
+    run = next(l for l in default_dockerfile(tmp_path).splitlines() if l.startswith("RUN npm"))
+    assert "npm ci --omit=dev" in run and "|| npm install --omit=dev" in run
+
+
+def test_build_dockerfile_falls_back_too_and_keeps_dev_dependencies(tmp_path):
+    write_pkg(tmp_path, scripts={"build": "tsc", "start": "node dist/server.js"})
+    (tmp_path / "package-lock.json").write_text('{"lockfileVersion": 3}')
+    run = next(l for l in default_dockerfile(tmp_path).splitlines() if l.startswith("RUN npm"))
+    assert "npm ci --no-audit --no-fund" in run and "|| npm install --no-audit --no-fund" in run
+    assert "--omit=dev" not in run
 
 
 def test_default_dockerfile_keeps_npm_install_without_a_lockfile(tmp_path):
     write_pkg(tmp_path, scripts={"start": "node server.js"})
-    assert "npm ci" not in default_dockerfile(tmp_path)
-    assert "RUN npm install --omit=dev --no-audit --no-fund" in default_dockerfile(tmp_path)
+    df = default_dockerfile(tmp_path)
+    assert "npm ci" not in df
+    assert "RUN npm install --omit=dev --no-audit --no-fund" in df
