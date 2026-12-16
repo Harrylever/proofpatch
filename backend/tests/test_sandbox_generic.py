@@ -75,3 +75,35 @@ def test_zero_candidates_explains_that_there_was_nothing_to_prove(tmp_path, monk
     assert out["error"] == "no candidate path: no risky call reachable from user input was found"
     skipped = [e for e in events if e.get("status") == "skipped"]
     assert skipped and all("no candidate path" in e["reason"] for e in skipped)
+
+
+def test_guess_port_handles_number_fallbacks_and_quoted_defaults(tmp_path):
+    for code, expected in [
+        ("const port = Number(process.env.PORT) || 4100;", 4100),   # Number(...) fallback
+        ("const port = process.env.PORT ?? 4200;", 4200),           # nullish coalescing
+        ("var port = normalizePort(process.env.PORT || '4300');", 4300),  # quoted, bin/www style
+        ("app.listen(process.env.PORT || 4400);", 4400),
+    ]:
+        entry = tmp_path / f"src_{expected}"
+        entry.mkdir()
+        (entry / "server.ts").write_text(code)
+        assert _guess_port(entry) == expected, code
+
+
+def test_guess_port_reads_a_configured_listen_port(tmp_path):
+    # the number lives in a config object, not next to listen() itself
+    entry = tmp_path / "configured"
+    (entry / "src").mkdir(parents=True)
+    (entry / "src" / "server.ts").write_text("server.listen(config.port, () => {});")
+    (entry / "src" / "config.ts").write_text("export default { port: 4500, dbPort: 5432 };")
+    assert _guess_port(entry) == 4500
+
+
+def test_generic_targets_get_port_set_so_env_port_apps_listen_where_probed(tmp_path):
+    write_pkg(tmp_path, name="env-port-app", scripts={"start": "node server.js"},
+              dependencies={"express": "^4.21.0"})
+    (tmp_path / "server.js").write_text("const app = require('express')();\n"
+                                        "app.listen(process.env.PORT || 3000);\n")
+    spec = detect_spec(tmp_path)
+    assert spec.port == 3000
+    assert spec.env.get("PORT") == "3000"  # the app reads PORT, so it listens where we probe
