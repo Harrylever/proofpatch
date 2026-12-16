@@ -60,6 +60,45 @@ A visitor's repo would run its own build steps (`npm install` scripts, its Docke
    NEXT_PUBLIC_WORKER_URL=https://worker.example.com bun run build
    ```
 
+## Alternative: a Railway Sandbox instead of a VM
+
+A normal Railway service can't start Docker containers, but a Railway Sandbox is a small VM with Docker preinstalled. Sandboxes must be enabled for the workspace (Priority Boarding). With the `railway` CLI logged in:
+
+1. Create the sandbox with a public HTTPS domain, and no idle shutdown (Hobby or Pro plan):
+   ```bash
+   railway sandbox create --project <project-id> --environment production \
+     --private-network --domain worker:8000 --idle-timeout-minutes 0 --env-file <file with only the settings above>
+   ```
+2. Inside it (`railway sandbox ssh`), clone the repo, run `cd backend && uv sync`, then `./scripts/public_prepare.sh`.
+3. Start the worker. Railway's proxy, not Caddy, provides HTTPS here. The worker must listen on all interfaces and trust the proxy's `X-Forwarded-For`, or every visitor shares one rate limit:
+   ```bash
+   cd backend && setsid nohup uv run uvicorn proofpatch.server:app --host 0.0.0.0 --port 8000 \
+     --proxy-headers --forwarded-allow-ips "*" > /root/worker.log 2>&1 &
+   ```
+4. Save a checkpoint (`railway sandbox checkpoint create proofpatch-worker-ready`). A destroyed sandbox is deleted, not paused. Recreate it with `--checkpoint proofpatch-worker-ready` and the same flags, then repeat step 3: a checkpoint keeps the disk, not running processes or variables.
+
+The standard sandbox has 1 GB of RAM, which is enough for NodeGoat and Mongo. To change `FRONTEND_ORIGIN` later, restart the worker with it set on the command line (`FRONTEND_ORIGIN=https://... uv run uvicorn ...`).
+
+## Throwaway sandboxes for any public repo (REMOTE_SANDBOX=1)
+
+With `REMOTE_SANDBOX=1` on the public worker, a full run on any other public repo builds and runs on a fresh Railway Sandbox created for that run and destroyed when it ends. The repo's own `npm install` and Dockerfile run there, never on the worker. How it works:
+
+- The worker creates a sandbox on the project's private network (`railway sandbox create --private-network`), with a 30-minute idle timeout as a backstop (`REMOTE_SANDBOX_IDLE_MINUTES`).
+- `backend/proofpatch/dockbridge.py` is copied in and started with a random per-run token. It exposes the sandbox's Docker on its private address and refuses any connection that does not carry the token.
+- The worker's Docker CLI talks to it (`DOCKER_HOST`, `DOCKER_BUILDKIT=0`, and a per-run `DOCKER_CONFIG` with the token header). The rest of the pipeline is unchanged.
+- When the stage ends (done, error, or the run time limit), the sandbox is destroyed. A ledger file in `runs/` lists live sandboxes; a restarted worker destroys any it finds.
+- Prepared examples still run on the worker itself. Pasted code is never run.
+
+Setup on the worker:
+
+- the `railway` CLI installed and authenticated with a project token for the project's production environment, in `/root/.railway_token` (readable only by root);
+- `REMOTE_SANDBOX=1`, `REMOTE_SANDBOX_PROJECT`, `REMOTE_SANDBOX_ENVIRONMENT`;
+- the worker itself on the project's private network (the Railway Sandbox is).
+
+`scripts/railway_worker.sh` starts the worker with these when `/root/.railway_token` exists.
+
+**The risk to weigh:** strangers' repos run their own build steps with internet access on your Railway account, on a throwaway VM. The caps on sandbox runs per visitor and per day (`FULL_RUNS_PER_HOUR`, `FULL_RUNS_PER_DAY`) and `RUN_TIMEOUT_S` bound the cost. A spending limit on the Railway workspace is a sensible second guard.
+
 ## Check it
 
 - `https://worker.example.com/health` shows `"public": true`, `"sandbox": true` and both targets under `full_sources`.

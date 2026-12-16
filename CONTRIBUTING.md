@@ -59,8 +59,10 @@ Please run the backend tests before opening a pull request.
 - **Patches touch source only.** Patches produced by the pipeline may only edit
   source files, never the Dockerfile or `package.json`.
 - **Don't commit run artifacts.** `runs/` and `workdir/` are git-ignored.
-- **Public-mode limits stay in place.** Prepared targets only, source-only
-  patches, per-visitor and daily caps.
+- **Public-mode limits stay in place.** On the worker itself, prepared targets
+  only; any other repo is reasoned about only, unless `REMOTE_SANDBOX=1` sends
+  it to a throwaway Railway sandbox that is destroyed after the run. Pasted
+  code is never run. Source-only patches, per-visitor and daily caps.
 
 ## Reporting bugs and requesting features
 

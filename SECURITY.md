@@ -29,7 +29,11 @@ proofpatch.
   the internet when it should not.
 - Leakage of the Fireworks (Nexus) API key or other secrets.
 - Bypass of the public-mode limits (per-visitor and daily caps, prepared
-  targets only, source-only patches).
+  targets only on the worker itself, source-only patches, pasted code never
+  run).
+- With `REMOTE_SANDBOX=1`: a way for a visitor's repo to reach the worker,
+  another run's sandbox, or the Docker bridge without its per-run token, or a
+  throwaway sandbox that outlives its run.
 - Weaknesses in the patch checks that let an unfixed or unsafe patch count as
   fixed.
 - Vulnerabilities in the worker (FastAPI) or the web page (Next.js).

@@ -8,9 +8,10 @@
   GET  /health               whether Docker (the sandbox) is available, and public mode
 
 One run at a time. Local mode (default) binds 127.0.0.1 and may use the sandbox. PUBLIC_MODE=1 is for
-the try-it link: public GitHub URLs or pasted code only, and per-visitor hourly limits. Only the
-prepared targets in targets.py run in the sandbox (built with no network); every other repo and all
-pasted code is reasoning only, so no visitor's code is ever built or run.
+the try-it link: public GitHub URLs or pasted code only, and per-visitor hourly limits. The
+prepared targets in targets.py run in this worker's sandbox (built with no network). With
+REMOTE_SANDBOX=1, any other public repo is proven on a throwaway Railway sandbox (remote.py) that is
+destroyed when the run ends; without it, other repos are reasoning only. Pasted code is never run.
 Run with: uv run uvicorn proofpatch.server:app --port 8000
 """
 import asyncio
@@ -30,7 +31,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
-from . import pipeline, targets
+from . import pipeline, remote, targets
 from .config import Settings
 
 PUBLIC = os.environ.get("PUBLIC_MODE", "") == "1"
@@ -145,8 +146,13 @@ def summarize(result: dict) -> dict:
 
 
 def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_available=docker_ok,
-               public: bool = PUBLIC) -> FastAPI:
+               public: bool = PUBLIC, remote_sandbox: bool | None = None) -> FastAPI:
     st = State(settings or Settings.load())
+    # Public worker + REMOTE_SANDBOX=1: any public repo is proven on a throwaway Railway sandbox
+    remote_on = public and (remote.enabled() if remote_sandbox is None else remote_sandbox)
+    if remote_on and remote_sandbox is None:  # destroy sandboxes a previous worker process left behind
+        threading.Thread(target=remote.sweep, args=(remote.Ledger(st.settings.runs_dir / "remote_sandboxes.json"),),
+                         daemon=True).start()
     app = FastAPI(title="proofpatch worker")
     app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"],
                        allow_headers=["Content-Type", "Last-Event-ID"])
@@ -195,11 +201,12 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
 
     @app.get("/health")
     def health() -> dict:
-        """`sandbox`: Docker is up. In public mode only `full_sources` run in it; the rest reason only."""
+        """`sandbox`: full runs are possible. Public: `full_sources` run on this worker; with
+        `remote_sandbox`, any other public repo runs on a throwaway sandbox; without it, the rest reason only."""
         box = sandbox_available()
         full = [{"label": t.label, "url": t.urls[0]} for t in prepared()] if public and box else None
-        return {"ok": True, "public": public, "sandbox": box and (not public or bool(full)),
-                "full_sources": full, "busy": st.active}
+        return {"ok": True, "public": public, "sandbox": (box and (not public or bool(full))) or remote_on,
+                "full_sources": full, "remote_sandbox": remote_on, "busy": st.active}
 
     @app.post("/runs", status_code=202)
     def start(req: RunRequest, request: Request) -> dict:
@@ -215,9 +222,11 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             req.source = src
         src, extra = req.source, {}
         if public:
-            # Only a prepared target may run in the sandbox, built from its pinned copy on this server.
+            # A prepared target runs here, from its pinned copy. Any other repo runs on a throwaway
+            # sandbox if those are on, and is reasoned about only if not. Pasted code is never run.
             target = targets.match(req.source) if req.source else None
-            if req.mode == "full" and not (target and targets.ready(target) and sandbox_available()):
+            local_ok = bool(target and targets.ready(target) and sandbox_available())
+            if req.mode == "full" and not (local_ok or (remote_on and req.source)):
                 req.mode = "reason"
             client = request.client.host if request.client else "unknown"
             if not st.rate_ok(client):
@@ -226,7 +235,10 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
                 why = st.full_ok(client)
                 if why:
                     raise HTTPException(429, f"{why}; try again later, or run it in reasoning mode")
-                src, extra = str(target.path), {"label": target.urls[0], "prebuilt": target.prebuilt()}
+                if local_ok:
+                    src, extra = str(target.path), {"label": target.urls[0], "prebuilt": target.prebuilt()}
+                else:
+                    extra = {"remote": True}
         elif req.mode == "full" and not sandbox_available():
             raise HTTPException(503, "Docker is not running, so the sandbox is unavailable; use mode reason")
         with st.lock:
