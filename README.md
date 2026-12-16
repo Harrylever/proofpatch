@@ -106,7 +106,7 @@ Start the worker first. The page reads it from `NEXT_PUBLIC_WORKER_URL` (default
 
 ### Saved demo runs
 
-`gallery/` holds two full runs recorded through the worker on a laptop with Docker: the demo app (SQL injection on `POST /login`) and OWASP NodeGoat (server-side JS injection via `eval` on `POST /contributions`). Both were proven and fixed. Each folder keeps only what a replay needs (`events.jsonl`, `result.json`, `report.md`, `routing.jsonl`), so the public link can replay every step, model call, proof and diff without running anything. The gallery lists these first; the public worker lists only these, never other visitors' runs.
+`gallery/` holds three full runs recorded through the worker on a laptop with Docker: the demo app (SQL injection on `POST /login`), the NestJS app (SQL injection on `POST /login`, traced through controller → service → repository) and OWASP NodeGoat (server-side JS injection via `eval` on `POST /contributions`). All three were proven and fixed. Each folder keeps only what a replay needs (`events.jsonl`, `result.json`, `report.md`, `routing.jsonl`), so the public link can replay every step, model call, proof and diff without running anything. The gallery lists these first; the public worker lists only these, never other visitors' runs.
 
 One run at a time. GitHub URLs may point at a folder: `https://github.com/<owner>/<repo>/tree/<branch>/<folder>`. Pasted code always runs in `reason` mode: map, triage and a proposed proof for the top lead, never executed, so its findings stay "found, not yet proven".
 

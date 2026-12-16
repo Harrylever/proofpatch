@@ -107,3 +107,17 @@ def test_generic_targets_get_port_set_so_env_port_apps_listen_where_probed(tmp_p
     spec = detect_spec(tmp_path)
     assert spec.port == 3000
     assert spec.env.get("PORT") == "3000"  # the app reads PORT, so it listens where we probe
+
+
+def test_default_dockerfile_uses_npm_ci_when_a_lockfile_exists(tmp_path):
+    write_pkg(tmp_path, scripts={"start": "node server.js"})
+    (tmp_path / "package-lock.json").write_text('{"lockfileVersion": 3}')
+    lines = default_dockerfile(tmp_path).splitlines()
+    assert "COPY package*.json ./" in lines          # the lockfile is copied too
+    assert "RUN npm ci --omit=dev --no-audit --no-fund" in lines
+
+
+def test_default_dockerfile_keeps_npm_install_without_a_lockfile(tmp_path):
+    write_pkg(tmp_path, scripts={"start": "node server.js"})
+    assert "npm ci" not in default_dockerfile(tmp_path)
+    assert "RUN npm install --omit=dev --no-audit --no-fund" in default_dockerfile(tmp_path)
