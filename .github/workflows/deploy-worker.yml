@@ -1,0 +1,69 @@
+name: Deploy worker
+
+# On every merge to main (and on demand), update the public worker inside its Railway sandbox:
+# pull origin/main, rebuild the prepared target images, restart the worker, then check /health.
+#
+# Needs a repository secret RAILWAY_TOKEN: a Railway token for the proofpatch project and
+# production environment that may run commands in its sandbox. Optionally a repository variable
+# RAILWAY_SANDBOX_ID (defaults to the worker's sandbox) and WORKER_URL.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+      RAILWAY_SANDBOX_ID: ${{ vars.RAILWAY_SANDBOX_ID || '5f483fbd-9d1f-42db-9de4-73ef1dacd718' }}
+      WORKER_URL: ${{ vars.WORKER_URL || 'https://worker-0619237deb5d8e22.up.railway.app' }}
+      PROJECT: abb66e76-5e9d-41cf-9e3a-fe6d38ecaf9a
+      ENVIRONMENT: 49eacac8-1254-4abb-b9e6-2f16157f39fa
+    steps:
+      - name: Check the Railway token is set
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ]; then
+            echo "::error::Add a repository secret RAILWAY_TOKEN (Railway token for the proofpatch project) to enable deploys."
+            exit 1
+          fi
+
+      - name: Install the Railway CLI
+        run: npm install --global @railway/cli@5
+
+      - name: Pull, prepare targets and restart the worker in its sandbox
+        run: |
+          # The checkout may predate scripts/worker_update.sh, so bootstrap it first, then hand over.
+          CMD='set -euo pipefail
+          if [ -d /root/proofpatch/.git ]; then
+            cd /root/proofpatch && git fetch --quiet origin main && git reset --hard --quiet origin/main
+          else
+            git clone --quiet --branch main https://github.com/Harrylever/proofpatch.git /root/proofpatch
+          fi
+          cd /root/proofpatch && exec bash scripts/worker_update.sh'
+          railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+            --id "$RAILWAY_SANDBOX_ID" --timeout 900 -- "$CMD"
+
+      - name: Check the worker health
+        run: |
+          curl -fsS --max-time 30 "$WORKER_URL/health" | tee /tmp/health.json
+          echo
+          python3 - <<'PY'
+          import json, sys
+          h = json.load(open("/tmp/health.json"))
+          urls = [t["url"] for t in (h.get("full_sources") or [])]
+          missing = [name for name in ("vuln-express", "vuln-nest", "NodeGoat")
+                     if not any(u.endswith(name) or (name == "NodeGoat" and u.endswith("NodeGoat")) for u in urls)]
+          if not (h.get("ok") and h.get("public") and h.get("sandbox")) or missing:
+              print(f"worker not healthy: ok={h.get('ok')} public={h.get('public')} sandbox={h.get('sandbox')} "
+                    f"missing={missing} full_sources={urls}")
+              sys.exit(1)
+          print("worker healthy; prepared targets:", ", ".join(t["label"] for t in h["full_sources"]))
+          PY
