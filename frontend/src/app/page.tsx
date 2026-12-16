@@ -199,8 +199,10 @@ export default function Home() {
               )}
               {noCandidates && (
                 <p className="border-y border-border py-5 text-sm">
-                  No risky call reachable from user input was found in this repo, so there was nothing to prove
-                  {run.mode === "full" ? "; exploit, verify and patch were skipped." : "."}
+                  Nothing to prove: no risky call reachable from user input was found. That is the
+                  scanner&apos;s reach, not a clean bill of health — routes were mapped, but no known
+                  risky pattern carried user input
+                  {run.mode === "full" ? ", so exploit, verify and patch were skipped." : "."}
                 </p>
               )}
               {run.finished && run.mode === "full" && !run.proof && !run.error && !noCandidates && (
