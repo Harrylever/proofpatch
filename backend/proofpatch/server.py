@@ -40,6 +40,17 @@ RUNS_PER_HOUR = int(os.environ.get("RUNS_PER_HOUR", "5"))
 FULL_RUNS_PER_HOUR = int(os.environ.get("FULL_RUNS_PER_HOUR", "2"))     # public: per visitor
 FULL_RUNS_PER_DAY = int(os.environ.get("FULL_RUNS_PER_DAY", "30"))      # public: all visitors, caps spend
 RUN_TIMEOUT_S = int(os.environ.get("RUN_TIMEOUT_S", "1200"))            # whole run, 0 = no limit
+
+
+def _draining() -> str | None:
+    """Why new runs are refused, or None. A deploy (scripts/worker_update.sh) writes DRAIN_FILE
+    (default /root/.draining) before it touches the checkout and rebuilds images: the worker keeps
+    answering, and a run already in progress is left alone, but no new run starts against a
+    checkout that is changing under it."""
+    try:
+        return Path(os.environ.get("DRAIN_FILE", "/root/.draining")).read_text().strip() or "updating"
+    except OSError:
+        return None
 MAX_PASTE_BYTES = int(os.environ.get("MAX_PASTE_BYTES", "100000"))
 GITHUB_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+?(\.git)?(/tree/[\w.-]+(/[\w./-]*)?)?/?$", re.I)
 RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?$")  # CLI runs have no random suffix
@@ -206,10 +217,12 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         box = sandbox_available()
         full = [{"label": t.label, "url": t.urls[0]} for t in prepared()] if public and box else None
         return {"ok": True, "public": public, "sandbox": (box and (not public or bool(full))) or remote_on,
-                "full_sources": full, "remote_sandbox": remote_on, "busy": st.active}
+                "full_sources": full, "remote_sandbox": remote_on, "busy": st.active, "draining": _draining()}
 
     @app.post("/runs", status_code=202)
     def start(req: RunRequest, request: Request) -> dict:
+        if _draining() is not None:
+            raise HTTPException(503, "the worker is updating; try again in a minute")
         if req.source is not None:
             src = req.source.strip()
             if src.startswith(("http://", "https://", "git@")):

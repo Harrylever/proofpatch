@@ -283,3 +283,23 @@ def test_remote_sandboxes_never_run_pasted_code(make):
 def test_remote_sandboxes_are_off_unless_public(make, tmp_path):
     h = make(public=False, remote_sandbox=True).get("/health").json()
     assert h["remote_sandbox"] is False
+
+
+# --- draining: a deploy holds new runs without killing the ones in progress --------------------
+def test_draining_flag_reports_in_health_and_refuses_new_runs(make, tmp_path, monkeypatch):
+    drain = tmp_path / "draining"
+    drain.write_text("deploy 2026-12-16T00:00:00Z")
+    monkeypatch.setenv("DRAIN_FILE", str(drain))
+    c = make()
+    h = c.get("/health").json()
+    assert h["draining"] == "deploy 2026-12-16T00:00:00Z" and h["ok"]
+    r = c.post("/runs", json={"source": str(tmp_path)})
+    assert r.status_code == 503 and "updating" in r.json()["detail"].lower()
+    drain.unlink()
+    assert c.get("/health").json()["draining"] is None
+    gate = threading.Event()
+    c2 = make(gate=gate)
+    r2 = c2.post("/runs", json={"source": str(tmp_path)})
+    assert r2.status_code == 202  # runs work again once the flag is gone
+    gate.set()
+    events(c2, r2.json()["run_id"])

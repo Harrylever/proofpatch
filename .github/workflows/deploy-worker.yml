@@ -73,6 +73,9 @@ jobs:
         run: |
           # The checkout may predate scripts/worker_update.sh, so bootstrap it first, then hand over.
           CMD='set -euo pipefail
+          DRAIN_FILE=${DRAIN_FILE:-/root/.draining}
+          trap "rm -f $DRAIN_FILE" EXIT
+          echo deploy > "$DRAIN_FILE" 2>/dev/null || true
           if [ -d /root/proofpatch/.git ]; then
             cd /root/proofpatch && git fetch --quiet origin main && git reset --hard --quiet origin/main
           else
@@ -83,7 +86,7 @@ jobs:
           # starts while the images are rebuilding. Keep it short so the restart cannot outlast
           # the exec timeout below (which must exceed this wait plus the prepare and restart time).
           export WAIT_FOR_IDLE_S=300
-          exec bash scripts/worker_update.sh'
+          bash scripts/worker_update.sh'
           railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
             --id "$RAILWAY_SANDBOX_ID" --timeout 1800 -- "$CMD"
 
