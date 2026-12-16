@@ -111,7 +111,15 @@ export interface Health {
   ok: boolean;
   public: boolean;
   sandbox: boolean;
+  /** Public worker only: the prepared repos that run in the sandbox. Everything else reasons only. */
+  full_sources: { label: string; url: string }[] | null;
   busy: string | null;
+}
+
+/** Same loose match as the worker: case, a trailing slash and .git don't matter. */
+export function normalizeRepoUrl(url: string): string {
+  const u = url.trim().replace(/\/+$/, "").toLowerCase();
+  return u.endsWith(".git") ? u.slice(0, -4) : u;
 }
 
 async function json<T>(res: Response): Promise<T> {

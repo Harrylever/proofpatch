@@ -48,15 +48,18 @@ def model_row(row: dict) -> dict:
 
 def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
           exploit: bool = True, patch: bool = True, top: int = 3, nexus: Nexus | None = None,
-          run_dir: Path | None = None, emit=_quiet) -> dict:
-    """Run the pipeline on a repo (`src`: local path or public GitHub URL) or on pasted `code`."""
+          run_dir: Path | None = None, emit=_quiet, label: str | None = None,
+          prebuilt: dict | None = None) -> dict:
+    """Run the pipeline on a repo (`src`: local path or public GitHub URL) or on pasted `code`.
+    `label` is what the run calls its source (a prepared target's public URL, not its server path).
+    `prebuilt` runs the target from its prepared image (public worker) instead of building the repo."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     run_dir = run_dir or settings.runs_dir / time.strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
     nexus = nexus or Nexus(settings, log_path=run_dir / "routing.jsonl")
     nexus.on_call = lambda row: emit("model", **model_row(row))
-    source = src if code is None else "pasted code"
+    source = label or (src if code is None else "pasted code")
 
     emit("step", step="ingest", status="start", source=source)
     ing: IngestResult = (collect_files(save_paste(code, run_dir / "work"), settings.max_files) if code is not None
@@ -75,7 +78,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
               "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
     if exploit and mode == "full":
-        result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit)
+        result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt)
     elif exploit:
         result["exploit"] = plan_leads(ranked, ing, nexus, emit)
     else:
@@ -111,7 +114,7 @@ def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet)
 
 
 def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: Path, top: int,
-                 patch: bool = False, emit=_quiet) -> dict:
+                 patch: bool = False, emit=_quiet, prebuilt: dict | None = None) -> dict:
     """Try the top `top` exploitable findings in one sandbox; stop at the first one proven. With
     `patch`, fix it while the original app is still up (its normal-use check is validated there)."""
     targets = [f for f in ranked if f["parsed"] and f["exploitable"]][:top]
@@ -123,6 +126,7 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
         return out
     src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
     spec = detect_spec(src)
+    spec.prebuilt = prebuilt
     out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services]}
     step = "exploit"
     try:

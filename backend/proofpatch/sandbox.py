@@ -7,6 +7,7 @@ privileges, pid limits, and a hard timeout on every probe. The source copy, not 
 checkout, is what gets built, so the patch step can edit it freely.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +19,9 @@ from pathlib import Path
 PROBE_IMG = "node:22-slim"
 HARDEN = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256"]
 PROBE_TIMEOUT_S = 60
+# Public mode builds only prepared targets: FROM the image scripts/public_prepare.sh built, then
+# COPY the source in. No RUN step executes and the build has no network.
+OFFLINE_BUILD = os.environ.get("PUBLIC_MODE") == "1" or os.environ.get("SANDBOX_OFFLINE_BUILD") == "1"
 COPY_SKIP = shutil.ignore_patterns("node_modules", ".git", ".next", "coverage", "dist")
 
 DEFAULT_DOCKERFILE = """FROM node:22-slim
@@ -53,6 +57,7 @@ class TargetSpec:
     cmd: list[str] = field(default_factory=list)  # empty: the image's own CMD
     services: list[Service] = field(default_factory=list)
     notes: str = ""
+    prebuilt: dict | None = None  # {"image", "workdir", "user"}: copy the source onto a prepared image
 
     @property
     def base_url(self) -> str:
@@ -180,12 +185,23 @@ class Sandbox:
 
     # lifecycle -------------------------------------------------------------------------------
     def build(self) -> None:
-        if not (self.src / "Dockerfile").exists():
-            (self.src / "Dockerfile").write_text(DEFAULT_DOCKERFILE)
-        r = _docker("build", "-q", "-t", self.image, str(self.src), timeout=600, check=False)
+        pre = self.spec.prebuilt
+        if pre:  # prepared target: no step of the repo's own Dockerfile runs
+            df = self.src.parent / f"{self.src.name}.proofpatch.Dockerfile"
+            df.write_text(f"FROM {pre['image']}\nCOPY --chown={pre['user']}:{pre['user']} . {pre['workdir']}\n"
+                          f"USER {pre['user']}\n")
+            args = ["build", "-q", "--network", "none", "-f", str(df), "-t", self.image, str(self.src)]
+        elif OFFLINE_BUILD:
+            raise SandboxError("this worker only builds prepared targets (see scripts/public_prepare.sh)")
+        else:
+            if not (self.src / "Dockerfile").exists():
+                (self.src / "Dockerfile").write_text(DEFAULT_DOCKERFILE)
+            args = ["build", "-q", "-t", self.image, str(self.src)]
+        r = _docker(*args, timeout=600, check=False)
         self.build_log = (r.stdout + r.stderr)[-2000:]
         if r.returncode != 0:
-            raise SandboxError(f"image build failed: {self.build_log[-400:]}")
+            hint = " (is this target prepared? run scripts/public_prepare.sh)" if pre else ""
+            raise SandboxError(f"image build failed{hint}: {self.build_log[-400:]}")
 
     def up(self) -> "Sandbox":
         self.build()

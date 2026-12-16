@@ -1,0 +1,70 @@
+"""Targets the public worker may run in the Docker sandbox.
+
+Each is a fixed repo at a pinned commit, prepared on the server ahead of time by
+scripts/public_prepare.sh, which builds its image once (dependencies included) and tags it
+proofpatch/cache:<key>. A public run starts from that image and only copies the source files
+(original or patched) in: no step of the repo's Dockerfile runs, and the build has no network.
+Anything else runs in reasoning mode only, so no visitor's code is ever built or run.
+"""
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import REPO_ROOT
+
+
+@dataclass(frozen=True)
+class AllowedTarget:
+    key: str
+    label: str
+    urls: tuple[str, ...]  # the GitHub URLs a visitor may paste for it
+    path: Path             # the prepared copy on the server
+    workdir: str           # where the image keeps the app's source
+    user: str = "node"     # who the app runs as
+    commit: str = ""       # pinned commit, for targets cloned by the prepare script
+
+    @property
+    def image(self) -> str:
+        return f"proofpatch/cache:{self.key}"
+
+    def prebuilt(self) -> dict:
+        return {"image": self.image, "workdir": self.workdir, "user": self.user}
+
+
+ALLOWED: tuple[AllowedTarget, ...] = (
+    AllowedTarget(
+        key="vuln-express", label="Demo app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express",),
+        path=REPO_ROOT / "targets" / "vuln-express", workdir="/app",
+    ),
+    AllowedTarget(
+        key="nodegoat", label="OWASP NodeGoat",
+        urls=("https://github.com/OWASP/NodeGoat",),
+        path=REPO_ROOT / "workdir" / "nodegoat", workdir="/home/node/app",
+        commit="c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+    ),
+)
+
+
+def normalize(url: str) -> str:
+    """Compare GitHub URLs loosely: case, a trailing slash and a .git suffix don't matter."""
+    u = url.strip().rstrip("/").lower()
+    return u[:-4] if u.endswith(".git") else u
+
+
+def match(url: str) -> AllowedTarget | None:
+    n = normalize(url)
+    return next((t for t in ALLOWED if n in {normalize(u) for u in t.urls}), None)
+
+
+def image_ready(t: AllowedTarget) -> bool:
+    try:
+        return subprocess.run(["docker", "image", "inspect", t.image], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def ready(t: AllowedTarget) -> bool:
+    """Prepared on this server: the source is there and its image is built."""
+    return (t.path / "package.json").is_file() and image_ready(t)

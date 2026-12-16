@@ -17,16 +17,17 @@ FINDING = {"path": {"id": "P1", "file": "server.js", "route": "/login", "method"
 
 
 def fake_audit(gate: threading.Event | None = None, fail: bool = False, calls: list | None = None):
-    def audit(src, settings, *, code=None, mode="full", exploit=True, patch=True, run_dir=None, emit=None, **_):
+    def audit(src, settings, *, code=None, mode="full", exploit=True, patch=True, run_dir=None, emit=None,
+              label=None, prebuilt=None, **_):
         if calls is not None:
-            calls.append({"src": src, "code": code, "mode": mode})
+            calls.append({"src": src, "code": code, "mode": mode, "label": label, "prebuilt": prebuilt})
         emit("step", step="ingest", status="start")
         emit("model", step="triage", model="fake-model-1", latency_s=0.1)
         if gate:
             gate.wait(5)
         if fail:
             raise RuntimeError("boom")
-        result = {"source": src or "pasted code", "mode": mode, "files": 1, "truncated": False, "candidates": 1,
+        result = {"source": label or src or "pasted code", "mode": mode, "files": 1, "truncated": False, "candidates": 1,
                   "triaged": 1, "findings": [FINDING], "run_dir": str(run_dir),
                   "exploit": {"proven": {"finding_id": "P1", "proof": "marker"}, "patch": {"fixed": True}},
                   "report": {"prose": {"summary": "fixed it"}, "path": str(run_dir / "report.md")}}
@@ -143,18 +144,84 @@ def test_full_mode_needs_docker(make, tmp_path):
     assert c.post("/runs", json={"source": str(tmp_path), "mode": "reason"}).status_code == 202
 
 
-def test_public_mode_reasons_only_github_only_and_rate_limited(make, tmp_path, monkeypatch):
+@pytest.fixture
+def prepared(tmp_path, monkeypatch):
+    """One prepared target on this 'server', standing in for the real allowlist."""
+    from proofpatch import targets
+    path = tmp_path / "prepared" / "demo"
+    path.mkdir(parents=True)
+    (path / "package.json").write_text("{}")
+    t = targets.AllowedTarget("demo", "Demo app", ("https://github.com/acme/demo/tree/main/app",), path, "/app")
+    monkeypatch.setattr(targets, "ALLOWED", (t,))
+    monkeypatch.setattr(targets, "image_ready", lambda _t: True)  # its image is built on this "server"
+    return t
+
+
+def test_public_mode_reasons_only_github_only_and_rate_limited(make, tmp_path, monkeypatch, prepared):
     monkeypatch.setattr("proofpatch.server.RUNS_PER_HOUR", 2)
     calls = []
     c = make(public=True, calls=calls)
-    assert c.get("/health").json() == {"ok": True, "public": True, "sandbox": False, "busy": None}
+    h = c.get("/health").json()
+    assert h["public"] and h["sandbox"] and h["full_sources"] == [
+        {"label": "Demo app", "url": "https://github.com/acme/demo/tree/main/app"}]
     assert c.post("/runs", json={"source": str(tmp_path)}).status_code == 400  # no local paths
-    for _ in range(2):
+    for _ in range(2):  # a repo that is not prepared is reasoning only, even when full is asked for
         r = c.post("/runs", json={"source": "https://github.com/OWASP/NodeGoat", "mode": "full"})
         assert r.status_code == 202 and r.json()["mode"] == "reason"
         events(c, r.json()["run_id"])
     assert c.post("/runs", json={"source": "https://github.com/OWASP/NodeGoat"}).status_code == 429
     assert {x["mode"] for x in calls} == {"reason"}
+
+
+def test_public_mode_runs_only_prepared_targets_in_the_sandbox(make, prepared, monkeypatch):
+    monkeypatch.setattr("proofpatch.server.FULL_RUNS_PER_HOUR", 1)
+    calls = []
+    c = make(public=True, calls=calls)
+    # case, a trailing slash and .git don't matter
+    r = c.post("/runs", json={"source": "https://GitHub.com/acme/demo/tree/main/app/", "mode": "full"})
+    assert r.status_code == 202 and r.json()["mode"] == "full"
+    evs = events(c, r.json()["run_id"])
+    # built from the prepared copy on the server, but labelled with the public URL
+    assert calls[-1] == {"src": str(prepared.path), "code": None, "mode": "full",
+                         "label": "https://github.com/acme/demo/tree/main/app",
+                         "prebuilt": {"image": "proofpatch/cache:demo", "workdir": "/app", "user": "node"}}
+    assert "prepared" not in json.dumps([e[1] for e in evs])  # the server path is never shown
+    # second sandbox run this hour is refused; reasoning about the same repo is still allowed
+    again = c.post("/runs", json={"source": "https://github.com/acme/demo/tree/main/app", "mode": "full"})
+    assert again.status_code == 429 and "sandbox runs" in again.json()["detail"]
+    r = c.post("/runs", json={"source": "https://github.com/acme/demo/tree/main/app", "mode": "reason"})
+    assert r.status_code == 202 and r.json()["mode"] == "reason"
+
+
+def test_public_daily_sandbox_cap_covers_all_visitors(make, prepared, monkeypatch):
+    monkeypatch.setattr("proofpatch.server.FULL_RUNS_PER_DAY", 1)
+    c = make(public=True)
+    r = c.post("/runs", json={"source": prepared.urls[0], "mode": "full"})
+    events(c, r.json()["run_id"])
+    r = c.post("/runs", json={"source": prepared.urls[0], "mode": "full"})
+    assert r.status_code == 429 and "used up" in r.json()["detail"]
+
+
+def test_public_without_docker_or_preparation_reasons_only(make, prepared, monkeypatch):
+    calls = []
+    assert make(public=True, sandbox=False).get("/health").json()["sandbox"] is False
+    c = make(public=True, sandbox=False, calls=calls)
+    r = c.post("/runs", json={"source": prepared.urls[0], "mode": "full"})
+    assert r.json()["mode"] == "reason"
+    monkeypatch.setattr("proofpatch.targets.image_ready", lambda _t: False)  # image not built here
+    c = make(public=True, calls=calls)
+    assert c.get("/health").json()["full_sources"] == []
+    assert c.post("/runs", json={"source": prepared.urls[0], "mode": "full"}).json()["mode"] == "reason"
+
+
+def test_run_time_limit_stops_the_run_and_frees_the_worker(make, tmp_path, monkeypatch):
+    monkeypatch.setattr("proofpatch.server.RUN_TIMEOUT_S", 1)
+    monkeypatch.setattr("proofpatch.server.time.time", iter([0, 0, 0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]).__next__)
+    c = make()
+    rid = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    evs = events(c, rid)
+    assert evs[-1][0] == "error" and "limit" in evs[-1][1]["message"]
+    assert c.get("/health").json()["busy"] is None
 
 
 def test_featured_gallery_runs_listed_first_and_only_ones_public(make, tmp_path):

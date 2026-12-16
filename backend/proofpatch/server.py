@@ -8,8 +8,10 @@
   GET  /health               whether Docker (the sandbox) is available, and public mode
 
 One run at a time. Local mode (default) binds 127.0.0.1 and may use the sandbox. PUBLIC_MODE=1 is for
-the try-it link: reasoning only (never runs code), public GitHub URLs or pasted code only, and a
-per-visitor hourly limit. Run with: uv run uvicorn proofpatch.server:app --port 8000
+the try-it link: public GitHub URLs or pasted code only, and per-visitor hourly limits. Only the
+prepared targets in targets.py run in the sandbox (built with no network); every other repo and all
+pasted code is reasoning only, so no visitor's code is ever built or run.
+Run with: uv run uvicorn proofpatch.server:app --port 8000
 """
 import asyncio
 import json
@@ -28,14 +30,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
-from . import pipeline
+from . import pipeline, targets
 from .config import Settings
 
 PUBLIC = os.environ.get("PUBLIC_MODE", "") == "1"
 ORIGINS = [o.strip() for o in os.environ.get("FRONTEND_ORIGIN", "http://localhost:3000").split(",") if o.strip()]
 RUNS_PER_HOUR = int(os.environ.get("RUNS_PER_HOUR", "5"))
+FULL_RUNS_PER_HOUR = int(os.environ.get("FULL_RUNS_PER_HOUR", "2"))     # public: per visitor
+FULL_RUNS_PER_DAY = int(os.environ.get("FULL_RUNS_PER_DAY", "30"))      # public: all visitors, caps spend
+RUN_TIMEOUT_S = int(os.environ.get("RUN_TIMEOUT_S", "1200"))            # whole run, 0 = no limit
 MAX_PASTE_BYTES = int(os.environ.get("MAX_PASTE_BYTES", "100000"))
-GITHUB_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+?(\.git)?(/tree/[\w.-]+(/[\w./-]*)?)?/?$")
+GITHUB_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+?(\.git)?(/tree/[\w.-]+(/[\w./-]*)?)?/?$", re.I)
 RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?$")  # CLI runs have no random suffix
 TERMINAL = {"done", "error"}
 
@@ -58,6 +63,10 @@ class RunRequest(BaseModel):
                 raise ValueError(f"pasted code is over {MAX_PASTE_BYTES} bytes")
             self.mode = "reason"  # a snippet is not a runnable app
         return self
+
+
+class RunTimeout(RuntimeError):
+    pass
 
 
 class Run:
@@ -86,15 +95,30 @@ class State:
         self.active: str | None = None
         self.lock = threading.Lock()
         self.hits: dict[str, deque] = defaultdict(deque)
+        self.full_hits: dict[str, deque] = defaultdict(deque)
+        self.full_day: deque = deque()
 
-    def rate_ok(self, client: str) -> bool:
-        q, now = self.hits[client], time.time()
-        while q and now - q[0] > 3600:
+    @staticmethod
+    def _take(q: deque, limit: int, window: int) -> bool:
+        now = time.time()
+        while q and now - q[0] > window:
             q.popleft()
-        if len(q) >= RUNS_PER_HOUR:
+        if len(q) >= limit:
             return False
         q.append(now)
         return True
+
+    def rate_ok(self, client: str) -> bool:
+        return self._take(self.hits[client], RUNS_PER_HOUR, 3600)
+
+    def full_ok(self, client: str) -> str | None:
+        """None if a sandbox run is allowed, otherwise why not."""
+        if not self._take(self.full_hits[client], FULL_RUNS_PER_HOUR, 3600):
+            return f"limit is {FULL_RUNS_PER_HOUR} sandbox runs an hour per visitor"
+        if not self._take(self.full_day, FULL_RUNS_PER_DAY, 86400):
+            self.full_hits[client].pop()
+            return "today's sandbox runs are used up"
+        return None
 
 
 def docker_ok() -> bool:
@@ -148,10 +172,17 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
                     continue
         return out
 
-    def work(run: Run, req: RunRequest) -> None:
+    def work(run: Run, req: RunRequest, src: str | None, extra: dict) -> None:
+        deadline = time.time() + RUN_TIMEOUT_S if RUN_TIMEOUT_S else None
+
+        def emit(event: str, **data) -> None:  # every step, model call and attempt passes here
+            run.emit(event, **data)
+            if deadline and time.time() > deadline:
+                raise RunTimeout(f"the run passed its {RUN_TIMEOUT_S} s limit and was stopped")
+
         try:
-            result = audit(req.source, st.settings, code=req.code, mode=req.mode, exploit=True, patch=True,
-                           run_dir=run.dir, emit=run.emit)
+            result = audit(src, st.settings, code=req.code, mode=req.mode, exploit=True, patch=True,
+                           run_dir=run.dir, emit=emit, **extra)
             run.emit("done", run_id=run.id, **summarize(result))
         except Exception as e:  # reported to the page; the run folder keeps whatever was written
             run.emit("error", run_id=run.id, message=f"{type(e).__name__}: {str(e)[:300]}")
@@ -159,9 +190,16 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             with st.lock:
                 st.active = None
 
+    def prepared() -> list[targets.AllowedTarget]:
+        return [t for t in targets.ALLOWED if targets.ready(t)]
+
     @app.get("/health")
     def health() -> dict:
-        return {"ok": True, "public": public, "sandbox": (not public) and sandbox_available(), "busy": st.active}
+        """`sandbox`: Docker is up. In public mode only `full_sources` run in it; the rest reason only."""
+        box = sandbox_available()
+        full = [{"label": t.label, "url": t.urls[0]} for t in prepared()] if public and box else None
+        return {"ok": True, "public": public, "sandbox": box and (not public or bool(full)),
+                "full_sources": full, "busy": st.active}
 
     @app.post("/runs", status_code=202)
     def start(req: RunRequest, request: Request) -> dict:
@@ -175,11 +213,20 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             elif not Path(src).expanduser().is_dir():
                 raise HTTPException(400, f"not a folder on this machine: {src}")
             req.source = src
+        src, extra = req.source, {}
         if public:
-            req.mode = "reason"  # the public worker never runs anyone's code
+            # Only a prepared target may run in the sandbox, built from its pinned copy on this server.
+            target = targets.match(req.source) if req.source else None
+            if req.mode == "full" and not (target and targets.ready(target) and sandbox_available()):
+                req.mode = "reason"
             client = request.client.host if request.client else "unknown"
             if not st.rate_ok(client):
                 raise HTTPException(429, f"limit is {RUNS_PER_HOUR} runs an hour; try again later")
+            if req.mode == "full":
+                why = st.full_ok(client)
+                if why:
+                    raise HTTPException(429, f"{why}; try again later, or run it in reasoning mode")
+                src, extra = str(target.path), {"label": target.urls[0], "prebuilt": target.prebuilt()}
         elif req.mode == "full" and not sandbox_available():
             raise HTTPException(503, "Docker is not running, so the sandbox is unavailable; use mode reason")
         with st.lock:
@@ -191,7 +238,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             run = Run(run_id, d)
             st.runs[run_id], st.active = run, run_id
         run.emit("run", run_id=run_id, source=req.source or "pasted code", mode=req.mode)
-        threading.Thread(target=work, args=(run, req), daemon=True, name=f"run-{run_id}").start()
+        threading.Thread(target=work, args=(run, req, src, extra), daemon=True, name=f"run-{run_id}").start()
         return {"run_id": run_id, "mode": req.mode, "events": f"/runs/{run_id}/events"}
 
     @app.get("/runs/{run_id}/events")

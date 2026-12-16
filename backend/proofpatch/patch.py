@@ -17,6 +17,7 @@ import shutil
 from pathlib import Path
 
 from .exploit import _json_obj, _summary, build_context, marker_hits, parse_plan, trim
+from .ingest import JS_EXTS
 from .nexus import Nexus
 from .sandbox import Sandbox, SandboxError
 
@@ -71,6 +72,8 @@ def _safe(root: Path, rel: str) -> Path:
     p = (root / rel).resolve()
     if not p.is_relative_to(root.resolve()) or not p.is_file():
         raise PatchError(f"edit names a file that is not in the repo: {rel}")
+    if p.suffix not in JS_EXTS:  # a fix edits source code, never the Dockerfile, package.json or build files
+        raise PatchError(f"edits may only change source files, not {rel}")
     return p
 
 

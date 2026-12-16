@@ -109,7 +109,14 @@ Start the worker first. The page reads it from `NEXT_PUBLIC_WORKER_URL` (default
 
 One run at a time. GitHub URLs may point at a folder: `https://github.com/<owner>/<repo>/tree/<branch>/<folder>`. Pasted code always runs in `reason` mode: map, triage and a proposed proof for the top lead, never executed, so its findings stay "found, not yet proven".
 
-`PUBLIC_MODE=1` is for the public try-it link: every run is `reason` mode (it never runs anyone's code), only public `https://github.com/` URLs or pasted code are accepted, and each visitor gets `RUNS_PER_HOUR` runs (default 5). `FRONTEND_ORIGIN` sets the allowed page origin (default `http://localhost:3000`). From the command line, `--mode reason` does the same, and `-` reads pasted code from stdin.
+`PUBLIC_MODE=1` is for the public try-it link (setup: [docs/DEPLOY.md](docs/DEPLOY.md)). Only public `https://github.com/` URLs or pasted code are accepted, and each visitor gets `RUNS_PER_HOUR` runs (default 5).
+
+- **Full sandbox runs only for prepared targets:** the demo app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`. `scripts/public_prepare.sh` builds each target's image once on the server at a pinned commit. A public run starts from that image and only copies the source in, original or patched, with no network and no step of the repo's Dockerfile.
+- **Everything else is `reason` mode:** any other repo and all pasted code. No visitor's code is ever built or run.
+- **Limits on sandbox runs:** `FULL_RUNS_PER_HOUR` per visitor (default 2) and `FULL_RUNS_PER_DAY` across all visitors (default 30) cap Nexus spend. Every run stops after `RUN_TIMEOUT_S` (default 1200).
+- **Patches touch source only:** they may only edit source files, never the Dockerfile or `package.json`.
+
+`FRONTEND_ORIGIN` sets the allowed page origin (default `http://localhost:3000`). From the command line, `--mode reason` reasons only, and `-` reads pasted code from stdin.
 
 ### OWASP NodeGoat (benchmark target)
 
@@ -135,7 +142,7 @@ Targets run on an internal Docker network with no internet access and no ports p
 - The map follows `require()` and `new Class(db)` one hop into data-access methods; deeper flows are not traced. Taint is traced within a function (plus one hop's arguments); it is a heuristic, and triage still reads the code.
 - TypeScript path aliases, middleware/auth context, SSRF and open-redirect sinks are not mapped yet.
 - Public repos only; the patch is shown as a diff, not opened as a pull request.
-- Pasted code and the public link are never run: their findings are "found, not yet proven". The public link also has the same file cap and a few runs an hour per visitor, and keeps the Nexus key on the server.
+- Pasted code is never run, and on the public link neither is any repo except the two prepared targets: their findings are "found, not yet proven". The public link also has the same file cap, a few runs an hour per visitor, a daily cap on sandbox runs, and keeps the Nexus key on the server.
 
 ## Repo layout
 
@@ -156,10 +163,11 @@ docs/       Notes
 - 2026-12-15: exploit + verify in the sandbox (`--exploit`). Proven by marker on the demo app (SQL injection, POST /login) and on NodeGoat (server-side JS injection via `eval`, POST /contributions, after logging in as the seeded user1).
 - 2026-12-15: patch + re-prove (`--patch`). 5 of 5 full runs proven and fixed (3 on the demo app, 2 on NodeGoat; some needed their one retry). Fixes: parameterized query on the demo app; `eval` replaced with `parseInt(..., 10)` on NodeGoat, matching the fix NodeGoat's authors left in a comment.
 - 2026-12-15: report step with CWE and ASVS 5.0 tags (`report.md` per run). Nexus calls now retry once on timeouts, 429 and 5xx, with a 180 s timeout, after one run died when a slow exploit call passed the old 90 s limit.
-- 2026-12-16: mapper improvements: helper-function route registration resolves at high confidence (the two tier-2 xfails now pass), light taint marks whether request input reaches each risky call with a trace (shown to triage; tainted dynamic calls rank first), TypeScript, `.mjs`/`.cjs` and `index` module resolution, dead `ROUTE_OBJECTS` removed. Live: NodeGoat and the demo app still proven and fixed.
-- 2026-12-15: saved demo runs in `gallery/`: the demo app and NodeGoat, both proven and fixed through the worker. On NodeGoat the first fix was rejected (its normal-use check failed on the original app) and the retry held.
-- 2026-12-15: web page (Next.js, Tailwind, shadcn/ui, bun). Live from the page: the demo app's folder URL ran proven and fixed, with every step, Nexus call, proof, diff and report streamed in.
 - 2026-12-15: web worker (FastAPI + server-sent events), reason-only mode for pasted code and the public link, GitHub folder URLs. Live: the demo app's folder URL ran proven and fixed through the worker; a pasted `exec` snippet got a proposed proof, not run.
+- 2026-12-15: web page (Next.js, Tailwind, shadcn/ui, bun). Live from the page: the demo app's folder URL ran proven and fixed, with every step, Nexus call, proof, diff and report streamed in.
+- 2026-12-15: saved demo runs in `gallery/`: the demo app and NodeGoat, both proven and fixed through the worker. On NodeGoat the first fix was rejected (its normal-use check failed on the original app) and the retry held.
+- 2026-12-16: mapper improvements: helper-function route registration resolves at high confidence (the two tier-2 xfails now pass), light taint marks whether request input reaches each risky call with a trace (shown to triage; tainted dynamic calls rank first), TypeScript, `.mjs`/`.cjs` and `index` module resolution, dead `ROUTE_OBJECTS` removed. Live: NodeGoat and the demo app still proven and fixed.
+- 2026-12-16: public link can prove live, on prepared targets only (demo app, NodeGoat): built once by `scripts/public_prepare.sh`, then each run copies source onto that image with no network and no Dockerfile step. Per-visitor and daily sandbox-run caps, a whole-run time limit, and patches limited to source files. Live in public mode: the demo app proven and fixed from the page; an Express repo was kept to reasoning only.
 
 ## Prior work and AI disclosure
 

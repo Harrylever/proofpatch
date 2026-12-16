@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { type Health, type Mode, startRun } from "@/lib/api";
+import { type Health, type Mode, normalizeRepoUrl, startRun } from "@/lib/api";
 
 const EXAMPLES = [
   { label: "Demo app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express" },
@@ -29,7 +29,11 @@ export function RunForm({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const canProve = !!health?.sandbox;
+  // The public worker proves only its prepared repos; the local worker proves anything when Docker is up.
+  const provable = health?.public
+    ? (health.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(url))
+    : true;
+  const canProve = !!health?.sandbox && provable;
   const mode: Mode = tab === "paste" || !canProve ? "reason" : "full";
 
   async function submit(e: React.FormEvent) {
@@ -108,7 +112,9 @@ export function RunForm({
             : mode === "full"
               ? "Runs in a Docker sandbox with no internet access, then patches and re-fires the same attack."
               : health.public
-                ? "This public version never runs code: it finds and reasons, but proves nothing."
+                ? health.sandbox
+                  ? "Only the two example repos run in the sandbox here. Any other repo is read and reasoned about, never run."
+                  : "This public version never runs code: it finds and reasons, but proves nothing."
                 : tab === "repo"
                   ? "Docker isn't running, so this run can find and reason but not prove."
                   : "Reasoning only: nothing is run."}
