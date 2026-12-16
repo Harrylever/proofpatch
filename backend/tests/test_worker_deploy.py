@@ -1,5 +1,6 @@
 """Deploy safety: the restart waits for a running visitor run, and the deploy waits for CI tests."""
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -88,3 +89,11 @@ def test_deploy_waits_for_the_ci_tests_and_for_an_idle_worker():
     exec_step = next(i for i, s in enumerate(steps) if "railway sandbox exec" in str(s.get("run", "")))
     assert wait < exec_step, names
     assert "/health" in steps[wait]["run"] and "busy" in steps[wait]["run"]
+
+
+def test_ci_pins_the_bun_version_instead_of_latest():
+    d, _ = load_workflow("ci.yml")
+    steps = d["jobs"]["frontend"]["steps"]
+    setup = next(s for s in steps if "setup-bun" in str(s.get("uses", "")))
+    version = str(setup["with"]["bun-version"])
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
