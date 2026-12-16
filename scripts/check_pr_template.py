@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Check that a pull request description follows .github/pull_request_template.md.
+"""Check a pull request description and title.
+
+Body: must follow .github/pull_request_template.md. Title: imperative style (a capitalised
+imperative verb, no trailing period, at most 72 characters; a "WIP:"/"Draft:" prefix only on a
+draft PR).
 
 Usage: check_pr_template.py [path/to/pull_request_template.md]
 
-The PR body is read from the PR_BODY environment variable (what the GitHub workflow sets) or from
-stdin. Exits 0 when the body matches the template, 1 with a list of problems otherwise.
-Standard library only, so CI needs no setup step.
+The PR body is read from PR_BODY (what the GitHub workflow sets) or stdin; the title from
+PR_TITLE and the draft flag from PR_DRAFT ("true" for a draft PR). Exits 0 when both pass, 1 with
+a list of problems otherwise. Standard library only, so CI needs no setup step.
 """
 import os
 import re
@@ -17,6 +21,20 @@ HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 ANY_HEADING_RE = re.compile(r"^#{1,6}\s", re.MULTILINE)
 CHECKBOX_RE = re.compile(r"^-\s+\[[ xX]\]\s+(.+?)\s*$", re.MULTILINE)
 COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+DRAFT_PREFIX_RE = re.compile(r"^(?:WIP|Draft)\s*:\s*", re.IGNORECASE)
+FIRST_WORD_RE = re.compile(r"[A-Za-z]+")
+MAX_TITLE = 72
+# base forms only: "Add" passes, "Added"/"Adds"/"Adding" do not
+IMPERATIVE_VERBS = {
+    "add", "allow", "apply", "avoid", "build", "bump", "change", "check", "clean", "clarify",
+    "create", "disable", "document", "drop", "enable", "enforce", "expose", "extend", "fix",
+    "handle", "hide", "implement", "improve", "include", "introduce", "keep", "limit", "log",
+    "make", "merge", "move", "pass", "pin", "prevent", "prove", "record", "refactor", "reject",
+    "release", "remove", "rename", "replace", "require", "restore", "return", "revert", "run",
+    "set", "show", "simplify", "skip", "split", "stop", "support", "switch", "teach", "test",
+    "tighten", "track", "trim", "update", "upgrade", "use", "validate", "verify", "warn", "wire",
+    "write",
+}
 
 
 def _norm(text: str) -> str:
@@ -83,18 +101,46 @@ def check(body: str, template: str) -> list[str]:
     return problems
 
 
+def check_title(title: str, draft: bool = False) -> list[str]:
+    """Problems with the PR title against imperative style; empty list means it passes."""
+    title = (title or "").strip()
+    if not title:
+        return ["PR title is empty"]
+    problems: list[str] = []
+    if len(title) > MAX_TITLE:
+        problems.append(f"title is {len(title)} characters; keep it to {MAX_TITLE} or fewer")
+    m = DRAFT_PREFIX_RE.match(title)
+    if m:
+        if not draft:
+            problems.append('a "WIP:"/"Draft:" prefix is only for draft PRs')
+        title = title[m.end():].strip()
+        if not title:
+            return problems + ["PR title is empty"]
+    if not title[0].isupper():
+        problems.append("title should start with a capital letter")
+    if title.endswith("."):
+        problems.append("title should not end with a period")
+    first = FIRST_WORD_RE.match(title)
+    word = first.group(0) if first else title.split()[0]
+    if word.casefold() not in IMPERATIVE_VERBS:
+        problems.append(f'title should start with an imperative verb (e.g. "Add ...", "Fix ..."), not "{word}"')
+    return problems
+
+
 def main(argv: list[str]) -> int:
     template_path = Path(argv[1] if len(argv) > 1 else ".github/pull_request_template.md")
     body = os.environ.get("PR_BODY")
     if body is None:
         body = sys.stdin.read()
-    problems = check(body, template_path.read_text())
+    title = os.environ.get("PR_TITLE", "")
+    draft = os.environ.get("PR_DRAFT", "").strip().lower() in {"1", "true", "yes"}
+    problems = check(body, template_path.read_text()) + [f"title: {p}" for p in check_title(title, draft)]
     if problems:
-        print(f"PR description does not match {template_path}:")
+        print(f"PR does not match the template and title rules ({template_path}):")
         for p in problems:
             print(f"  - {p}")
         return 1
-    print(f"PR description matches {template_path}.")
+    print(f"PR description matches {template_path} and the title follows imperative style.")
     return 0
 
 

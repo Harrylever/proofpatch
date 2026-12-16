@@ -47,6 +47,10 @@ Please run the backend tests before opening a pull request.
   (`scripts/check_pr_template.py`, run by `.github/workflows/pr-template.yml`)
   fails while a PR description is missing the template's sections, has an empty
   section, or drops a checklist item; edit the description to re-run it.
+- PR titles use imperative style, like commit messages: start with a capitalised
+  imperative verb ("Add ...", "Fix ...", "Update ..."), no trailing period, at
+  most 72 characters. A `WIP:`/`Draft:` prefix is allowed only on draft PRs.
+  The same CI check enforces this.
 
 ## Repo rules
 
