@@ -35,9 +35,9 @@ HTTP_METHODS = {"get", "post", "put", "delete", "patch", "all"}
 INPUT_PREFIXES = ("req.body", "req.query", "req.params", "req.headers", "req.cookies")
 FUNC_TYPES = {"arrow_function", "function_expression", "function", "function_declaration",
               "generator_function", "method_definition"}
-NEST_INPUTS = {"Body", "Param", "Query", "Headers", "Req"}
-SAFE_PIPES = {"ParseIntPipe", "ParseBoolPipe", "ParseFloatPipe", "ParseEnumPipe"}
-SAFE_VALIDATORS = {"IsInt", "IsNumber", "IsBoolean", "IsEnum"}
+NEST_INPUTS = {"Body", "Param", "Query", "Headers", "Req", "Ip", "Session", "UploadedFile"}
+SAFE_PIPES = {"ParseIntPipe", "ParseBoolPipe", "ParseFloatPipe", "ParseEnumPipe", "ParseUUIDPipe"}
+SAFE_VALIDATORS = {"IsInt", "IsNumber", "IsBoolean", "IsEnum", "IsUUID"}
 
 SQL_STRICT = {"query", "prepare", "execute", "raw"}
 SQL_AMBIGUOUS = {"all", "get", "run", "exec"}  # only if the receiver looks like a db handle
@@ -223,6 +223,14 @@ class RepoIndex:
         self.providers: dict[str, tuple[str, str]] = {}
         for rel, fi in self.idx.items():
             self._collect_providers(rel, fi)
+        # `app.useGlobalPipes(new ValidationPipe(...))`: class-validator decorators are enforced
+        self.global_validation = any(
+            n.type == "call_expression" and n.child_by_field_name("function") is not None
+            and n.child_by_field_name("function").type == "member_expression"
+            and _text(n.child_by_field_name("function").child_by_field_name("property")) == "useGlobalPipes"
+            and n.child_by_field_name("arguments") is not None
+            and any(_is_validation_pipe(a) for a in n.child_by_field_name("arguments").named_children)
+            for fi in self.idx.values() for n in _walk(fi.root))
 
     def _collect_providers(self, rel: str, fi: FileIndex) -> None:
         for n in _walk(fi.root):
@@ -355,6 +363,24 @@ def _is_safe_pipe(a: Node) -> bool:
     return a is not None and _text(a) in SAFE_PIPES
 
 
+def _is_validation_pipe(a: Node) -> bool:
+    """`ValidationPipe`, `new ValidationPipe(...)` or `common.ValidationPipe`."""
+    if a.type == "new_expression":
+        a = a.child_by_field_name("constructor")
+    if a is not None and a.type == "member_expression":
+        a = a.child_by_field_name("property")
+    return a is not None and _text(a) == "ValidationPipe"
+
+
+def _class_decorators(cls: Node | None) -> list[Node]:
+    if cls is None:
+        return []
+    out = [c for c in cls.children if c.type == "decorator"]
+    if cls.parent is not None and cls.parent.type == "export_statement":
+        out += [c for c in cls.parent.children if c.type == "decorator"]
+    return out
+
+
 def _method_decorators(fn_node: Node) -> list[Node]:
     """Decorators that sit directly above a method in its class body."""
     p = fn_node.parent
@@ -432,11 +458,20 @@ def _nest_param_inputs(fn_node: Node, ri: "RepoIndex | None" = None, rel: str = 
         return out
     safe_dto = _safe_dto_fields(ri, rel, fn_node)
     method_pipes = False
-    for md in _method_decorators(fn_node):
+    for md in _method_decorators(fn_node) + _class_decorators(_class_of(fn_node)):
         if _decorator_name(md) == "UsePipes":
             _, args = _decorator_call(md)
             if args and all(_is_safe_pipe(a) for a in args):
                 method_pipes = True
+
+    def validates(decos: list[Node]) -> bool:
+        return any(_decorator_name(d) == "UsePipes" and any(_is_validation_pipe(a) for a in _decorator_call(d)[1])
+                   for d in decos)
+
+    # class-validator decorators only run when a ValidationPipe is active: globally, on the
+    # class or method (@UsePipes), or on the parameter itself (@Body(new ValidationPipe()))
+    validation = ((ri is not None and ri.global_validation) or validates(_class_decorators(_class_of(fn_node)))
+                  or validates(_method_decorators(fn_node)))
     for c in params.named_children:
         if c.type not in {"required_parameter", "optional_parameter"}:
             continue
@@ -455,9 +490,12 @@ def _nest_param_inputs(fn_node: Node, ri: "RepoIndex | None" = None, rel: str = 
                 continue
             if method_pipes:
                 continue
-            if args and any(_is_safe_pipe(a) for a in args[1:]):  # @Param('id', ParseIntPipe)
+            # @Param('id', ParseIntPipe) or a pipe as the only argument, @Query(ParseIntPipe)
+            if any(_is_safe_pipe(a) for a in args if a.type not in {"string", "template_string"}):
                 continue
-            safe = frozenset(safe_dto.get(names[0], ())) if pat.type == "identifier" else frozenset()
+            param_validation = any(_is_validation_pipe(a) for a in args)
+            safe = frozenset(safe_dto.get(names[0], ())) if (validation or param_validation) \
+                and pat.type == "identifier" else frozenset()
             for name in names:  # `@Param() { id }`: every bound name is tainted
                 out.append((name, f"{_text(d)} {_text(pat)}", _line(c), safe))
     return out
@@ -699,19 +737,17 @@ def _inject_token(c: Node) -> str | None:
 
 
 def _injected(ri: RepoIndex, rel: str, node: Node) -> dict[str, list[str]]:
-    """`this.<name>` -> candidate files of the class, for services injected through the NestJS
-    constructor. Handles parameter properties (`private readonly users: UsersService`) and
-    `constructor(users: UsersService) { this.users = users; }`, and resolves through `@Inject`
-    tokens and interface-typed parameters via `@Module` providers."""
+    """`this.<name>` -> candidate files of the class, for services injected into the NestJS class.
+    Handles constructor parameter properties (`private readonly users: UsersService`),
+    `constructor(users: UsersService) { this.users = users; }`, and `@Inject()` on a class property.
+    Resolves through `@Inject` tokens and interface-typed parameters via `@Module` providers."""
     cls = _class_of(node)
     if cls is None:
         return {}
     body = cls.child_by_field_name("body")
     ctor = next((c for c in (body.named_children if body is not None else [])
                  if c.type == "method_definition" and _text(c.child_by_field_name("name")) == "constructor"), None)
-    if ctor is None:
-        return {}
-    params = ctor.child_by_field_name("parameters")
+    params = ctor.child_by_field_name("parameters") if ctor is not None else None
     types: dict[str, str] = {}
     tokens: dict[str, str] = {}
     for c in (params.named_children if params is not None else []):
@@ -731,7 +767,7 @@ def _injected(ri: RepoIndex, rel: str, node: Node) -> dict[str, list[str]]:
             types[_text(pat)] = _text(tnode)
     # `this.x = x` in the constructor body: property name -> parameter name
     props: dict[str, str] = {name: name for name in types | tokens}
-    cbody = ctor.child_by_field_name("body")
+    cbody = ctor.child_by_field_name("body") if ctor is not None else None
     for n in _walk(cbody) if cbody is not None else []:
         if n.type == "assignment_expression":
             left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
@@ -740,11 +776,29 @@ def _injected(ri: RepoIndex, rel: str, node: Node) -> dict[str, list[str]]:
                 o, p = left.child_by_field_name("object"), left.child_by_field_name("property")
                 if o is not None and _text(o) == "this" and p is not None:
                     props[_text(p)] = _text(right)
+    # `@Inject(TOKEN) private readonly repo: IRepo;` as a class property
+    fields: list[tuple[str, str | None, str | None]] = []
+    for f in (body.named_children if body is not None else []):
+        if f.type != "public_field_definition":
+            continue
+        fname = f.child_by_field_name("name")
+        if fname is None:
+            continue
+        tok = _inject_token(f)
+        ann = next((x for x in f.children if x.type == "type_annotation"), None)
+        tname = None
+        if ann is not None and ann.named_children:
+            tn = ann.named_children[0]
+            if tn.type == "generic_type":
+                tn = tn.child_by_field_name("name") or (tn.named_children[0] if tn.named_children else None)
+            if tn is not None and tn.type == "type_identifier":
+                tname = _text(tn)
+        if tok or tname:
+            fields.append((_text(fname), tok, tname))
     fi = ri.idx[rel]
-    out: dict[str, list[str]] = {}
-    for prop, pname in props.items():
+
+    def candidates(tok: str | None, tname: str | None) -> list[str]:
         cands: list[str] = []
-        tok = tokens.get(pname)
         if tok is not None:
             if tok in ri.providers:
                 cands.append(ri.providers[tok][0])
@@ -752,7 +806,6 @@ def _injected(ri: RepoIndex, rel: str, node: Node) -> dict[str, list[str]]:
             target = ri.resolve_module(rel, spec) if spec else None
             if target is not None:
                 cands.append(target)
-        tname = types.get(pname)
         if tname is not None:
             spec = fi.imports.get(tname) or fi.requires.get(tname)
             target = ri.resolve_module(rel, spec) if spec else None
@@ -760,9 +813,17 @@ def _injected(ri: RepoIndex, rel: str, node: Node) -> dict[str, list[str]]:
                 cands.append(target)
             if tname in ri.providers:
                 cands.append(ri.providers[tname][0])
-        cands = list(dict.fromkeys(cands))
+        return list(dict.fromkeys(cands))
+
+    out: dict[str, list[str]] = {}
+    for prop, pname in props.items():
+        cands = candidates(tokens.get(pname), types.get(pname))
         if cands:
             out[prop] = cands
+    for prop, tok, tname in fields:
+        cands = candidates(tok, tname)
+        if cands:
+            out.setdefault(prop, cands)
     return out
 
 
@@ -815,31 +876,43 @@ MAX_HOPS = 3
 def _trace_hops(ri: RepoIndex, hfile: str, handler: Node, htaint: dict[str, str]):
     """Follow calls out of the handler up to MAX_HOPS deep, carrying taint across each hop.
     Yields (steps, file, method, taint) where steps is [(label, summary, caller file, callee file)]
-    along the chain."""
+    along the chain. A method already visited without user input is visited again if a later
+    call reaches it with user input, so a shared helper is never silently skipped."""
     out: list[tuple[list, str, Node, dict[str, str]]] = []
-    seen = {(hfile, handler.start_byte)}
+    done: set[tuple[str, int, bool]] = set()  # (file, method, reached with user input)
 
-    def rec(file: str, node: Node, taint: dict[str, str], steps: list, depth: int) -> None:
+    def rec(file: str, node: Node, taint: dict[str, str], steps: list, depth: int,
+            ancestors: frozenset) -> None:
         for label, call, tfile, tnode in list(_calls(ri, file, node)):
             if depth > MAX_HOPS:
                 continue
             key = (tfile, tnode.start_byte)
-            if key in seen:
+            if key in ancestors:  # recursion cycle, not a new hop
                 continue
-            seen.add(key)
             params = _param_list(tnode)
             initial: dict[str, str] = {}
             call_args = call.child_by_field_name("arguments")
             for i, a in enumerate(call_args.named_children if call_args is not None else []):
-                hit = _expr_taint(a, taint, file) if i < len(params) and params[i] else None
+                if i >= len(params) or not params[i]:
+                    continue
+                hit = _expr_taint(a, taint, file)
                 if hit:
                     initial[params[i]] = f"{hit} -> {params[i]} ({file}:{_line(call)})"
+                if a.type == "identifier":  # carry known-safe DTO fields to the callee's parameter
+                    prefix = _text(a) + "."
+                    for k, v in taint.items():
+                        if k.startswith(prefix) and not v:
+                            initial[params[i] + k[len(prefix) - 1:]] = ""
             dtaint = _taint(tnode, initial, where=tfile)
+            dkey = (tfile, tnode.start_byte, any(dtaint.values()))
+            if dkey in done:
+                continue
+            done.add(dkey)
             nsteps = steps + [(label, _call_summary(label, call), file, tfile)]
             out.append((nsteps, tfile, tnode, dtaint))
-            rec(tfile, tnode, dtaint, nsteps, depth + 1)
+            rec(tfile, tnode, dtaint, nsteps, depth + 1, ancestors | {key})
 
-    rec(hfile, handler, htaint, [], 1)
+    rec(hfile, handler, htaint, [], 1, frozenset({(hfile, handler.start_byte)}))
     return out
 
 

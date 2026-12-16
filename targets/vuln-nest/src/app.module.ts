@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { UsersController } from './users.controller';
+import { UsersModule } from './users/users.module';
 
-@Module({ controllers: [UsersController] })
+@Module({ imports: [UsersModule] })
 export class AppModule {}

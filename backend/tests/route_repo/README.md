@@ -19,4 +19,7 @@ Each folder is discovered on its own; `tests/test_route_discovery.py` holds the 
 | 12_safety_net | untraceable `X.get('/path', fn)` kept at low confidence | 1 |
 | 13_nestjs | NestJS `@Controller` classes with `@Get`/`@Post`/... methods (named, aliased, namespace imports), `setGlobalPrefix` | 1 |
 | 14_nestjs_services | NestJS `@Inject` token + interface injection via `@Module` providers, 2–3 hop chains (4th hop cut off), destructured `@Param()`/`@Body()` | 1 |
-| 15_nestjs_inputs | NestJS `@Req()`, `Parse*Pipe`/`@UsePipes` safe coercions, DTO `@IsInt` field safe, `@UseGuards` recorded | 1 |
+| 15_nestjs_inputs | NestJS `@Req()`, `Parse*Pipe`/`@UsePipes` safe coercions, DTO validators inert without a `ValidationPipe`, `@UseGuards` recorded | 1 |
+| 16_nestjs_validation | NestJS global `useGlobalPipes(new ValidationPipe())`: `@IsInt` field safe, `@IsString` tainted, safe field carried across a service hop | 1 |
+| 17_nestjs_pipes | NestJS `ValidationPipe` on a method (`@UsePipes`) or parameter; handler without one keeps the DTO tainted | 1 |
+| 18_nestjs_extras | NestJS `ParseUUIDPipe`, pipe as only argument, class-level `@UsePipes`, comment above a method, `@Ip`/`@Session`/`@UploadedFile`, `@IsUUID` under a global `ValidationPipe`, `@Inject` on a class property | 1 |

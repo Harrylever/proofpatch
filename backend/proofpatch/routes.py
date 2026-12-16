@@ -552,6 +552,8 @@ class Discovery:
             return
         pending: list[Node] = []
         for c in body.children:
+            if c.type == "comment":  # a comment between a decorator and its method keeps them paired
+                continue
             if c.type == "decorator":
                 pending.append(c)
                 continue

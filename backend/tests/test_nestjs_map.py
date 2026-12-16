@@ -121,11 +121,34 @@ def test_use_pipes_parse_bool_makes_the_body_safe():
     assert by_route(inputs(), "POST", "/items/bulk") == []
 
 
-def test_dto_string_field_stays_tainted_and_int_field_is_safe():
+def test_dto_validators_do_nothing_without_a_validation_pipe():
+    # 15_nestjs_inputs has no ValidationPipe anywhere, so class-validator decorators never run
     rs = by_route(inputs(), "POST", "/items")
-    assert len(rs) == 1 and rs[0].sink.tainted  # dto.name is @IsString()
+    assert len(rs) == 1 and rs[0].sink.tainted
     qty = by_route(inputs(), "POST", "/items/qty")
-    assert len(qty) == 1 and not qty[0].sink.tainted  # dto.qty is @IsInt()
+    assert len(qty) == 1 and qty[0].sink.tainted  # dto.qty is @IsInt() but nothing enforces it
+
+
+def mapped(case):
+    root = REPO / case
+    return map_sources({str(f.relative_to(root)): f.read_bytes() for f in root.rglob("*") if f.is_file()})
+
+
+def test_global_validation_pipe_makes_int_dto_field_safe_and_string_field_tainted():
+    rs = mapped("16_nestjs_validation")
+    create = by_route(rs, "POST", "/items")
+    assert len(create) == 1 and create[0].sink.tainted  # dto.name is @IsString()
+    qty = by_route(rs, "POST", "/items/qty")
+    assert len(qty) == 1 and not qty[0].sink.tainted  # dto.qty is @IsInt(), ValidationPipe active
+
+
+def test_validation_pipe_on_method_or_param_also_enables_dto_safety():
+    rs = mapped("17_nestjs_pipes")
+    assert by_route(rs, "POST", "/items")[0].sink.tainted  # @UsePipes active, but dto.name is @IsString()
+    assert not by_route(rs, "POST", "/items/qty-method")[0].sink.tainted  # @UsePipes on the method
+    assert not by_route(rs, "POST", "/items/qty")[0].sink.tainted  # ValidationPipe on the parameter
+    # no pipe on this handler: the @IsInt() decorator does nothing
+    assert by_route(rs, "POST", "/items/raw")[0].sink.tainted
 
 
 def test_guarded_route_records_its_guards_and_unguarded_has_none():
@@ -140,3 +163,120 @@ def test_triage_prompt_shows_guards():
     assert "guarded by AuthGuard" in _prompt(guarded)
     plain = by_route(inputs(), "GET", "/items/search")[0]
     assert "guarded by" not in _prompt(plain)
+
+
+# --- shared helpers and DTO safety across hops ------------------------------------------------
+
+def test_shared_helper_is_traced_again_when_a_later_call_carries_user_input():
+    files = {
+        "src/items.controller.ts": b"""
+import { Controller, Get, Inject, Param } from '@nestjs/common';
+import { IItemsService } from './items.interface';
+
+@Controller('items')
+export class ItemsController {
+  constructor(@Inject('ITEMS_SERVICE') private readonly items: IItemsService) {}
+
+  @Get(':id')
+  find(@Param('id') id: string) {
+    this.items.seed('constant');
+    return this.items.lookup(id);
+  }
+}
+""",
+        "src/items.interface.ts": b"""
+export interface IItemsService { seed(x: string): any; lookup(x: string): any; }
+""",
+        "src/items.service.ts": b"""
+import { Inject, Injectable } from '@nestjs/common';
+import { IItemsRepository } from './repository.interface';
+import { IItemsService } from './items.interface';
+
+@Injectable()
+export class ItemsServiceImpl implements IItemsService {
+  constructor(@Inject('ITEMS_REPOSITORY') private readonly repo: IItemsRepository) {}
+  seed(x: string) { return this.repo.query(x); }
+  lookup(x: string) { return this.repo.query(x); }
+}
+""",
+        "src/repository.interface.ts": b"""
+export interface IItemsRepository { query(x: string): any; }
+""",
+        "src/items.repository.ts": b"""
+import { db } from './db';
+import { IItemsRepository } from './repository.interface';
+
+export class ItemsRepository implements IItemsRepository {
+  query(v: string) { return db.query('SELECT ' + v); }
+}
+""",
+        "src/items.module.ts": b"""
+import { Module } from '@nestjs/common';
+import { ItemsController } from './items.controller';
+import { ItemsServiceImpl } from './items.service';
+import { ItemsRepository } from './items.repository';
+
+@Module({
+  controllers: [ItemsController],
+  providers: [
+    { provide: 'ITEMS_SERVICE', useClass: ItemsServiceImpl },
+    { provide: 'ITEMS_REPOSITORY', useClass: ItemsRepository },
+  ],
+})
+export class ItemsModule {}
+""",
+        "src/db.ts": b"export const db: any = {};\n",
+    }
+    rs = by_route(map_sources(files), "GET", "/items/:id")
+    lookup = [p for p in rs if p.via == "this.items.lookup -> this.repo.query"]
+    assert len(lookup) == 1  # the shared helper is traced again for the tainted call
+    assert lookup[0].sink.tainted and "@Param('id') id" in lookup[0].sink.trace
+
+
+def test_safe_dto_field_stays_safe_when_the_dto_is_passed_to_a_service():
+    rs = by_route(mapped("16_nestjs_validation"), "POST", "/items/svc")
+    assert len(rs) == 1
+    p = rs[0]
+    assert p.via == "this.items.updateQty -> this.repo.setQty"
+    assert not p.sink.tainted  # dto.qty is @IsInt() and a global ValidationPipe is active
+
+
+# --- nice-to-haves: more pipes/validators, input decorators, class @UsePipes, property @Inject ---
+
+def extras():
+    return mapped("18_nestjs_extras")
+
+
+def test_uuid_pipe_and_pipe_only_argument_are_safe():
+    rs = extras()
+    assert by_route(rs, "GET", "/items/uuid/:id") == []
+    assert by_route(rs, "GET", "/items/limit") == []
+
+
+def test_class_level_use_pipes_parse_int_makes_params_safe():
+    assert by_route(extras(), "GET", "/piped/class") == []
+
+
+def test_comment_between_decorator_and_method_does_not_drop_the_route():
+    rs = by_route(extras(), "GET", "/items/commented")
+    assert len(rs) == 1 and rs[0].sink.tainted
+
+
+def test_ip_session_and_uploaded_file_are_user_input():
+    rs = extras()
+    for method, route, label in [("GET", "/items/ip", "@Ip() ip"), ("GET", "/items/session", "@Session() session"),
+                                 ("POST", "/items/upload", "@UploadedFile() file")]:
+        found = by_route(rs, method, route)
+        assert len(found) == 1 and found[0].sink.tainted, route
+        assert [s.expr for s in found[0].sources] == [label]
+
+
+def test_is_uuid_validator_is_safe_when_a_validation_pipe_is_active():
+    found = by_route(extras(), "POST", "/items/search")
+    assert len(found) == 1 and not found[0].sink.tainted
+
+
+def test_inject_on_a_class_property_is_followed():
+    found = by_route(extras(), "GET", "/repo/:id")
+    assert len(found) == 1
+    assert found[0].via == "this.repo.lookup" and found[0].sink.tainted

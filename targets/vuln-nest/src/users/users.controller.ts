@@ -1,8 +1,10 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
-import { db } from './db';
+import { Body, Controller, Get, Inject, Param, Post } from '@nestjs/common';
+import { IUsersService } from './users.interface';
 
 @Controller()
 export class UsersController {
+  constructor(@Inject('USERS_SERVICE') private readonly users: IUsersService) {}
+
   @Get('health')
   health() {
     return { ok: true };
@@ -10,9 +12,8 @@ export class UsersController {
 
   @Post('login')
   login(@Body() body: any) {
-    const sql = `SELECT id, username, role FROM users WHERE username = '${body.username}' AND password = '${body.password}'`;
     try {
-      const rows = db.prepare(sql).all();
+      const rows = this.users.login(body.username, body.password);
       if (rows.length === 0) return { error: 'invalid credentials' };
       return { ok: true, users: rows };
     } catch (e) {
@@ -22,9 +23,8 @@ export class UsersController {
 
   @Get('users/:id')
   find(@Param('id') id: string) {
-    const sql = 'SELECT id, username, role FROM users WHERE id = ' + id;
     try {
-      return { user: db.prepare(sql).get() };
+      return { user: this.users.byId(id) };
     } catch (e) {
       return { error: String((e as Error).message) };
     }
