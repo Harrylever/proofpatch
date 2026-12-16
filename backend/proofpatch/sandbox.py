@@ -110,10 +110,12 @@ PORT_RE = re.compile(
 
 
 def _first_port(text: str) -> int | None:
-    for m in PORT_RE.finditer(text):
-        for g in m.groups():
-            if g:
-                return int(g)
+    """The app's own port: a listen() call outranks a PORT fallback, which outranks a config-style
+    entry, so a database port declared earlier in the file cannot win by position."""
+    for group in (1, 2, 3):
+        for m in PORT_RE.finditer(text):
+            if m.group(group):
+                return int(m.group(group))
     return None
 
 
@@ -122,8 +124,8 @@ def _guess_port(root: Path) -> int:
     if df.exists() and (m := re.search(r"^EXPOSE\s+(\d+)", df.read_text(), re.M)):
         return int(m.group(1))
     for f in ("server.js", "app.js", "index.js", "bin/www", "server.ts", "app.ts", "index.ts",
-              "src/server.ts", "src/app.ts", "src/index.ts", "src/config/env.ts", "src/config.ts",
-              "src/config/env.js", "config.ts", "config.js"):
+              "main.ts", "src/server.ts", "src/app.ts", "src/index.ts", "src/main.ts",
+              "src/config/env.ts", "src/config.ts", "src/config/env.js", "config.ts", "config.js"):
         p = root / f
         if p.exists() and (port := _first_port(p.read_text(errors="replace"))) is not None:
             return port
