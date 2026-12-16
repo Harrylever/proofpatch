@@ -1,7 +1,8 @@
 name: Deploy worker
 
 # On every merge to main (and on demand), update the public worker inside its Railway sandbox:
-# pull origin/main, rebuild the prepared target images, restart the worker, then check /health.
+# run the CI tests first (ci.yml), wait for any visitor run in progress to finish, pull
+# origin/main, rebuild the prepared target images, restart the worker, then check /health.
 #
 # Needs a repository secret RAILWAY_TOKEN: a Railway token for the proofpatch project and
 # production environment that may run commands in its sandbox. Optionally a repository variable
@@ -19,7 +20,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   update:
+    needs: test
     runs-on: ubuntu-latest
     env:
       RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
@@ -37,6 +42,32 @@ jobs:
 
       - name: Install the Railway CLI
         run: npm install --global @railway/cli@5
+
+      - name: Wait for a running visitor run to finish
+        timeout-minutes: 25
+        run: |
+          # A visitor's run can last up to RUN_TIMEOUT_S (20 min) and must not be killed mid-stream.
+          # Wait for /health to report busy: null; give a run hitting its own limit 21 min to clear.
+          cap=1260; waited=0
+          while :; do
+            health=$(curl -fsS --max-time 15 "$WORKER_URL/health" || true)
+            if [ -z "$health" ]; then
+              echo "worker is not answering; deploying anyway"
+              break
+            fi
+            case "$health" in
+              *'"busy":null'*|*'"busy":false'*|*'"busy":""'*)
+                echo "worker is idle"
+                break ;;
+            esac
+            busy=$(printf '%s' "$health" | sed -n 's/.*"busy":"\([^"]*\)".*/\1/p')
+            if [ "$waited" -ge "$cap" ]; then
+              echo "::error::a visitor run ($busy) is still in progress after ${cap}s; not deploying"
+              exit 1
+            fi
+            echo "run ${busy:-unknown} is in progress; waiting (${waited}/${cap}s)"
+            sleep 15; waited=$((waited + 15))
+          done
 
       - name: Pull, prepare targets and restart the worker in its sandbox
         run: |

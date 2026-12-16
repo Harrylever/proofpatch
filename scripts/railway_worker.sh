@@ -14,6 +14,31 @@ cd "$(dirname "$0")/../backend"
 PROJECT=${REMOTE_SANDBOX_PROJECT:-abb66e76-5e9d-41cf-9e3a-fe6d38ecaf9a}
 ENVIRONMENT=${REMOTE_SANDBOX_ENVIRONMENT:-49eacac8-1254-4abb-b9e6-2f16157f39fa}
 
+# A visitor run (up to RUN_TIMEOUT_S, 20 minutes) must not be killed mid-stream. Wait until the
+# worker's /health reports no active run (busy is null) before stopping it. If a run is still
+# going after WAIT_FOR_IDLE_S (default 1200 s), give up and leave the old worker running.
+WAIT_FOR_IDLE_S=${WAIT_FOR_IDLE_S:-1200}
+worker_busy() {
+  # the id of the run in progress, or nothing when the worker is idle or not answering
+  local h
+  h=$(curl -fs --max-time 5 127.0.0.1:8000/health 2>/dev/null) || return 0
+  case "$h" in
+    *'"busy":null'*|*'"busy":false'*|*'"busy":""'*) return 0 ;;
+    *'"busy":'*) printf '%s' "$h" | sed -n 's/.*"busy":"\([^"]*\)".*/\1/p' ;;
+    *) printf 'busy' ;;
+  esac
+}
+waited=0
+while busy=$(worker_busy) && [ -n "$busy" ]; do
+  if [ "$waited" -ge "$WAIT_FOR_IDLE_S" ]; then
+    echo "a run ($busy) is still in progress after ${WAIT_FOR_IDLE_S}s; not restarting the worker" >&2
+    exit 1
+  fi
+  [ "$waited" -eq 0 ] && echo "waiting for run $busy to finish before restarting (up to ${WAIT_FOR_IDLE_S}s)"
+  sleep 5
+  waited=$((waited + 5))
+done
+
 pkill -f "uvicorn proofpatch.server:app" || true
 sleep 1
 

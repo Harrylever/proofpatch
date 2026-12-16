@@ -1,0 +1,90 @@
+"""Deploy safety: the restart waits for a running visitor run, and the deploy waits for CI tests."""
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github" / "workflows"
+BUSY = '{"ok":true,"public":true,"sandbox":true,"busy":"run-42","remote_sandbox":true}'
+IDLE = '{"ok":true,"public":true,"sandbox":true,"busy":null,"remote_sandbox":true}'
+
+
+def stubs(tmp_path, responses):
+    """Fake curl/pkill/sleep/setsid on PATH so railway_worker.sh can be run offline."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "curl.txt").write_text("\n".join(responses) + "\n")
+    (bin_dir / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        'n=$(cat "$CURL_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$CURL_COUNT"\n'
+        'line=$(sed -n "${n}p" "$CURL_FILE"); [ -z "$line" ] && line=$(tail -n 1 "$CURL_FILE")\n'
+        '[ "$line" = "FAIL" ] && exit 7\n'
+        'printf "%s" "$line"\n')
+    (bin_dir / "pkill").write_text('#!/usr/bin/env bash\necho pkill >> "$CALL_LOG"\n')
+    (bin_dir / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (bin_dir / "setsid").write_text("#!/usr/bin/env bash\nexit 0\n")
+    for f in bin_dir.iterdir():
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CURL_FILE": str(tmp_path / "curl.txt"),
+           "CURL_COUNT": str(tmp_path / "curl.count"), "CALL_LOG": str(tmp_path / "calls.log")}
+    return env
+
+
+def calls(tmp_path):
+    p = tmp_path / "calls.log"
+    return p.read_text().split() if p.exists() else []
+
+
+def test_restart_waits_for_a_running_visitor_run_to_finish(tmp_path):
+    env = stubs(tmp_path, [BUSY, IDLE]) | {"WAIT_FOR_IDLE_S": "60"}
+    r = subprocess.run(["bash", str(ROOT / "scripts" / "railway_worker.sh")], env=env, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    assert "waiting for run run-42" in r.stdout
+    assert calls(tmp_path) == ["pkill"]  # stopped only after /health reported busy: null
+
+
+def test_restart_gives_up_without_killing_a_run_that_never_finishes(tmp_path):
+    env = stubs(tmp_path, [BUSY]) | {"WAIT_FOR_IDLE_S": "0"}
+    r = subprocess.run(["bash", str(ROOT / "scripts" / "railway_worker.sh")], env=env, capture_output=True, text=True, check=False)
+    assert r.returncode != 0
+    assert "run-42" in r.stderr and "not restarting" in r.stderr
+    assert calls(tmp_path) == []
+
+
+def test_restart_proceeds_when_the_worker_is_not_answering(tmp_path):
+    env = stubs(tmp_path, ["FAIL"]) | {"WAIT_FOR_IDLE_S": "60"}
+    r = subprocess.run(["bash", str(ROOT / "scripts" / "railway_worker.sh")], env=env, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    assert calls(tmp_path) == ["pkill"]
+
+
+def load_workflow(name):
+    d = yaml.safe_load((WORKFLOWS / name).read_text())
+    return d, (d.get("on") if "on" in d else d.get(True))
+
+
+def test_ci_runs_backend_tests_and_frontend_build_on_pull_requests():
+    d, on = load_workflow("ci.yml")
+    assert "pull_request" in on and "workflow_call" in on
+    jobs = d["jobs"]
+    backend = yaml.safe_dump(jobs["backend"])
+    frontend = yaml.safe_dump(jobs["frontend"])
+    assert "uv run pytest" in backend
+    assert "bun run lint" in frontend and "bun run build" in frontend
+
+
+def test_deploy_waits_for_the_ci_tests_and_for_an_idle_worker():
+    d, on = load_workflow("deploy-worker.yml")
+    assert "main" in on["push"]["branches"]
+    jobs = d["jobs"]
+    assert jobs["test"]["uses"] == "./.github/workflows/ci.yml"
+    assert "test" in jobs["update"]["needs"]
+    steps = jobs["update"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    wait = next(i for i, s in enumerate(steps) if "wait" in s.get("name", "").lower())
+    exec_step = next(i for i, s in enumerate(steps) if "railway sandbox exec" in str(s.get("run", "")))
+    assert wait < exec_step, names
+    assert "/health" in steps[wait]["run"] and "busy" in steps[wait]["run"]
