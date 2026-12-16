@@ -168,6 +168,7 @@ docs/       Notes
 - 2026-12-15: saved demo runs in `gallery/`: the demo app and NodeGoat, both proven and fixed through the worker. On NodeGoat the first fix was rejected (its normal-use check failed on the original app) and the retry held.
 - 2026-12-16: mapper improvements: helper-function route registration resolves at high confidence (the two tier-2 xfails now pass), light taint marks whether request input reaches each risky call with a trace (shown to triage; tainted dynamic calls rank first), TypeScript, `.mjs`/`.cjs` and `index` module resolution, dead `ROUTE_OBJECTS` removed. Live: NodeGoat and the demo app still proven and fixed.
 - 2026-12-16: public link can prove live, on prepared targets only (demo app, NodeGoat): built once by `scripts/public_prepare.sh`, then each run copies source onto that image with no network and no Dockerfile step. Per-visitor and daily sandbox-run caps, a whole-run time limit, and patches limited to source files. Live in public mode: the demo app proven and fixed from the page; an Express repo was kept to reasoning only.
+- 2026-12-16: dark theme: the Swiss Instrument palette inverted under a `.dark` token block, the stored theme applied before first paint, and a small header toggle cycling system → light → dark → system.
 
 ## Prior work and AI disclosure
 
