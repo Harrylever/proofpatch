@@ -10,7 +10,7 @@ function Pane({ children, className }: { children: React.ReactNode; className?: 
   return (
     <pre
       className={cn(
-        "overflow-x-auto whitespace-pre-wrap break-words rounded-none bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]",
+        "overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-transparent bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]",
         className,
       )}
     >
