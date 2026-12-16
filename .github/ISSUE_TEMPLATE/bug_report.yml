@@ -1,0 +1,77 @@
+name: Bug report
+description: Something worked wrongly or crashed
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug.
+
+        **Do not report security vulnerabilities here** — see [SECURITY.md](https://github.com/Harrylever/proofpatch/blob/main/SECURITY.md) and use the repository's private vulnerability reporting instead.
+
+        Remove the Fireworks API key and anything else secret from anything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What went wrong, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: |
+        Paste the repo URL or code you tested, and say whether you used the web page, the CLI, or the worker directly.
+        For example: `cd backend && uv run python -m proofpatch audit <path-or-url> --patch`.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - full (Docker sandbox)
+        - reason
+        - not sure
+        - not applicable
+    validations:
+      required: true
+  - type: dropdown
+    id: docker
+    attributes:
+      label: Docker installed and running?
+      description: Full sandbox runs (proof and patch) need Docker. Without it, findings stay "found, not yet proven".
+      options:
+        - "yes"
+        - "no"
+        - not sure
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS and, if relevant, backend/frontend versions.
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: |
+        Anything that shows the failure: run id, `report.md`, `events.jsonl`, terminal output, screenshots.
+        Redact the API key.
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched the existing issues and found no duplicate.
+          required: true
+        - label: This is a bug report, not a security report (security issues go to SECURITY.md).
+          required: true
+        - label: I removed API keys and secrets from everything I pasted.
+          required: true
