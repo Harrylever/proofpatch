@@ -54,9 +54,9 @@ export function RunForm({
   }
 
   return (
-    <form onSubmit={submit} className="rounded-lg border bg-card p-4 sm:p-5">
+    <form onSubmit={submit}>
       <Tabs value={tab} onValueChange={(v) => setTab(v as "repo" | "paste")}>
-        <TabsList>
+        <TabsList className="w-full">
           <TabsTrigger value="repo">
             <HugeiconsIcon icon={GithubIcon} size={15} /> GitHub repo
           </TabsTrigger>
@@ -64,7 +64,7 @@ export function RunForm({
             <HugeiconsIcon icon={SourceCodeIcon} size={15} /> Paste code
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="repo" className="pt-3">
+        <TabsContent value="repo" className="pt-4">
           <label htmlFor="repo-url" className="sr-only">
             Public GitHub repo URL
           </label>
@@ -73,20 +73,25 @@ export function RunForm({
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://github.com/owner/repo"
-            className="h-11 font-mono text-sm"
+            className="h-14 px-0.5 font-mono text-[15px]"
             autoComplete="off"
             spellCheck={false}
           />
-          <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+          <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
             Try:
             {EXAMPLES.map((ex) => (
-              <button key={ex.label} type="button" onClick={() => setUrl(ex.url)} className="underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground">
+              <button
+                key={ex.label}
+                type="button"
+                onClick={() => setUrl(ex.url)}
+                className="rounded-[2px] font-mono text-[12px] text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
                 {ex.label}
               </button>
             ))}
           </p>
         </TabsContent>
-        <TabsContent value="paste" className="pt-3">
+        <TabsContent value="paste" className="pt-4">
           <label htmlFor="paste-code" className="sr-only">
             JavaScript or Express code
           </label>
@@ -98,15 +103,15 @@ export function RunForm({
             className="min-h-40 font-mono text-[13px]"
             spellCheck={false}
           />
-          <p className="mt-2 text-sm text-muted-foreground">
+          <p className="mt-3 text-sm text-muted-foreground">
             A snippet is not a runnable app, so pasted code is read and reasoned about but never run. Its findings stay
             &ldquo;found, not yet proven&rdquo;.
           </p>
         </TabsContent>
       </Tabs>
 
-      <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm text-muted-foreground">
+      <div className="mt-5 flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+        <p className="font-mono text-[11.5px] leading-relaxed text-muted-foreground">
           {health === null
             ? "Connecting to the worker…"
             : mode === "full"
@@ -122,6 +127,7 @@ export function RunForm({
         <Button type="submit" size="lg" disabled={sending || busy || health === null} className="shrink-0">
           {(sending || busy) && <HugeiconsIcon icon={Loading03Icon} size={16} className="motion-safe:animate-spin" />}
           {busy ? "Run in progress" : mode === "full" ? "Find, prove and fix" : "Find and reason"}
+          <span aria-hidden className="ml-1 font-normal">↗</span>
         </Button>
       </div>
       {error && (

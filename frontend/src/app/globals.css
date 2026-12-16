@@ -3,12 +3,13 @@
 @import "shadcn/tailwind.css";
 
 /*
-  proofpatch: a proof bench, not a dashboard.
+  proofpatch: Swiss Instrument.
+  White, monochrome, hairline rules, Geist display type.
   Color carries meaning only:
-    exploit  #C0262D  the attack worked (before the patch)
+    exploit  #C0262D  the attack worked (before the patch) — also failure states
     fixed    #1E7A4C  the same attack fails (after the patch)
     route    #3949AB  Fireworks Nexus routing: which model served a call
-  Everything else is bench grey and navy ink.
+  Dark code panes are the deliberate dark moments on a white page.
 */
 
 @custom-variant dark (&:is(.dark *));
@@ -16,9 +17,9 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-plex-sans);
+  --font-sans: var(--font-geist);
   --font-mono: var(--font-plex-mono);
-  --font-heading: var(--font-plex-sans);
+  --font-heading: var(--font-geist);
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -49,22 +50,22 @@
 }
 
 :root {
-  --background: #f4f6f8;      /* bench grey */
-  --foreground: #16213a;      /* navy ink */
+  --background: #ffffff;      /* canvas */
+  --foreground: #101114;      /* ink */
   --card: #ffffff;
-  --card-foreground: #16213a;
+  --card-foreground: #101114;
   --popover: #ffffff;
-  --popover-foreground: #16213a;
-  --primary: #16213a;
+  --popover-foreground: #101114;
+  --primary: #101114;
   --primary-foreground: #ffffff;
-  --secondary: #e9edf2;
-  --secondary-foreground: #16213a;
-  --muted: #e9edf2;
-  --muted-foreground: #556179;
-  --accent: #e9edf2;
-  --accent-foreground: #16213a;
+  --secondary: #f6f6f7;
+  --secondary-foreground: #101114;
+  --muted: #f6f6f7;
+  --muted-foreground: #6b6f78;
+  --accent: #f6f6f7;
+  --accent-foreground: #101114;
   --destructive: #c0262d;
-  --border: #d5dae2;          /* rules */
+  --border: #e3e4e8;          /* hairlines */
   --input: #c6cdd8;
   --ring: #3949ab;
   --exploit: #c0262d;
@@ -73,8 +74,8 @@
   --fixed-soft: #e8f3ed;
   --route: #3949ab;
   --route-soft: #eceefa;
-  --code: #0f1729;            /* request and response panes */
-  --radius: 0.5rem;
+  --code: #101114;            /* request and response panes */
+  --radius: 0.125rem;         /* 2px: square by default */
 }
 
 @layer base {
@@ -83,7 +84,6 @@
   }
   body {
     @apply bg-background text-foreground;
-    font-feature-settings: "ss02"; /* Plex's single-storey g reads cleaner at UI sizes */
   }
   button:not(:disabled), [role="button"]:not(:disabled) {
     cursor: pointer;
@@ -95,6 +95,74 @@
     background: transparent;
     color: inherit;
   }
+  ::selection {
+    background: var(--foreground);
+    color: var(--background);
+  }
+}
+
+/* ── Motion ─────────────────────────────────────────────── */
+
+[data-reveal="draw"] {
+  transform-origin: left;
+}
+/* Arming hides instantly (no transition); the transition runs only when shown. */
+[data-reveal][data-armed]:not([data-shown]) {
+  opacity: 0;
+  transform: translateY(8px);
+}
+[data-reveal="draw"][data-armed]:not([data-shown]) {
+  transform: scaleX(0);
+}
+[data-reveal][data-armed][data-shown] {
+  transition:
+    opacity 0.22s cubic-bezier(0.2, 0, 0, 1),
+    transform 0.22s cubic-bezier(0.2, 0, 0, 1);
+  transition-delay: var(--reveal-delay, 0ms);
+}
+
+.tw-word {
+  display: inline-block;
+}
+[data-typing="true"] .tw-word {
+  opacity: 0;
+  animation: tw-in 1ms linear forwards;
+  animation-delay: calc(var(--i) * 45ms + 120ms);
+}
+.tw-caret {
+  display: inline-block;
+  width: 0.08em;
+  height: 0.82em;
+  margin-left: 0.06em;
+  vertical-align: -0.04em;
+  background: currentColor;
+  animation: type-blink 1.1s steps(1) infinite;
+}
+
+.mark-sweep {
+  background-color: transparent;
+  background-image: linear-gradient(90deg, var(--exploit), var(--exploit));
+  background-repeat: no-repeat;
+  background-size: 0% 100%;
+  animation: mark-sweep 0.42s cubic-bezier(0.2, 0, 0, 1) 0.22s forwards;
+}
+
+@keyframes type-blink {
+  50% { opacity: 0; }
+}
+@keyframes tw-in {
+  to { opacity: 1; }
+}
+@keyframes mark-sweep {
+  from { background-size: 0% 100%; }
+  to { background-size: 100% 100%; }
+}
+@keyframes step-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+@keyframes pulse-dot {
+  50% { opacity: 0.35; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -102,5 +170,20 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  [data-reveal][data-armed]:not([data-shown]) {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .tw-word {
+    opacity: 1 !important;
+    animation: none !important;
+  }
+  .tw-caret {
+    animation: none;
+  }
+  .mark-sweep {
+    background-size: 100% 100% !important;
+    animation: none !important;
   }
 }

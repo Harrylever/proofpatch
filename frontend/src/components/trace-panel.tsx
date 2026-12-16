@@ -17,19 +17,22 @@ export function TracePanel({ calls, live }: { calls: ModelCall[]; live: boolean 
   for (const c of served) byModel.set(c.model!, (byModel.get(c.model!) ?? 0) + 1);
 
   return (
-    <section aria-labelledby="trace-title" className="flex max-h-[calc(100vh-6rem)] flex-col rounded-lg border bg-card">
-      <header className="border-b px-4 py-3">
-        <h2 id="trace-title" className="text-sm font-semibold">
+    <section aria-labelledby="trace-title" className="flex max-h-[calc(100vh-6rem)] flex-col border border-border bg-card">
+      <header className="border-b border-border px-4 py-3">
+        <h2 id="trace-title" className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+          {live && (
+            <span aria-hidden className="inline-block size-1.5 bg-route motion-safe:animate-[pulse-dot_1.2s_ease-in-out_infinite]" />
+          )}
           Nexus routing
         </h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <p className="mt-1.5 text-xs text-muted-foreground">
           Every model call is sent to <code className="font-mono">model=&quot;auto&quot;</code>. Each row shows the
           model Nexus picked.
         </p>
         {byModel.size > 0 && (
           <ul className="mt-3 flex flex-wrap gap-1.5">
             {[...byModel].map(([m, n]) => (
-              <li key={m} className="rounded bg-route-soft px-1.5 py-0.5 font-mono text-[11px] text-route">
+              <li key={m} className="rounded-[2px] bg-route-soft px-1.5 py-0.5 font-mono text-[11px] text-route">
                 {m} <span className="text-route/70">×{n}</span>
               </li>
             ))}
@@ -40,12 +43,12 @@ export function TracePanel({ calls, live }: { calls: ModelCall[]; live: boolean 
         {calls.length === 0 ? (
           <p className="px-2 py-6 text-center text-sm text-muted-foreground">Model calls appear here as the run goes.</p>
         ) : (
-          <ol className="space-y-px">
+          <ol className="divide-y divide-border">
             {calls.map((c) => (
               <li
                 key={c.id}
                 className={cn(
-                  "grid grid-cols-[1fr_auto] items-baseline gap-x-3 rounded px-2 py-1.5 motion-safe:animate-in motion-safe:fade-in-0",
+                  "grid grid-cols-[1fr_auto] items-baseline gap-x-3 px-2 py-2 motion-safe:animate-in motion-safe:fade-in-0",
                   c.error && "bg-exploit-soft",
                 )}
               >

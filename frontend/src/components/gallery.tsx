@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { listRuns, type RunSummary } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { SectionLabel } from "./section-label";
 
 function outcome(r: RunSummary): { text: string; className: string } {
   if (r.proven && r.fixed) return { text: "Proven and fixed", className: "text-fixed" };
@@ -34,7 +35,8 @@ export function Gallery({ onOpen }: { onOpen: (runId: string) => void }) {
     <>
       <RunList
         id="gallery-demo"
-        title="Saved demo runs"
+        index="02"
+        title="Saved runs"
         note="Full runs in the Docker sandbox, recorded on a laptop. Open one to replay every step."
         runs={featured}
         onOpen={onOpen}
@@ -46,12 +48,14 @@ export function Gallery({ onOpen }: { onOpen: (runId: string) => void }) {
 
 function RunList({
   id,
+  index,
   title,
   note,
   runs,
   onOpen,
 }: {
   id: string;
+  index?: string;
   title: string;
   note?: string;
   runs: RunSummary[];
@@ -60,11 +64,12 @@ function RunList({
   if (runs.length === 0) return null;
   return (
     <section aria-labelledby={id}>
-      <h2 id={id} className="text-base font-semibold">
+      <SectionLabel index={index}>{title}</SectionLabel>
+      <h2 id={id} className="sr-only">
         {title}
       </h2>
-      {note && <p className="mt-0.5 text-sm text-muted-foreground">{note}</p>}
-      <ul className="mt-3 divide-y rounded-lg border bg-card">
+      {note && <p className="mt-1.5 max-w-[60ch] text-sm text-muted-foreground">{note}</p>}
+      <ul className="mt-4 divide-y divide-border border-y border-border">
         {runs.map((r) => {
           const o = outcome(r);
           return (
@@ -72,7 +77,7 @@ function RunList({
               <button
                 type="button"
                 onClick={() => onOpen(r.run_id)}
-                className="grid w-full gap-x-4 gap-y-0.5 px-4 py-3 text-left hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none sm:grid-cols-[1fr_auto]"
+                className="grid w-full gap-x-4 gap-y-0.5 px-3 py-3.5 text-left transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid-cols-[1fr_auto]"
               >
                 <span className="min-w-0">
                   <span className="block truncate font-mono text-[13px]">{shortSource(r.source)}</span>

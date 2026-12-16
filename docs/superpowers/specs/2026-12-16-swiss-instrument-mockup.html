@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>proofpatch — three directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600&family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #eceef1; color: #14171f;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 40px 24px 96px; }
+  .intro { margin-bottom: 36px; }
+  .intro h1 { font-family: 'Inter Tight', sans-serif; font-size: 34px; letter-spacing: -0.03em; margin: 0 0 8px; font-weight: 600; }
+  .intro p { margin: 0; color: #565d6d; max-width: 70ch; line-height: 1.55; font-size: 15px; }
+  .intro p b { color: #14171f; font-weight: 600; }
+
+  .options { display: flex; flex-direction: column; gap: 44px; }
+
+  /* ── Direction card chrome ─────────────────────────────── */
+  .option.direction {
+    border-radius: 28px; background: #fff; padding: 28px;
+    box-shadow: 0 1px 0 rgba(0,0,0,.04), 0 18px 50px -24px rgba(15,23,42,.28);
+    border: 2px solid transparent; cursor: pointer; transition: border-color .2s, box-shadow .2s, transform .2s;
+    outline: none;
+  }
+  .option.direction:hover { transform: translateY(-2px); box-shadow: 0 1px 0 rgba(0,0,0,.04), 0 26px 60px -24px rgba(15,23,42,.36); }
+  .option.direction:focus-visible { border-color: #3949ab; }
+  .option.direction.selected { border-color: #14171f; }
+  .option.direction.selected .dir-letter { background: #14171f; color: #fff; }
+
+  .dir-head { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 22px; }
+  .dir-letter {
+    flex: none; width: 38px; height: 38px; border-radius: 12px; background: #eceef1; color: #14171f;
+    display: grid; place-items: center; font-family: 'Inter Tight', sans-serif; font-weight: 600; font-size: 17px;
+    transition: background .2s, color .2s;
+  }
+  .dir-head h2 { margin: 2px 0 4px; font-family: 'Inter Tight', sans-serif; font-size: 23px; letter-spacing: -0.02em; font-weight: 600; }
+  .dir-head p { margin: 0; color: #565d6d; font-size: 14.5px; line-height: 1.5; max-width: 78ch; }
+
+  .dir-body { display: grid; grid-template-columns: 1fr; gap: 18px; }
+
+  .shot { border-radius: 22px; overflow: hidden; position: relative; }
+  .shot-tag {
+    position: absolute; top: 12px; right: 12px; z-index: 5; font-size: 10.5px; letter-spacing: .09em;
+    text-transform: uppercase; font-weight: 600; padding: 5px 9px; border-radius: 999px;
+    background: rgba(255,255,255,.82); color: #3a4152; backdrop-filter: blur(8px); border: 1px solid rgba(0,0,0,.06);
+  }
+
+  .dir-notes { display: grid; grid-template-columns: 1.15fr 1fr; gap: 18px; margin-top: 22px; }
+  .note-box { border-radius: 16px; background: #f5f6f8; padding: 16px 18px; }
+  .note-box h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: #7a8192; font-weight: 600; }
+  .note-box ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  .note-box li { font-size: 13.5px; line-height: 1.45; color: #2b3140; padding-left: 14px; position: relative; }
+  .note-box li::before { content: ""; position: absolute; left: 0; top: .58em; width: 5px; height: 5px; border-radius: 50%; background: #9aa1b1; }
+  .note-box.trade li { color: #565d6d; }
+
+  /* ── Shared mock elements ──────────────────────────────── */
+  .m { font-family: var(--fb); background: var(--bg); color: var(--ink); padding: 52px 28px 30px; position: relative; overflow: hidden; }
+  .m code, .m pre { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+  .m-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 34px; position: relative; z-index: 2; }
+  .m-logo { font-family: var(--fd); font-weight: 600; font-size: 17px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; }
+  .m-logo i { width: 18px; height: 18px; border-radius: 6px; background: var(--ink); display: inline-block; position: relative; }
+  .m-logo i::after { content: ""; position: absolute; inset: 5px; border-radius: 2px; background: var(--bg); }
+  .m-status { font-size: 12.5px; color: var(--mut); display: inline-flex; align-items: center; gap: 7px; }
+  .m-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--fixed); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fixed) 18%, transparent); }
+
+  .m-hero { position: relative; z-index: 2; max-width: 760px; }
+  .m-eyebrow { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; font-weight: 600; color: var(--mut); margin-bottom: 14px; }
+  .m-hero h1 { font-family: var(--fd); font-weight: 500; font-size: clamp(34px, 5.4vw, 62px); line-height: 1.02; letter-spacing: -0.042em; margin: 0 0 18px; }
+  .m-hero p { font-size: 15.5px; line-height: 1.55; color: var(--mut); margin: 0; max-width: 56ch; }
+  .caret { display: inline-block; width: 0.09em; height: 0.82em; background: var(--caret, var(--ink)); margin-left: .06em; vertical-align: -0.04em; animation: blink 1.1s steps(1) infinite; border-radius: 2px; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .m-formwrap { position: relative; margin-top: 30px; z-index: 2; }
+  .m-form { position: relative; background: var(--card); border-radius: var(--fr); padding: 18px; z-index: 2; border: 1px solid var(--line); }
+  .m-tabs { display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--tabsbg); margin-bottom: 14px; }
+  .m-tabs span { font-size: 13px; font-weight: 500; padding: 7px 14px; border-radius: 999px; color: var(--mut); }
+  .m-tabs span.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .m-input { height: 52px; border-radius: var(--ir); background: var(--inputbg); border: 1px solid var(--line); display: flex; align-items: center; padding: 0 18px; font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; color: var(--mut); }
+  .m-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; flex-wrap: wrap; }
+  .m-try { font-size: 13px; color: var(--mut); }
+  .m-try u { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; color: var(--ink); margin-left: 6px; }
+  .m-cta { font-size: 14px; font-weight: 600; padding: 13px 22px; border-radius: 999px; background: var(--cta); color: var(--ctabg); display: inline-flex; align-items: center; gap: 8px; }
+  .m-cta::after { content: "→"; font-weight: 400; }
+
+  /* run view */
+  .m-run { padding-top: 52px; }
+  .m-runhead { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 18px; position: relative; z-index: 2; }
+  .m-kicker { font-size: 12.5px; color: var(--mut); margin-bottom: 4px; }
+  .m-runhead h3 { font-family: 'IBM Plex Mono', monospace; font-size: 20px; font-weight: 500; margin: 0; letter-spacing: -0.02em; }
+  .m-newrun { font-size: 12.5px; color: var(--mut); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+
+  .m-steps { display: grid; grid-template-columns: repeat(7, 1fr); gap: 10px; margin-bottom: 18px; position: relative; z-index: 2; }
+  .m-step { font-size: 11.5px; line-height: 1.3; color: var(--mut); min-width: 0; }
+  .m-step .bar { height: 4px; border-radius: 99px; background: var(--track); margin-bottom: 8px; position: relative; overflow: hidden; }
+  .m-step.done .bar { background: var(--ink); }
+  .m-step.run .bar { background: var(--track); }
+  .m-step.run .bar::after { content: ""; position: absolute; inset: 0; width: 55%; border-radius: 99px; background: var(--ink); animation: slide 1.6s ease-in-out infinite alternate; }
+  @keyframes slide { from { transform: translateX(-40%); } to { transform: translateX(110%); } }
+  .m-step b { color: var(--ink); font-weight: 500; }
+  .m-step.done b::after { content: " ✓"; color: var(--fixed); }
+  .m-step.run b { color: var(--ink); }
+
+  .m-proof { border-radius: var(--pr); background: var(--card); border: 1px solid var(--line); overflow: hidden; position: relative; z-index: 2; }
+  .m-proof-head { padding: 16px 18px 14px; border-bottom: 1px solid var(--line); }
+  .m-proof-head h4 { margin: 0 0 3px; font-family: var(--fd); font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+  .m-proof-head h4 code { font-size: 0.86em; font-weight: 500; }
+  .m-proof-head p { margin: 0; font-size: 12.5px; color: var(--mut); }
+  .m-panes { display: grid; grid-template-columns: 1fr 1fr; }
+  .m-pane { padding: 14px 16px 16px; min-width: 0; }
+  .m-pane + .m-pane { border-left: 1px solid var(--line); }
+  .m-pane-label { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 7px; margin-bottom: 10px; }
+  .m-pane.bad .m-pane-label { color: var(--exploit); }
+  .m-pane.good .m-pane-label { color: var(--fixed); }
+  .m-pane-label span.ic { width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; color: #fff; flex: none; }
+  .m-pane.bad .ic { background: var(--exploit); }
+  .m-pane.good .ic { background: var(--fixed); }
+  .m-pane pre { margin: 0 0 7px; padding: 10px 12px; border-radius: 10px; background: var(--code); color: #dfe5f2; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+  .m-pane pre.resp { margin-bottom: 0; }
+  .m-pane pre .dim { color: #8b95ad; }
+  .m-pane mark { border-radius: 3px; padding: 1px 3px; color: #fff; font-weight: 500; }
+  .m-pane.bad mark { background: var(--exploit); }
+  .m-diff { border-top: 1px solid var(--line); padding: 10px 16px 12px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 1.65; display: flex; flex-direction: column; }
+  .m-diff .del { color: var(--exploit); }
+  .m-diff .add { color: var(--fixed); }
+
+  /* ═══════════ A — AURORA BENCH ═══════════ */
+  .dir-a .m {
+    --bg: #f4f6f8; --ink: #16213a; --mut: #556179; --card: #ffffff; --line: #dde2ea;
+    --fd: 'Inter Tight', sans-serif; --fb: 'Inter', sans-serif;
+    --fr: 24px; --ir: 14px; --pr: 20px; --tabsbg: #eef1f5; --inputbg: #fff; --track: #dde2ea;
+    --cta: #16213a; --ctabg: #fff; --exploit: #c0262d; --fixed: #1e7a4c; --code: #0f1729; --caret: #3949ab;
+  }
+  .dir-a .m-formwrap::before {
+    content: ""; position: absolute; inset: -18px -14px -14px; border-radius: 38px; z-index: 1;
+    background: conic-gradient(from 200deg at 50% 50%, #a9c8ff, #ffd0e4, #ffe9a8, #b8f0d2, #b7b9ff, #a9c8ff);
+    filter: blur(26px); opacity: .85;
+  }
+  .dir-a .m-form { box-shadow: 0 24px 60px -30px rgba(22,33,58,.45), 0 2px 6px rgba(22,33,58,.06); }
+  .dir-a .m-hero h1 { font-weight: 500; }
+  .dir-a .m-proof { box-shadow: 0 24px 60px -34px rgba(22,33,58,.4); }
+  .dir-a .m-pane.bad pre.resp { box-shadow: inset 0 0 0 1px rgba(192,38,45,.5); }
+  .dir-a .m-pane.good pre.resp { box-shadow: inset 0 0 0 1px rgba(30,122,76,.5); }
+
+  /* ═══════════ B — DARK PROOF LAB ═══════════ */
+  .dir-b .m {
+    --bg: #090b11; --ink: #eef1f7; --mut: #8b93a8; --card: rgba(255,255,255,.045); --line: rgba(255,255,255,.11);
+    --fd: 'Space Grotesk', sans-serif; --fb: 'Inter', sans-serif;
+    --fr: 22px; --ir: 12px; --pr: 20px; --tabsbg: rgba(255,255,255,.06); --inputbg: rgba(255,255,255,.04); --track: rgba(255,255,255,.1);
+    --cta: #eef1f7; --ctabg: #0a0c12; --exploit: #ff5d66; --fixed: #3ddc97; --code: #05060a; --caret: #6ea8ff;
+    color-scheme: dark;
+  }
+  .dir-b .m-entry::before {
+    content: ""; position: absolute; left: 50%; top: 42%; width: 760px; height: 460px; transform: translate(-50%, -50%);
+    background: radial-gradient(closest-side, rgba(90,140,255,.55), rgba(120,90,255,.28) 45%, transparent 72%);
+    filter: blur(14px); pointer-events: none;
+  }
+  .dir-b .m-entry::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .55;
+    background-image: radial-gradient(1px 1px at 12% 22%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 78% 14%, #cfe0ff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 64% 38%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 28% 62%, #b9c9ff 50%, transparent 51%), radial-gradient(1px 1px at 88% 70%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 46% 12%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 8% 82%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 72% 86%, #cfe0ff 50%, transparent 51%);
+  }
+  .dir-b .m-form { backdrop-filter: blur(18px); box-shadow: 0 0 0 1px rgba(255,255,255,.05), 0 30px 80px -30px rgba(70,110,255,.45); }
+  .dir-b .m-logo i { background: linear-gradient(135deg, #8fb4ff, #b78cff); }
+  .dir-b .m-logo i::after { background: #0a0c12; }
+  .dir-b .m-hero h1 { font-weight: 500; letter-spacing: -0.035em; }
+  .dir-b .m-hero h1 em { font-style: normal; background: linear-gradient(100deg, #9dc0ff, #c9a8ff 55%, #ffb7c5); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .dir-b .m-status i { box-shadow: 0 0 10px var(--fixed), 0 0 0 3px rgba(61,220,151,.15); }
+  .dir-b .m-run::before {
+    content: ""; position: absolute; right: -140px; top: -160px; width: 420px; height: 420px; border-radius: 50%;
+    background: radial-gradient(closest-side, rgba(90,140,255,.35), transparent 70%); pointer-events: none;
+  }
+  .dir-b .m-pane.bad pre.resp { box-shadow: 0 0 24px -6px rgba(255,93,102,.55), inset 0 0 0 1px rgba(255,93,102,.55); }
+  .dir-b .m-pane.good pre.resp { box-shadow: 0 0 24px -6px rgba(61,220,151,.5), inset 0 0 0 1px rgba(61,220,151,.5); }
+  .dir-b .m-pane mark { box-shadow: 0 0 12px currentColor; }
+  .dir-b .m-step.done .bar { background: linear-gradient(90deg, #8fb4ff, #c9a8ff); box-shadow: 0 0 12px rgba(140,160,255,.6); }
+  .dir-b .m-step.run .bar::after { background: linear-gradient(90deg, #8fb4ff, #c9a8ff); }
+  .dir-b .m-cta { box-shadow: 0 0 28px -4px rgba(160,180,255,.65); }
+
+  /* ═══════════ C — SWISS INSTRUMENT ═══════════ */
+  .dir-c .m {
+    --bg: #ffffff; --ink: #101114; --mut: #6b6f78; --card: #ffffff; --line: #e3e4e8;
+    --fd: 'Geist', 'Inter Tight', sans-serif; --fb: 'Inter', sans-serif;
+    --fr: 0px; --ir: 0px; --pr: 0px; --tabsbg: transparent; --inputbg: transparent; --track: #e3e4e8;
+    --cta: #101114; --ctabg: #fff; --exploit: #c0262d; --fixed: #1e7a4c; --code: #101114; --caret: #101114;
+  }
+  .dir-c .m { padding-left: 30px; padding-right: 30px; }
+  .dir-c .m-top { border-bottom: 1px solid var(--line); padding-bottom: 14px; margin-bottom: 40px; }
+  .dir-c .m-logo i { border-radius: 2px; }
+  .dir-c .m-logo i::after { border-radius: 0; }
+  .dir-c .m-eyebrow { font-family: 'IBM Plex Mono', monospace; letter-spacing: .08em; font-size: 11px; }
+  .dir-c .m-hero h1 { font-weight: 500; letter-spacing: -0.05em; font-size: clamp(36px, 5.8vw, 68px); line-height: .98; }
+  .dir-c .m-formwrap { margin-top: 34px; }
+  .dir-c .m-form { border: none; padding: 0; }
+  .dir-c .m-tabs { padding: 0; gap: 22px; border-radius: 0; margin-bottom: 18px; }
+  .dir-c .m-tabs span { padding: 0 0 6px; border-radius: 0; font-size: 12.5px; letter-spacing: .02em; position: relative; }
+  .dir-c .m-tabs span.on { box-shadow: none; background: transparent; }
+  .dir-c .m-tabs span.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1.5px; background: var(--ink); }
+  .dir-c .m-tabs { border-bottom: 1px solid var(--line); }
+  .dir-c .m-input { border: none; border-bottom: 1px solid var(--ink); border-radius: 0; height: 54px; padding: 0 2px; font-size: 17px; background: transparent; }
+  .dir-c .m-row { border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+  .dir-c .m-cta { border-radius: 2px; padding: 13px 20px; font-size: 13px; letter-spacing: .01em; }
+  .dir-c .m-cta::after { content: "↗"; }
+  .dir-c .m-proof { border-radius: 0; border-left: none; border-right: none; }
+  .dir-c .m-proof-head { border-bottom: 1px solid var(--ink); padding-left: 0; padding-right: 0; }
+  .dir-c .m-proof-head h4 { font-size: 19px; letter-spacing: -0.03em; }
+  .dir-c .m-panes { gap: 0; }
+  .dir-c .m-pane { padding-left: 0; padding-right: 0; }
+  .dir-c .m-pane + .m-pane { border-left: 1px solid var(--line); padding-left: 18px; }
+  .dir-c .m-pane:first-child { padding-right: 18px; }
+  .dir-c .m-pane pre { border-radius: 0; }
+  .dir-c .m-diff { padding-left: 0; padding-right: 0; }
+  .dir-c .m-step .bar { height: 2px; border-radius: 0; }
+  .dir-c .m-step.run .bar::after { border-radius: 0; }
+  .dir-c .m-step.done b::after { content: ""; }
+  .dir-c .m-step b { font-family: 'IBM Plex Mono', monospace; font-weight: 400; font-size: 11px; }
+  .dir-c .m-status { font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; }
+  .dir-c .m-status i { border-radius: 0; width: 6px; height: 6px; }
+
+  @media (max-width: 760px) {
+    .dir-notes { grid-template-columns: 1fr; }
+    .m-panes { grid-template-columns: 1fr; }
+    .m-pane + .m-pane { border-left: none; border-top: 1px solid var(--line); }
+    .m-steps { grid-template-columns: repeat(4, 1fr); row-gap: 12px; }
+    .dir-c .m-pane + .m-pane { padding-left: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .caret, .m-step.run .bar::after { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="intro">
+    <h1>Three directions for proofpatch</h1>
+    <p>Each card shows the <b>entry screen</b> and a slice of the <b>run view</b> (step rail + proof bench) using your real copy and data. They are static previews — the motion notes say what will actually move in the app. <b>Click a card to pick one</b>, or reply in the terminal with what you like or want mixed (e.g. "A's layout with C's type").</p>
+  </div>
+
+  <div class="options">
+
+    <!-- ═══════════════ A ═══════════════ -->
+    <section class="option direction dir-a" data-choice="a" onclick="toggleSelect(this)">
+      <div class="dir-head">
+        <div class="dir-letter">A</div>
+        <div>
+          <h2>Aurora Bench</h2>
+          <p>Your bench identity, elevated to Antigravity's craft. Same grey/navy/Plex-Mono soul and the same meaning-only colour, but with display type, pastel aurora halos bleeding behind the primary cards, 24px radii, pill controls, soft depth instead of hard borders, and the dark code panes as deliberate dark moments.</p>
+        </div>
+      </div>
+
+      <div class="dir-body">
+        <div class="shot">
+          <span class="shot-tag">Entry screen</span>
+          <div class="m m-entry">
+            <div class="m-top">
+              <span class="m-logo"><i></i>proofpatch</span>
+              <span class="m-status"><i></i>Sandbox ready</span>
+            </div>
+            <div class="m-hero">
+              <div class="m-eyebrow">Proof, not guesswork</div>
+              <h1>Find a flaw, prove it, fix it, and prove the fix<span class="caret"></span></h1>
+              <p>Paste a public GitHub repo. proofpatch only reports what it has exploited in a sandbox, and only calls a fix good when the same attack fails against the patched app.</p>
+            </div>
+            <div class="m-formwrap">
+              <div class="m-form">
+                <div class="m-tabs"><span class="on">GitHub repo</span><span>Paste code</span></div>
+                <div class="m-input">https://github.com/owner/repo</div>
+                <div class="m-row">
+                  <span class="m-try">Try:<u>Demo app</u><u>OWASP NodeGoat</u></span>
+                  <span class="m-cta">Find, prove and fix</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="shot">
+          <span class="shot-tag">Run view</span>
+          <div class="m m-run">
+            <div class="m-runhead">
+              <div>
+                <div class="m-kicker">Full run in the sandbox · 214 files · 38 candidate paths</div>
+                <h3>OWASP/NodeGoat</h3>
+              </div>
+              <span class="m-newrun">New run</span>
+            </div>
+            <div class="m-steps">
+              <div class="m-step done"><div class="bar"></div><b>1</b> Get the code</div>
+              <div class="m-step done"><div class="bar"></div><b>2</b> Map routes and risky calls</div>
+              <div class="m-step done"><div class="bar"></div><b>3</b> Rank the risks</div>
+              <div class="m-step done"><div class="bar"></div><b>4</b> Write an exploit</div>
+              <div class="m-step done"><div class="bar"></div><b>5</b> Prove it in a sandbox</div>
+              <div class="m-step run"><div class="bar"></div><b>6</b> Patch and re-fire</div>
+              <div class="m-step"><div class="bar"></div><b>7</b> Write the report</div>
+            </div>
+            <div class="m-proof">
+              <div class="m-proof-head">
+                <h4>Stored XSS on <code>/allocations</code></h4>
+                <p><code>routes/allocations.js:42</code> through the allocation name field</p>
+              </div>
+              <div class="m-panes">
+                <div class="m-pane bad">
+                  <div class="m-pane-label"><span class="ic">✕</span>Before the patch: the attack works</div>
+                  <pre>POST /allocations
+{"name":"&lt;script&gt;pp_marker_9f2a&lt;/script&gt;"}</pre>
+                  <pre class="resp"><span class="dim">HTTP 200</span>
+&lt;td&gt;<mark>pp_marker_9f2a</mark>&lt;/td&gt;</pre>
+                </div>
+                <div class="m-pane good">
+                  <div class="m-pane-label"><span class="ic">✓</span>After the patch: the same attack fails</div>
+                  <pre>POST /allocations
+{"name":"&lt;script&gt;pp_marker_9f2a&lt;/script&gt;"}</pre>
+                  <pre class="resp"><span class="dim">HTTP 200</span>
+&lt;td&gt;&amp;lt;script&amp;gt;pp_marker_9f2a…&lt;/td&gt;</pre>
+                </div>
+              </div>
+              <div class="m-diff">
+                <span class="del">- res.send(`&lt;td&gt;${name}&lt;/td&gt;`)</span>
+                <span class="add">+ res.send(`&lt;td&gt;${escapeHtml(name)}&lt;/td&gt;`)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dir-notes">
+        <div class="note-box">
+          <h3>Motion &amp; polish</h3>
+          <ul>
+            <li>Headline types itself on load, cursor blinking (Antigravity's signature, one place only).</li>
+            <li>Cards enter with a 40ms stagger; the aurora halo drifts slowly behind the form.</li>
+            <li>Step rail: the active bar fills with a travelling shimmer; checkmarks pop in.</li>
+            <li>Proof panes slide in from opposite sides; the red marker highlight sweeps across the "before" pane and is visibly absent in "after".</li>
+            <li>Numbers (files, candidates, latencies) count up; pills lift 1px on hover; focus rings in route indigo.</li>
+          </ul>
+        </div>
+        <div class="note-box trade">
+          <h3>Trade-off</h3>
+          <ul>
+            <li>Closest to Antigravity, lowest risk — your users still recognise the app.</li>
+            <li>Most new tokens and motion primitives to build, but all additive: no component is thrown away.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════════ B ═══════════════ -->
+    <section class="option direction dir-b" data-choice="b" onclick="toggleSelect(this)">
+      <div class="dir-head">
+        <div class="dir-letter">B</div>
+        <div>
+          <h2>Dark Proof Lab</h2>
+          <p>Antigravity's dark hero panel as the whole app: near-black canvas with drifting dust, a blue-violet aurora glow behind the hero, glass cards, glowing red/green evidence panes, and the step rail as a launch sequence. Dramatic and unmistakably "AI product", built for screenshots.</p>
+        </div>
+      </div>
+
+      <div class="dir-body">
+        <div class="shot">
+          <span class="shot-tag">Entry screen</span>
+          <div class="m m-entry">
+            <div class="m-top">
+              <span class="m-logo"><i></i>proofpatch</span>
+              <span class="m-status"><i></i>Sandbox ready</span>
+            </div>
+            <div class="m-hero">
+              <div class="m-eyebrow">Proof, not guesswork</div>
+              <h1>Find a flaw, prove it, fix it, and <em>prove the fix</em><span class="caret"></span></h1>
+              <p>Paste a public GitHub repo. proofpatch only reports what it has exploited in a sandbox, and only calls a fix good when the same attack fails against the patched app.</p>
+            </div>
+            <div class="m-formwrap">
+              <div class="m-form">
+                <div class="m-tabs"><span class="on">GitHub repo</span><span>Paste code</span></div>
+                <div class="m-input">https://github.com/owner/repo</div>
+                <div class="m-row">
+                  <span class="m-try">Try:<u>Demo app</u><u>OWASP NodeGoat</u></span>
+                  <span class="m-cta">Find, prove and fix</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="shot">
+          <span class="shot-tag">Run view</span>
+          <div class="m m-run">
+            <div class="m-runhead">
+              <div>
+                <div class="m-kicker">Full run in the sandbox · 214 files · 38 candidate paths</div>
+                <h3>OWASP/NodeGoat</h3>
+              </div>
+              <span class="m-newrun">New run</span>
+            </div>
+            <div class="m-steps">
+              <div class="m-step done"><div class="bar"></div><b>1</b> Get the code</div>
+              <div class="m-step done"><div class="bar"></div><b>2</b> Map routes and risky calls</div>
+              <div class="m-step done"><div class="bar"></div><b>3</b> Rank the risks</div>
+              <div class="m-step done"><div class="bar"></div><b>4</b> Write an exploit</div>
+              <div class="m-step done"><div class="bar"></div><b>5</b> Prove it in a sandbox</div>
+              <div class="m-step run"><div class="bar"></div><b>6</b> Patch and re-fire</div>
+              <div class="m-step"><div class="bar"></div><b>7</b> Write the report</div>
+            </div>
+            <div class="m-proof">
+              <div class="m-proof-head">
+                <h4>Stored XSS on <code>/allocations</code></h4>
+                <p><code>routes/allocations.js:42</code> through the allocation name field</p>
+              </div>
+              <div class="m-panes">
+                <div class="m-pane bad">
+                  <div class="m-pane-label"><span class="ic">✕</span>Before the patch: the attack works</div>
+                  <pre>POST /allocations
+{"name":"&lt;script&gt;pp_marker_9f2a&lt;/script&gt;"}</pre>
+                  <pre class="resp"><span class="dim">HTTP 200</span>
+&lt;td&gt;<mark>pp_marker_9f2a</mark>&lt;/td&gt;</pre>
+                </div>
+                <div class="m-pane good">
+                  <div class="m-pane-label"><span class="ic">✓</span>After the patch: the same attack fails</div>
+                  <pre>POST /allocations
+{"name":"&lt;script&gt;pp_marker_9f2a&lt;/script&gt;"}</pre>
+                  <pre class="resp"><span class="dim">HTTP 200</span>
+&lt;td&gt;&amp;lt;script&amp;gt;pp_marker_9f2a…&lt;/td&gt;</pre>
+                </div>
+              </div>
+              <div class="m-diff">
+                <span class="del">- res.send(`&lt;td&gt;${name}&lt;/td&gt;`)</span>
+                <span class="add">+ res.send(`&lt;td&gt;${escapeHtml(name)}&lt;/td&gt;`)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dir-notes">
+        <div class="note-box">
+          <h3>Motion &amp; polish</h3>
+          <ul>
+            <li>Dust particles drift slowly in parallax as you scroll; the aurora glow breathes and follows the cursor faintly.</li>
+            <li>Headline types itself; the final phrase carries an iridescent gradient.</li>
+            <li>Step rail as launch sequence: completed bars light up in a blue→violet gradient with a soft glow.</li>
+            <li>Proof panes glow red then green; the marker highlight pulses once, then the green pane lands.</li>
+            <li>Glass cards blur content behind them; borders are 1px light-on-dark hairlines.</li>
+          </ul>
+        </div>
+        <div class="note-box trade">
+          <h3>Trade-off</h3>
+          <ul>
+            <li>Biggest "wow" on first load and best screenshots.</li>
+            <li>Reads more like a product launch than a workbench; dense code/report surfaces need careful contrast work to stay readable in long sessions.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════════ C ═══════════════ -->
+    <section class="option direction dir-c" data-choice="c" onclick="toggleSelect(this)">
+      <div class="dir-head">
+        <div class="dir-letter">C</div>
+        <div>
+          <h2>Swiss Instrument</h2>
+          <p>White, monochrome, editorial. Huge tight Geist display type, hairline rules instead of cards, numbered sections, the form as an underlined row. Colour appears only where it means something: the evidence. Restrained, timeless, confident — the craft is in typography, spacing and timing.</p>
+        </div>
+      </div>
+
+      <div class="dir-body">
+        <div class="shot">
+          <span class="shot-tag">Entry screen</span>
+          <div class="m m-entry">
+            <div class="m-top">
+              <span class="m-logo"><i></i>proofpatch</span>
+              <span class="m-status"><i></i>Sandbox ready</span>
+            </div>
+            <div class="m-hero">
+              <div class="m-eyebrow">01 — Run a proof</div>
+              <h1>Find a flaw, prove it, fix it, and prove the fix<span class="caret"></span></h1>
+              <p>Paste a public GitHub repo. proofpatch only reports what it has exploited in a sandbox, and only calls a fix good when the same attack fails against the patched app.</p>
+            </div>
+            <div class="m-formwrap">
+              <div class="m-form">
+                <div class="m-tabs"><span class="on">GitHub repo</span><span>Paste code</span></div>
+                <div class="m-input">https://github.com/owner/repo</div>
+                <div class="m-row">
+                  <span class="m-try">Try:<u>Demo app</u><u>OWASP NodeGoat</u></span>
+                  <span class="m-cta">Find, prove and fix</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="shot">
+          <span class="shot-tag">Run view</span>
+          <div class="m m-run">
+            <div class="m-runhead">
+              <div>
+                <div class="m-kicker">Full run in the sandbox · 214 files · 38 candidate paths</div>
+                <h3>OWASP/NodeGoat</h3>
+              </div>
+              <span class="m-newrun">New run</span>
+            </div>
+            <div class="m-steps">
+              <div class="m-step done"><div class="bar"></div><b>01</b> Get the code</div>
+              <div class="m-step done"><div class="bar"></div><b>02</b> Map routes and risky calls</div>
+              <div class="m-step done"><div class="bar"></div><b>03</b> Rank the risks</div>
+              <div class="m-step done"><div class="bar"></div><b>04</b> Write an exploit</div>
+              <div class="m-step done"><div class="bar"></div><b>05</b> Prove it in a sandbox</div>
+              <div class="m-step run"><div class="bar"></div><b>06</b> Patch and re-fire</div>
+              <div class="m-step"><div class="bar"></div><b>07</b> Write the report</div>
+            </div>
+            <div class="m-proof">
+              <div class="m-proof-head">
+                <h4>Stored XSS on <code>/allocations</code></h4>
+                <p><code>routes/allocations.js:42</code> through the allocation name field</p>
+              </div>
+              <div class="m-panes">
+                <div class="m-pane bad">
+                  <div class="m-pane-label"><span class="ic">✕</span>Before the patch: the attack works</div>
+                  <pre>POST /allocations
+{"name":"&lt;script&gt;pp_marker_9f2a&lt;/script&gt;"}</pre>
+                  <pre class="resp"><span class="dim">HTTP 200</span>
+&lt;td&gt;<mark>pp_marker_9f2a</mark>&lt;/td&gt;</pre>
+                </div>
+                <div class="m-pane good">
+                  <div class="m-pane-label"><span class="ic">✓</span>After the patch: the same attack fails</div>
+                  <pre>POST /allocations
+{"name":"&lt;script&gt;pp_marker_9f2a&lt;/script&gt;"}</pre>
+                  <pre class="resp"><span class="dim">HTTP 200</span>
+&lt;td&gt;&amp;lt;script&amp;gt;pp_marker_9f2a…&lt;/td&gt;</pre>
+                </div>
+              </div>
+              <div class="m-diff">
+                <span class="del">- res.send(`&lt;td&gt;${name}&lt;/td&gt;`)</span>
+                <span class="add">+ res.send(`&lt;td&gt;${escapeHtml(name)}&lt;/td&gt;`)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dir-notes">
+        <div class="note-box">
+          <h3>Motion &amp; polish</h3>
+          <ul>
+            <li>Headline types itself; hairlines draw in from the left as each section enters.</li>
+            <li>Step numbers tick over in mono as steps complete; bars are 2px and snap rather than glow.</li>
+            <li>Proof panes are set like a lab report: monospaced labels, generous leading, and one short highlight sweep over the marker.</li>
+            <li>No gradients or glows — motion is quick, exact and quiet (150–250ms, standard ease-out).</li>
+          </ul>
+        </div>
+        <div class="note-box trade">
+          <h3>Trade-off</h3>
+          <ul>
+            <li>Most timeless and "senior", ages well and keeps reading comfortable.</li>
+            <li>Least flashy at a glance — the polish is felt in timing and rhythm more than seen in a screenshot.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+</body>
+</html>

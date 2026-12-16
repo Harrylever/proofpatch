@@ -3,14 +3,18 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
+import { Reveal } from "@/components/motion/reveal";
+import { Typewriter } from "@/components/motion/typewriter";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report } from "@/components/report";
 import { RunForm } from "@/components/run-form";
+import { SectionLabel } from "@/components/section-label";
 import { StepRail } from "@/components/step-rail";
 import { TracePanel } from "@/components/trace-panel";
 import { getHealth, getReport, type Health } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { useRun } from "@/lib/useRun";
+import { cn } from "@/lib/utils";
 
 // The open run lives in the URL (?run=<id>), so a refresh or a shared link replays it.
 const NAVIGATE = "proofpatch:navigate";
@@ -71,13 +75,27 @@ export default function Home() {
         ? `No patch: ${run.steps.patch.note ?? "skipped"}.`
         : null;
 
+  // Status dot: hollow while connecting, exploit red when offline or not provable, ink when ready.
+  const statusTone =
+    health === null && !workerDown
+      ? "border border-muted-foreground"
+      : workerDown || (health && !health.sandbox)
+        ? "bg-exploit"
+        : "bg-foreground";
+
   return (
-    <div className="mx-auto max-w-[1360px] px-4 pb-24 sm:px-6 lg:px-8">
-      <header className="flex items-center justify-between py-5">
-        <button type="button" onClick={() => open(null)} className="text-[17px] font-semibold tracking-tight">
+    <div className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
+      <header className="flex items-center justify-between gap-4 border-b border-border py-4">
+        <button
+          type="button"
+          onClick={() => open(null)}
+          className="inline-flex items-center gap-2 rounded-[2px] font-heading text-[17px] font-semibold tracking-[-0.02em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <span aria-hidden className="inline-block size-2.5 bg-foreground" />
           proofpatch
         </button>
-        <p className="text-sm text-muted-foreground" aria-live="polite">
+        <p className="flex items-center gap-2 text-right font-mono text-[11.5px] text-muted-foreground" aria-live="polite">
+          <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
           {workerDown
             ? "Worker offline: start it with uv run uvicorn proofpatch.server:app"
             : health
@@ -93,36 +111,46 @@ export default function Home() {
       </header>
 
       {!runId && (
-        <div className="max-w-3xl pb-10 pt-8 sm:pt-14">
-          <h1 className="text-balance text-4xl font-semibold leading-[1.08] tracking-tight sm:text-[3.4rem]">
-            Find a flaw, prove it, fix it, and prove the fix.
+        <section className="max-w-4xl pb-10 pt-10 sm:pt-16">
+          <SectionLabel index="01">Run a proof</SectionLabel>
+          <h1 className="mt-4 font-heading text-balance text-[clamp(2.4rem,5.6vw,4.25rem)] font-medium leading-[1.0] tracking-[-0.045em]">
+            <Typewriter text="Find a flaw, prove it, fix it, and prove the fix." />
           </h1>
-          <p className="mt-5 max-w-[62ch] text-lg leading-relaxed text-muted-foreground">
+          <p className="mt-5 max-w-[56ch] text-[15.5px] leading-relaxed text-muted-foreground">
             Paste a public GitHub repo. proofpatch only reports what it has exploited in a sandbox, and only calls a
             fix good when the same attack fails against the patched app.
           </p>
-        </div>
+          <Reveal variant="draw" className="mt-10 h-px w-full bg-border" />
+        </section>
       )}
 
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
         <main className="min-w-0 space-y-8">
           {!runId ? (
             <>
-              <RunForm health={workerDown ? null : health} busy={!!health?.busy} onStarted={open} />
-              <Gallery onOpen={open} />
+              <Reveal delay={60}>
+                <RunForm health={workerDown ? null : health} busy={!!health?.busy} onStarted={open} />
+              </Reveal>
+              <Reveal delay={120} className="space-y-8">
+                <Gallery onOpen={open} />
+              </Reveal>
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border pb-4">
                 <div className="min-w-0">
-                  <p className="text-sm text-muted-foreground">
+                  <p className="font-mono text-[11.5px] text-muted-foreground">
                     {run.mode === "reason" ? "Reasoning only, nothing run" : "Full run in the sandbox"}
                     {run.files !== undefined && `, ${run.files} file${run.files === 1 ? "" : "s"}`}
                     {run.candidates !== undefined && `, ${run.candidates} candidate path${run.candidates === 1 ? "" : "s"}`}
                   </p>
-                  <h1 className="truncate font-mono text-xl font-medium">{shortSource(run.source) || runId}</h1>
+                  <h1 className="mt-1 truncate font-mono text-[20px] font-medium tracking-[-0.02em]">{shortSource(run.source) || runId}</h1>
                 </div>
-                <button type="button" onClick={() => open(null)} className="text-sm underline decoration-border underline-offset-4 hover:decoration-foreground">
+                <button
+                  type="button"
+                  onClick={() => open(null)}
+                  className="rounded-[2px] font-mono text-[12px] underline decoration-border underline-offset-4 hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
                   New run
                 </button>
               </div>
@@ -130,17 +158,18 @@ export default function Home() {
               <StepRail steps={run.steps} />
 
               {run.error && (
-                <p role="alert" className="rounded-lg border border-exploit/30 bg-exploit-soft px-4 py-3 text-sm text-exploit">
+                <p role="alert" className="border-l-2 border-exploit bg-exploit-soft px-4 py-3 text-sm text-exploit">
                   The run stopped: {run.error}
                 </p>
               )}
               {run.connection === "lost" && !run.source && (
-                <div className="rounded-lg border bg-card p-5">
-                  <p className="text-sm text-muted-foreground">
+                <div className="border-y border-border py-6">
+                  <SectionLabel>Report</SectionLabel>
+                  <p className="mt-2 text-sm text-muted-foreground">
                     This run was started from the command line, so there is no step-by-step record. Its report:
                   </p>
                   {cliReport ? (
-                    <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap font-mono text-[12.5px]">{cliReport}</pre>
+                    <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-none bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]">{cliReport}</pre>
                   ) : (
                     <p className="mt-2 text-sm">No report was saved for this run.</p>
                   )}
@@ -151,20 +180,28 @@ export default function Home() {
               )}
 
               {run.proof && (
-                <ProofBench finding={proven} proof={run.proof} fix={run.fix} patching={patching} patchFailed={patchFailed} />
+                <Reveal>
+                  <ProofBench finding={proven} proof={run.proof} fix={run.fix} patching={patching} patchFailed={patchFailed} />
+                </Reveal>
               )}
               {run.proposed && (
-                <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />
+                <Reveal>
+                  <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />
+                </Reveal>
               )}
               {run.finished && run.mode === "full" && !run.proof && !run.error && (
-                <p className="rounded-lg border bg-card px-5 py-4 text-sm">
+                <p className="border-y border-border py-5 text-sm">
                   Nothing was proven in the sandbox. The findings below are leads, not confirmed flaws.
                 </p>
               )}
               {run.report && runId && (
-                <Report runId={runId} markdown={run.report.markdown} prose={run.report.prose} proseBy={run.report.proseBy} />
+                <Reveal delay={80}>
+                  <Report runId={runId} markdown={run.report.markdown} prose={run.report.prose} proseBy={run.report.proseBy} />
+                </Reveal>
               )}
-              <Findings findings={run.findings} provenId={run.proof?.findingId ?? null} mode={run.mode} />
+              <Reveal delay={120}>
+                <Findings findings={run.findings} provenId={run.proof?.findingId ?? null} mode={run.mode} />
+              </Reveal>
             </>
           )}
         </main>

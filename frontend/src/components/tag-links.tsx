@@ -13,7 +13,7 @@ export function TagLinks({ tags, className }: { tags: Tags; className?: string }
               href={tags.cwe.url}
               target="_blank"
               rel="noreferrer"
-              className="rounded border bg-background px-1.5 py-0.5 hover:border-foreground/40"
+              className="rounded-[2px] border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] hover:border-foreground/50"
             />
           }
         >
@@ -28,7 +28,7 @@ export function TagLinks({ tags, className }: { tags: Tags; className?: string }
               href={tags.asvs.url}
               target="_blank"
               rel="noreferrer"
-              className="rounded border bg-background px-1.5 py-0.5 hover:border-foreground/40"
+              className="rounded-[2px] border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] hover:border-foreground/50"
             />
           }
         >

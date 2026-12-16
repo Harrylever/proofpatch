@@ -1,5 +1,6 @@
 import type { FindingCard } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { SectionLabel } from "./section-label";
 import { TagLinks } from "./tag-links";
 
 function status(f: FindingCard, provenId: string | null, mode: string | null) {
@@ -22,17 +23,25 @@ export function Findings({
   if (findings.length === 0) return null;
   return (
     <section aria-labelledby="findings-title">
-      <h2 id="findings-title" className="text-base font-semibold">
+      <SectionLabel>Findings</SectionLabel>
+      <h2 id="findings-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.03em]">
         What the scan found
       </h2>
-      <p className="mt-0.5 text-sm text-muted-foreground">
+      <p className="mt-1 text-sm text-muted-foreground">
         Paths from user input to a risky call, scored by Nexus. Only a proven one is a confirmed flaw.
       </p>
-      <ul className="mt-3 divide-y rounded-lg border bg-card">
+      <ul className="mt-4 divide-y divide-border border-y border-border">
         {findings.map((f) => {
           const st = status(f, provenId, mode);
+          const proven = f.id === provenId;
           return (
-            <li key={f.id} className={cn("grid gap-x-4 gap-y-1.5 px-4 py-3 sm:grid-cols-[1fr_auto]", f.id === provenId && "bg-exploit-soft/60")}>
+            <li
+              key={f.id}
+              className={cn(
+                "grid gap-x-4 gap-y-1.5 px-1 py-3.5 sm:grid-cols-[1fr_auto]",
+                proven && "border-l-2 border-exploit bg-exploit-soft/60 pl-3",
+              )}
+            >
               <div className="min-w-0">
                 <p className="flex flex-wrap items-baseline gap-x-2">
                   <code className="font-mono text-[13px] font-medium">{f.route}</code>
@@ -50,7 +59,7 @@ export function Findings({
                   <span className="flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground" aria-label={`risk score ${f.score} of 10`}>
                     <span className="flex gap-px" aria-hidden>
                       {Array.from({ length: 10 }, (_, i) => (
-                        <span key={i} className={cn("h-2 w-1 rounded-[1px]", i < f.score ? "bg-foreground/70" : "bg-border")} />
+                        <span key={i} className={cn("h-2 w-1 rounded-none", i < f.score ? "bg-foreground/80" : "bg-border")} />
                       ))}
                     </span>
                     {f.score}/10

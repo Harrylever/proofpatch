@@ -1,16 +1,16 @@
-import { HugeiconsIcon } from "@hugeicons/react";
-import { CancelCircleIcon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import type { FindingCard, ProbeResponse } from "@/lib/api";
 import { requestText, splitMarker, visibleText } from "@/lib/format";
 import type { Fix, Proof } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
+import { Reveal } from "./motion/reveal";
+import { SectionLabel } from "./section-label";
 import { TagLinks } from "./tag-links";
 
 function Pane({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
     <pre
       className={cn(
-        "overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-slate-100",
+        "overflow-x-auto whitespace-pre-wrap break-words rounded-none bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]",
         className,
       )}
     >
@@ -24,11 +24,17 @@ function Response({ r, marker, tone }: { r: ProbeResponse; marker: string; tone:
   const text = visibleText(r.marker_excerpt ?? r.body ?? "").slice(0, 600) || "(empty body)";
   return (
     <Pane>
-      <span className="text-slate-400">HTTP {r.status}</span>
+      <span className="text-[#9aa3b5]">HTTP {r.status}</span>
       {"\n"}
       {splitMarker(text, marker).map((part, i) =>
         part.hit ? (
-          <mark key={i} className={cn("rounded-sm px-0.5 font-medium", tone === "exploit" ? "bg-exploit text-white" : "bg-fixed text-white")}>
+          <mark
+            key={i}
+            className={cn(
+              "rounded-none px-0.5 font-medium text-white",
+              tone === "exploit" ? "mark-sweep bg-transparent" : "bg-fixed",
+            )}
+          >
             {part.text}
           </mark>
         ) : (
@@ -41,12 +47,12 @@ function Response({ r, marker, tone }: { r: ProbeResponse; marker: string; tone:
 
 function Diff({ diff }: { diff: string }) {
   return (
-    <pre className="overflow-x-auto rounded-md border bg-card py-2 font-mono text-[12.5px] leading-relaxed">
+    <pre className="overflow-x-auto border-t border-border bg-transparent py-3 font-mono text-[12.5px] leading-relaxed">
       {diff.split("\n").map((line, i) => (
         <div
           key={i}
           className={cn(
-            "px-3.5",
+            "px-1",
             line.startsWith("+") && !line.startsWith("+++") && "bg-fixed-soft text-fixed",
             line.startsWith("-") && !line.startsWith("---") && "bg-exploit-soft text-exploit",
             (line.startsWith("@@") || line.startsWith("+++") || line.startsWith("---")) && "text-muted-foreground",
@@ -83,22 +89,23 @@ export function ProofBench({
   const title = finding?.tags?.title ?? finding?.vuln_type ?? "Flaw";
 
   return (
-    <section aria-labelledby="proof-title" className="rounded-lg border bg-card">
-      <header className="border-b px-5 py-4">
-        <h2 id="proof-title" className="text-xl font-semibold tracking-tight">
-          {title} on <code className="font-mono text-[0.9em]">{finding?.route}</code>
+    <section aria-labelledby="proof-title" className="border-y border-border py-6">
+      <header>
+        <SectionLabel>Proof</SectionLabel>
+        <h2 id="proof-title" className="mt-2 font-heading text-2xl font-semibold tracking-[-0.03em]">
+          {title} on <code className="font-mono text-[0.86em] font-medium">{finding?.route}</code>
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           <code className="font-mono">{finding?.where}</code>
           {finding?.via && <> through {finding.via}</>}
         </p>
-        {finding?.tags && <TagLinks tags={finding.tags} className="mt-2" />}
+        {finding?.tags && <TagLinks tags={finding.tags} className="mt-2.5" />}
       </header>
 
-      <div className="grid gap-px bg-border md:grid-cols-2">
-        <div className="bg-card p-5">
-          <p className="flex items-center gap-2 font-medium text-exploit">
-            <HugeiconsIcon icon={CancelCircleIcon} size={18} />
+      <div className="mt-5 grid md:grid-cols-2 md:divide-x md:divide-border">
+        <Reveal delay={60} className="py-4 md:pr-5">
+          <p className="flex items-center gap-2 text-[13px] font-medium text-exploit">
+            <span aria-hidden>✕</span>
             Before the patch: the attack works
           </p>
           {setup.length > 0 && (
@@ -121,11 +128,11 @@ export function ProofBench({
               <>No marker appeared; a model judged the evidence: {proof.judge}</>
             )}
           </p>
-        </div>
+        </Reveal>
 
-        <div className={cn("bg-card p-5", !fix && "text-muted-foreground")}>
-          <p className={cn("flex items-center gap-2 font-medium", fix && "text-fixed")}>
-            <HugeiconsIcon icon={CheckmarkCircle02Icon} size={18} />
+        <Reveal delay={140} className={cn("border-t border-border py-4 md:border-t-0 md:pl-5", !fix && "text-muted-foreground")}>
+          <p className={cn("flex items-center gap-2 text-[13px] font-medium", fix && "text-fixed")}>
+            <span aria-hidden>{fix ? "✓" : "·"}</span>
             {fix ? "After the patch: the same attack fails" : patching ? "Patching, then firing the same attack again" : "After the patch"}
           </p>
           {fix && after ? (
@@ -144,11 +151,11 @@ export function ProofBench({
               {patchFailed ?? (patching ? "Writing a minimal fix and rebuilding the app in a fresh sandbox." : "No patch was run.")}
             </p>
           )}
-        </div>
+        </Reveal>
       </div>
 
       {fix && (
-        <div className="space-y-3 border-t px-5 py-4">
+        <div className="space-y-3 border-t border-border pt-4">
           {fix.explanation && <p className="text-sm">{fix.explanation}</p>}
           <Diff diff={fix.diff} />
           {normal && (
