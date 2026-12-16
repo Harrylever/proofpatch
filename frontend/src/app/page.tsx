@@ -67,6 +67,8 @@ export default function Home() {
   }, [runId, run.connection, run.source]);
 
   const live = !!runId && !run.finished && run.connection !== "lost";
+  // the map step found routes, but no risky call reachable from user input: nothing for the sandbox to prove
+  const noCandidates = run.finished && run.candidates === 0 && !run.error;
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
   const patching = run.steps.patch.status === "start";
   const patchFailed =
@@ -195,7 +197,13 @@ export default function Home() {
                   <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />
                 </Reveal>
               )}
-              {run.finished && run.mode === "full" && !run.proof && !run.error && (
+              {noCandidates && (
+                <p className="border-y border-border py-5 text-sm">
+                  No risky call reachable from user input was found in this repo, so there was nothing to prove
+                  {run.mode === "full" ? "; exploit, verify and patch were skipped." : "."}
+                </p>
+              )}
+              {run.finished && run.mode === "full" && !run.proof && !run.error && !noCandidates && (
                 <p className="border-y border-border py-5 text-sm">
                   Nothing was proven in the sandbox. The findings below are leads, not confirmed flaws.
                 </p>

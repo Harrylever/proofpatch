@@ -1,0 +1,77 @@
+"""The generic sandbox profile for a Node repo without its own Dockerfile (TypeScript starters)."""
+import json
+
+from proofpatch import sandbox
+from proofpatch.sandbox import MONGO, Sandbox, TargetSpec, _guess_port, default_dockerfile, detect_spec
+
+
+def write_pkg(root, **pkg):
+    (root / "package.json").write_text(json.dumps(pkg))
+
+
+def test_default_dockerfile_builds_projects_with_a_build_script(tmp_path):
+    write_pkg(tmp_path, scripts={"build": "tsc", "start": "node dist/server.js"},
+              devDependencies={"typescript": "^5.6.0"})
+    lines = default_dockerfile(tmp_path).splitlines()
+    assert "RUN npm install --no-audit --no-fund" in lines  # dev dependencies, so tsc exists
+    assert "RUN npm run build" in lines
+    assert lines.index("COPY . .") < lines.index("RUN npm run build") < lines.index('CMD ["npm", "start"]')
+
+
+def test_default_dockerfile_without_a_build_script_is_unchanged(tmp_path):
+    write_pkg(tmp_path, scripts={"start": "node server.js"})
+    df = default_dockerfile(tmp_path)
+    assert "RUN npm install --omit=dev --no-audit --no-fund" in df
+    assert "npm run build" not in df
+
+
+def test_sandbox_build_writes_the_build_dockerfile_when_the_repo_has_none(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sandbox, "_docker", lambda *a, **k: calls.append(a) or
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    src = tmp_path / "src"
+    src.mkdir()
+    write_pkg(src, scripts={"build": "tsc", "start": "node dist/server.js"})
+    Sandbox(src, TargetSpec("ts-app", 3001), tag="g1").build()
+    assert "RUN npm run build" in (src / "Dockerfile").read_text()
+    assert calls and calls[0][0] == "build"
+
+
+def test_guess_port_reads_typescript_entry_files(tmp_path):
+    (tmp_path / "src" / "config").mkdir(parents=True)
+    (tmp_path / "src" / "config" / "env.ts").write_text("const config = { port: process.env.PORT || 3001 };")
+    assert _guess_port(tmp_path) == 3001
+
+
+def test_guess_port_reads_a_listen_call_in_a_typescript_server(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "server.ts").write_text("server.listen(4100, () => {});")
+    assert _guess_port(tmp_path) == 4100
+
+
+def test_detect_spec_ts_mongoose_project(tmp_path):
+    write_pkg(tmp_path, name="ts-api", scripts={"build": "tsc", "start": "node dist/server.js"},
+              dependencies={"express": "^4.21.0", "mongoose": "^8.10.1"})
+    (tmp_path / "src" / "config").mkdir(parents=True)
+    (tmp_path / "src" / "config" / "env.ts").write_text("export default { port: process.env.PORT || 3001 };")
+    spec = detect_spec(tmp_path)
+    assert spec.port == 3001
+    assert spec.services == [MONGO]
+    assert spec.env.get("MONGO_URI") == "mongodb://mongo:27017/app"
+
+
+def test_zero_candidates_explains_that_there_was_nothing_to_prove(tmp_path, monkeypatch):
+    from proofpatch import pipeline
+    from proofpatch.config import Settings
+    from proofpatch.ingest import collect_files
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.js").write_text("const app = require('express')();\napp.get('/', (req, res) => res.send('ok'));\n")
+    ing = collect_files(repo, 200)
+    settings = Settings("k", "https://x.test/v1", "auto", 200, tmp_path)
+    events = []
+    out = pipeline.run_exploits([], ing, object(), tmp_path / "run", 3, emit=lambda *a, **k: events.append(k),
+                                candidates=0)
+    assert out["error"] == "no candidate path: no risky call reachable from user input was found"
+    skipped = [e for e in events if e.get("status") == "skipped"]
+    assert skipped and all("no candidate path" in e["reason"] for e in skipped)

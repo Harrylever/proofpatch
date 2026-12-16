@@ -82,9 +82,9 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
               "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
     if exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
-                                         settings.runs_dir / "remote_sandboxes.json")
+                                         settings.runs_dir / "remote_sandboxes.json", candidates=len(paths))
     elif exploit:
-        result["exploit"] = plan_leads(ranked, ing, nexus, emit)
+        result["exploit"] = plan_leads(ranked, ing, nexus, emit, candidates=len(paths))
     else:
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason="not requested")
@@ -99,7 +99,14 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     return result
 
 
-def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet) -> dict:
+def _nothing_to_prove(candidates: int | None) -> str:
+    if candidates == 0:
+        return "no candidate path: no risky call reachable from user input was found"
+    return "no finding was rated exploitable"
+
+
+def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,
+               candidates: int | None = None) -> dict:
     """Reasoning-only: a proposed proof for the top lead, never run."""
     leads = [f for f in ranked if f["parsed"] and f["exploitable"]]
     out: dict = {"mode": "reason", "sandbox": None, "tried": [], "proven": None, "planned": []}
@@ -110,7 +117,7 @@ def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet)
         except NexusError as e:
             out["error"] = f"NexusError: {e}"
     else:
-        out["error"] = "no finding was rated exploitable"
+        out["error"] = _nothing_to_prove(candidates)
     emit("step", step="exploit", status="done", mode="reason", planned=len(out["planned"]), error=out.get("error"))
     for s in ("verify", "patch"):
         emit("step", step=s, status="skipped", reason="no sandbox in this mode: findings stay \"found, not yet proven\"")
@@ -124,13 +131,13 @@ def _on(spec, docker_env: dict | None):
 
 def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: Path, top: int,
                  patch: bool = False, emit=_quiet, prebuilt: dict | None = None, remote: bool = False,
-                 ledger_path: Path | None = None) -> dict:
+                 ledger_path: Path | None = None, candidates: int | None = None) -> dict:
     """Try the top `top` exploitable findings in one sandbox; stop at the first one proven. With
     `patch`, fix it while the original app is still up (its normal-use check is validated there)."""
     targets = [f for f in ranked if f["parsed"] and f["exploitable"]][:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None}
     if not targets:
-        out["error"] = "no finding was rated exploitable"
+        out["error"] = _nothing_to_prove(candidates)
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason=out["error"])
         return out
