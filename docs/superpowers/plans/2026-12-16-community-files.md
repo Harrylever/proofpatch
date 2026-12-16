@@ -100,7 +100,11 @@ contact_links:
 
 - [ ] **Step 5: Verify**
 
-Run: `cd backend && uv run python -c "import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('../.github/ISSUE_TEMPLATE/*.yml')]; print('yaml ok')" && uv run python -c "import yaml; c=yaml.safe_load(open('../.github/ISSUE_TEMPLATE/config.yml')); assert c['blank_issues_enabled'] is False and c['contact_links'][0]['url'].endswith('/security/advisories/new'); print('config ok')"`
+Run (from the repository root; the subshell keeps `cd` from changing the caller's directory):
+
+```bash
+(cd backend && uv run python -c "import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('../.github/ISSUE_TEMPLATE/*.yml')]; print('yaml ok')" && uv run python -c "import yaml; c=yaml.safe_load(open('../.github/ISSUE_TEMPLATE/config.yml')); assert c['blank_issues_enabled'] is False and c['contact_links'][0]['url'].endswith('/security/advisories/new'); print('config ok')")
+```
 Expected: `yaml ok` and `config ok`. Also confirm every form `body` entry has `type` in {markdown, textarea, input, dropdown, checkboxes}, `attributes.label` (except markdown `content`), and `validations.required: true` on the required fields.
 
 - [ ] **Step 6: Commit**
