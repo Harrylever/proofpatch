@@ -100,3 +100,18 @@ def test_deploy_exec_timeout_covers_its_own_idle_wait_and_the_prepare_time():
     timeout = int(re.search(r"--timeout\s+(\d+)", run).group(1))
     wait = int(re.search(r"WAIT_FOR_IDLE_S=(\d+)", run).group(1))
     assert timeout >= wait + 600, (timeout, wait)  # prepare (npm ci, docker builds) + restart + health wait
+
+
+def test_deploy_drains_the_worker_before_touching_the_checkout():
+    # the drain flag must be set before git reset/public_prepare, and removed when the update ends
+    d, _ = load_workflow("deploy-worker.yml")
+    run = next(str(s.get("run", "")) for s in d["jobs"]["update"]["steps"]
+               if "railway sandbox exec" in str(s.get("run", "")))
+    drain_at = run.find("echo deploy > \"$DRAIN_FILE\"")
+    reset_at = min(run.find("git reset"), run.find("git clone"))
+    trap_at = run.find('trap "rm -f $DRAIN_FILE" EXIT')
+    assert 0 <= drain_at < reset_at, "drain before the checkout changes"
+    assert trap_at != -1 and trap_at < drain_at, "the flag is removed even if the update fails"
+    script = (ROOT / "scripts" / "worker_update.sh").read_text()
+    assert script.find("echo \"deploy") < script.find("git -C \"$REPO\" fetch")
+    assert 'trap \'rm -f "$DRAIN_FILE"\' EXIT' in script

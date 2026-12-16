@@ -9,6 +9,13 @@ set -euo pipefail
 
 REPO=${PROOFPATCH_REPO:-/root/proofpatch}
 REMOTE=${PROOFPATCH_REMOTE:-https://github.com/Harrylever/proofpatch.git}
+DRAIN_FILE=${DRAIN_FILE:-/root/.draining}
+
+# Drain first: the worker keeps answering and a run in progress is left alone, but it refuses new
+# runs while its checkout changes and the images rebuild. The flag is removed when this script
+# exits, however it ends (the workflow sets it even earlier, before its own bootstrap reset).
+echo "deploy $(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$DRAIN_FILE" 2>/dev/null || true
+trap 'rm -f "$DRAIN_FILE"' EXIT
 
 if [ ! -d "$REPO/.git" ]; then
   echo "== no checkout at $REPO: cloning $REMOTE"
