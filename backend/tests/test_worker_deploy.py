@@ -115,3 +115,9 @@ def test_deploy_drains_the_worker_before_touching_the_checkout():
     script = (ROOT / "scripts" / "worker_update.sh").read_text()
     assert script.find("echo \"deploy") < script.find("git -C \"$REPO\" fetch")
     assert 'trap \'rm -f "$DRAIN_FILE"\' EXIT' in script
+def test_ci_pins_the_bun_version_instead_of_latest():
+    d, _ = load_workflow("ci.yml")
+    steps = d["jobs"]["frontend"]["steps"]
+    setup = next(s for s in steps if "setup-bun" in str(s.get("uses", "")))
+    version = str(setup["with"]["bun-version"])
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
