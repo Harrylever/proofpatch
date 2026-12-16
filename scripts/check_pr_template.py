@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check a pull request description and title.
 
-Body: must follow .github/pull_request_template.md. Title: imperative style (a capitalised
-imperative verb, no trailing period, at most 72 characters; a "WIP:"/"Draft:" prefix only on a
-draft PR).
+Body: must follow .github/pull_request_template.md. Title: Conventional Commits style
+(`<type>(scope): <description>`, e.g. "feat: add login check"; lowercase description, no trailing
+period, at most 72 characters; a "WIP:"/"Draft:" prefix only on a draft PR).
 
 Usage: check_pr_template.py [path/to/pull_request_template.md]
 
@@ -22,19 +22,11 @@ ANY_HEADING_RE = re.compile(r"^#{1,6}\s", re.MULTILINE)
 CHECKBOX_RE = re.compile(r"^-\s+\[[ xX]\]\s+(.+?)\s*$", re.MULTILINE)
 COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 DRAFT_PREFIX_RE = re.compile(r"^(?:WIP|Draft)\s*:\s*", re.IGNORECASE)
-FIRST_WORD_RE = re.compile(r"[A-Za-z]+")
+CONVENTIONAL_RE = re.compile(
+    r"^(?P<type>[a-z]+)(?:\((?P<scope>[^()\s]+)\))?(?P<breaking>!)?:\s*(?P<desc>.*)$")
+CONVENTIONAL_TYPES = {"build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert",
+                      "style", "test"}
 MAX_TITLE = 72
-# base forms only: "Add" passes, "Added"/"Adds"/"Adding" do not
-IMPERATIVE_VERBS = {
-    "add", "allow", "apply", "avoid", "build", "bump", "change", "check", "clean", "clarify",
-    "create", "disable", "document", "drop", "enable", "enforce", "expose", "extend", "fix",
-    "handle", "hide", "implement", "improve", "include", "introduce", "keep", "limit", "log",
-    "make", "merge", "move", "pass", "pin", "prevent", "prove", "record", "refactor", "reject",
-    "release", "remove", "rename", "replace", "require", "restore", "return", "revert", "run",
-    "set", "show", "simplify", "skip", "split", "stop", "support", "switch", "teach", "test",
-    "tighten", "track", "trim", "update", "upgrade", "use", "validate", "verify", "warn", "wire",
-    "write",
-}
 
 
 def _norm(text: str) -> str:
@@ -102,7 +94,7 @@ def check(body: str, template: str) -> list[str]:
 
 
 def check_title(title: str, draft: bool = False) -> list[str]:
-    """Problems with the PR title against imperative style; empty list means it passes."""
+    """Problems with the PR title against Conventional Commits style; empty list means it passes."""
     title = (title or "").strip()
     if not title:
         return ["PR title is empty"]
@@ -116,14 +108,22 @@ def check_title(title: str, draft: bool = False) -> list[str]:
         title = title[m.end():].strip()
         if not title:
             return problems + ["PR title is empty"]
-    if not title[0].isupper():
-        problems.append("title should start with a capital letter")
-    if title.endswith("."):
-        problems.append("title should not end with a period")
-    first = FIRST_WORD_RE.match(title)
-    word = first.group(0) if first else title.split()[0]
-    if word.casefold() not in IMPERATIVE_VERBS:
-        problems.append(f'title should start with an imperative verb (e.g. "Add ...", "Fix ..."), not "{word}"')
+    cm = CONVENTIONAL_RE.match(title)
+    if not cm:
+        problems.append('title must follow Conventional Commits: "<type>(scope): <description>", '
+                        'for example "feat: add login check" or "fix(api): handle empty body"')
+        return problems
+    if cm.group("type") not in CONVENTIONAL_TYPES:
+        problems.append(f'unknown type "{cm.group("type")}"; use one of: '
+                        + ", ".join(sorted(CONVENTIONAL_TYPES)))
+    desc = cm.group("desc").strip()
+    if not desc:
+        problems.append("description is empty")
+    else:
+        if desc[0].isalpha() and not desc[0].islower():
+            problems.append("description should start with a lowercase letter")
+        if desc.endswith("."):
+            problems.append("description should not end with a period")
     return problems
 
 
@@ -140,7 +140,7 @@ def main(argv: list[str]) -> int:
         for p in problems:
             print(f"  - {p}")
         return 1
-    print(f"PR description matches {template_path} and the title follows imperative style.")
+    print(f"PR description matches {template_path} and the title follows Conventional Commits style.")
     return 0
 
 

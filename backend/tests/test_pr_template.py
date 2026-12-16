@@ -80,7 +80,7 @@ def test_main_exits_nonzero_on_bad_body_and_zero_on_good(monkeypatch, capsys, tm
     bad = tmp_path / "bad.md"
     bad.write_text("## What and why\n\nhi\n")
     tpl = str(ROOT / ".github" / "pull_request_template.md")
-    monkeypatch.setenv("PR_TITLE", "Fix login check")
+    monkeypatch.setenv("PR_TITLE", "fix: handle empty login")
     monkeypatch.setenv("PR_BODY", "## What and why\n\nhi\n")
     assert pr.main(["check_pr_template.py", tpl]) == 1
     assert "missing" in capsys.readouterr().out.lower()
@@ -89,42 +89,48 @@ def test_main_exits_nonzero_on_bad_body_and_zero_on_good(monkeypatch, capsys, tm
     assert "matches" in capsys.readouterr().out.lower()
 
 
-# --- PR title: imperative style ---------------------------------------------------------------
+# --- PR title: Conventional Commits style ------------------------------------------------------
 
-def test_imperative_titles_pass():
-    for title in ("Add NestJS support: route discovery, mapping, live proof and patch",
-                  "Fix login check", "Update the README", "Bump dependencies", "Remove dead route"):
+def test_conventional_titles_pass():
+    for title in ("feat: add NestJS support for route discovery",
+                  "fix: handle empty PR body",
+                  "docs: update README limits",
+                  "feat(parser)!: drop legacy routes",
+                  "chore: bump dependencies",
+                  "ci: add PR title check",
+                  "refactor(mapper): split hop tracing"):
         assert pr.check_title(title) == [], title
 
 
-def test_past_tense_or_third_person_title_fails():
-    for title in ("Added login check", "Adds login check", "Fixing login check", "Fixes login check"):
+def test_title_without_a_conventional_type_fails():
+    for title in ("Add NestJS support", "Added login check", "feature: add login check", "fix add login check"):
         problems = pr.check_title(title)
-        assert any("imperative" in p for p in problems), title
+        assert any("type" in p.lower() for p in problems), title
 
 
-def test_title_needs_capital_no_period_and_a_length_limit():
-    assert any("capital" in p for p in pr.check_title("fix login check"))
-    assert any("period" in p for p in pr.check_title("Fix login check."))
-    long_title = "Add " + "a very long description of the change " * 3
+def test_description_needs_lowercase_no_period_and_a_length_limit():
+    assert any("lowercase" in p for p in pr.check_title("feat: Add login check"))
+    assert any("period" in p for p in pr.check_title("feat: add login check."))
+    assert any("description" in p.lower() for p in pr.check_title("feat: "))
+    long_title = "feat: " + "a very long description of the change " * 3
     assert any("72" in p for p in pr.check_title(long_title))
     assert pr.check_title("") == ["PR title is empty"]
 
 
 def test_draft_prefix_is_allowed_only_on_draft_prs():
-    assert pr.check_title("WIP: Add login check", draft=True) == []
-    assert pr.check_title("Draft: Add login check", draft=True) == []
-    problems = pr.check_title("WIP: Add login check", draft=False)
+    assert pr.check_title("WIP: feat: add login check", draft=True) == []
+    assert pr.check_title("Draft: fix: handle empty body", draft=True) == []
+    problems = pr.check_title("WIP: feat: add login check", draft=False)
     assert any("draft" in p.lower() for p in problems)
     # the rest of the title is still checked after the prefix
-    assert any("imperative" in p for p in pr.check_title("WIP: Added login check", draft=True))
+    assert any("type" in p.lower() for p in pr.check_title("WIP: Add login check", draft=True))
 
 
 def test_main_checks_the_title_too(monkeypatch, capsys):
     tpl = str(ROOT / ".github" / "pull_request_template.md")
     monkeypatch.setenv("PR_BODY", GOOD)
-    monkeypatch.setenv("PR_TITLE", "Added login check")
+    monkeypatch.setenv("PR_TITLE", "Add login check")
     assert pr.main(["check_pr_template.py", tpl]) == 1
-    assert "imperative" in capsys.readouterr().out.lower()
-    monkeypatch.setenv("PR_TITLE", "Fix login check")
+    assert "type" in capsys.readouterr().out.lower()
+    monkeypatch.setenv("PR_TITLE", "fix: handle empty login")
     assert pr.main(["check_pr_template.py", tpl]) == 0
