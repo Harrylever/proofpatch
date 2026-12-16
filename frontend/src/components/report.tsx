@@ -74,7 +74,7 @@ export function ProposedProof({ route, plan }: { route: string | undefined; plan
       <p className="mt-1 max-w-prose text-sm text-muted-foreground">{plan.explanation}</p>
       <div className="mt-3 space-y-2">
         {plan.steps.map((s, i) => (
-          <pre key={i} className="overflow-x-auto whitespace-pre-wrap break-words rounded-none bg-code px-3.5 py-3 font-mono text-[12.5px] text-[#f1f2f4]">
+          <pre key={i} className="overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-transparent dark:border-border bg-code px-3.5 py-3 font-mono text-[12.5px] text-[#f1f2f4]">
             {requestText(s)}
           </pre>
         ))}

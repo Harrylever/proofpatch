@@ -16,6 +16,9 @@ const plexMono = IBM_Plex_Mono({
   weight: ["400", "500"],
 })
 
+// Applies the stored theme before first paint so dark reloads never flash white.
+const THEME_SCRIPT = `(function(){try{var m=localStorage.getItem("proofpatch-theme");if(m!=="light"&&m!=="dark")m="system";var d=m==="dark"||(m==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(d)document.documentElement.classList.add("dark")}catch(e){}})();`
+
 export const metadata: Metadata = {
   title: "proofpatch",
   description:
@@ -26,8 +29,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${geist.variable} ${plexMono.variable} h-full antialiased`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="min-h-full">
         <TooltipProvider delay={200}>{children}</TooltipProvider>
       </body>
