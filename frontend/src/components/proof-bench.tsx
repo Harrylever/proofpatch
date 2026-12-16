@@ -10,7 +10,7 @@ function Pane({ children, className }: { children: React.ReactNode; className?: 
   return (
     <pre
       className={cn(
-        "overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-transparent bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]",
+        "overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-transparent dark:border-border bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]",
         className,
       )}
     >
@@ -31,7 +31,7 @@ function Response({ r, marker, tone }: { r: ProbeResponse; marker: string; tone:
           <mark
             key={i}
             className={cn(
-              "rounded-none px-0.5 font-medium text-white",
+              "rounded-none px-0.5 font-medium text-background",
               tone === "exploit" ? "mark-sweep bg-transparent" : "bg-fixed",
             )}
           >

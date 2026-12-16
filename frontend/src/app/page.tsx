@@ -173,7 +173,7 @@ export default function Home() {
                     This run was started from the command line, so there is no step-by-step record. Its report:
                   </p>
                   {cliReport ? (
-                    <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-none border border-transparent bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]">{cliReport}</pre>
+                    <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-none border border-transparent dark:border-border bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]">{cliReport}</pre>
                   ) : (
                     <p className="mt-2 text-sm">No report was saved for this run.</p>
                   )}
