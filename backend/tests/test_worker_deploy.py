@@ -1,5 +1,6 @@
 """Deploy safety: the restart waits for a running visitor run, and the deploy waits for CI tests."""
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -88,3 +89,14 @@ def test_deploy_waits_for_the_ci_tests_and_for_an_idle_worker():
     exec_step = next(i for i, s in enumerate(steps) if "railway sandbox exec" in str(s.get("run", "")))
     assert wait < exec_step, names
     assert "/health" in steps[wait]["run"] and "busy" in steps[wait]["run"]
+
+
+def test_deploy_exec_timeout_covers_its_own_idle_wait_and_the_prepare_time():
+    # the exec command can be cut off mid-update if its timeout is shorter than the restart wait:
+    # files are reset on disk while the old worker keeps running from memory
+    d, _ = load_workflow("deploy-worker.yml")
+    steps = d["jobs"]["update"]["steps"]
+    run = next(str(s.get("run", "")) for s in steps if "railway sandbox exec" in str(s.get("run", "")))
+    timeout = int(re.search(r"--timeout\s+(\d+)", run).group(1))
+    wait = int(re.search(r"WAIT_FOR_IDLE_S=(\d+)", run).group(1))
+    assert timeout >= wait + 600, (timeout, wait)  # prepare (npm ci, docker builds) + restart + health wait
