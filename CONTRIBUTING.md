@@ -43,7 +43,10 @@ Please run the backend tests before opening a pull request.
 - Commit messages are plain imperative sentences describing what changed
   (for example, "Add saved demo runs to the gallery").
 - For user-visible changes, add a line to the README's Build log.
-- Use the pull request template and issue templates.
+- Use the pull request template and issue templates. A CI check
+  (`scripts/check_pr_template.py`, run by `.github/workflows/pr-template.yml`)
+  fails while a PR description is missing the template's sections, has an empty
+  section, or drops a checklist item; edit the description to re-run it.
 
 ## Repo rules
 
