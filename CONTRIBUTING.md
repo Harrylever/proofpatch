@@ -9,7 +9,7 @@ public issue.
 Requirements: Docker (running), Node 22+, Python 3.11+, [uv](https://docs.astral.sh/uv/), git, the [GitHub CLI](https://cli.github.com/) (`gh`, checked by `make check`), and [bun](https://bun.sh/).
 
 ```bash
-git clone <this repo> && cd proofpatch
+git clone https://github.com/Harrylever/proofpatch.git && cd proofpatch
 make check                 # verifies the toolchain
 cp .env.example .env       # then add your Fireworks API key (never commit it)
 make setup                 # python deps
