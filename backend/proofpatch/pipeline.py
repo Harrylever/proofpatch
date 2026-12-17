@@ -121,7 +121,11 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
 
     result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
               "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
-    if exploit and mode == "full":
+    python_only = bool(paths) and all(p.lang == "python" for p in paths)
+    if exploit and mode == "full" and python_only:
+        # the sandbox runs Node apps only: Python findings get a proposed proof, never a run
+        result["exploit"] = plan_leads(ranked, ing, nexus, emit, candidates=len(paths), skip_reason=PYTHON_SKIP)
+    elif exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
                                          settings.runs_dir / "remote_sandboxes.json", candidates=len(paths),
                                          all_findings=all_findings)
@@ -151,8 +155,12 @@ def _nothing_to_prove(candidates: int | None) -> str:
     return "no finding was rated exploitable"
 
 
+PYTHON_SKIP = ("Python apps are mapped and triaged; the sandbox runs Node apps only, so findings stay "
+               "\"found, not yet proven\"")
+
+
 def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,
-               candidates: int | None = None) -> dict:
+               candidates: int | None = None, skip_reason: str | None = None) -> dict:
     """Reasoning-only: a proposed proof for the top lead, never run."""
     leads = [f for f in ranked if f["parsed"] and f["exploitable"]]
     out: dict = {"mode": "reason", "sandbox": None, "tried": [], "proven": None, "planned": []}
@@ -166,7 +174,8 @@ def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,
         out["error"] = _nothing_to_prove(candidates)
     emit("step", step="exploit", status="done", mode="reason", planned=len(out["planned"]), error=out.get("error"))
     for s in ("verify", "patch"):
-        emit("step", step=s, status="skipped", reason="no sandbox in this mode: findings stay \"found, not yet proven\"")
+        emit("step", step=s, status="skipped",
+             reason=skip_reason or "no sandbox in this mode: findings stay \"found, not yet proven\"")
     return out
 
 
@@ -183,7 +192,9 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     `all_findings` (a benchmark count), try every exploitable finding and record each proof in
     `proven_all`. With `patch`, fix the first proof while the original app is still up (its
     normal-use check is validated there)."""
-    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]]
+    # the sandbox runs Node apps: in a mixed repo, Python leads stay "found, not yet proven" and are
+    # neither counted against `top` nor fired at the Node app
+    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"] and f["path"].get("lang") != "python"]
     targets = exploitable if all_findings else exploitable[:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": []}
     if not targets:

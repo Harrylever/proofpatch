@@ -1,0 +1,541 @@
+"""Step 2 for Python: Tree-sitter map of FastAPI and Flask apps into the same candidate paths the
+JavaScript mapper produces, so triage, the report and the page work unchanged.
+
+Routes come from decorators on an app or router whose origin is known (`FastAPI()`,
+`APIRouter(prefix=...)`, `Flask(__name__)`, `Blueprint(..., url_prefix=...)`), joined with
+`include_router(..., prefix=...)` / `register_blueprint(..., url_prefix=...)`. Request input is
+FastAPI handler parameters (typed int/float/bool/UUID/date are coerced by FastAPI, so they are safe,
+like NestJS's ParseIntPipe), `Request` objects, Flask's `request.args/form/json/...` and view
+arguments (`<int:id>` is coerced). Risky calls are SQL `execute`/`text()`, `os.system` and
+`subprocess` with a command string, `eval`/`exec`, file paths (`open`, `FileResponse`,
+`send_file`) and Mongo `$where`. One hop into a function in the same file or an imported module is
+followed, because that is where `crud.get_user(db, x)` queries live. Python apps are mapped and
+triaged; the sandbox only runs Node apps, so their findings stay "found, not yet proven".
+"""
+import posixpath
+
+import tree_sitter_python as tspy
+from tree_sitter import Language, Node, Parser
+
+PY = Parser(Language(tspy.language()))
+ROUTE_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
+SAFE_TYPES = {"int", "float", "bool", "UUID", "uuid.UUID", "date", "datetime", "Decimal", "EmailStr"}
+NOT_INPUT_TYPES = {"Request", "Response", "BackgroundTasks", "WebSocket", "HTTPConnection"}
+SAFE_CONVERTERS = {"int", "float", "uuid"}  # Flask <int:id>
+FLASK_INPUT = ("request.args", "request.form", "request.values", "request.json", "request.get_json",
+               "request.data", "request.cookies", "request.headers", "request.files")
+SHELL_CALLS = {"os.system", "os.popen", "subprocess.run", "subprocess.call", "subprocess.Popen",
+               "subprocess.check_output", "subprocess.check_call", "commands.getoutput"}
+PATH_CALLS = {"open", "FileResponse", "send_file", "os.remove", "os.unlink", "shutil.rmtree"}
+SQL_METHODS = {"execute", "executescript", "executemany", "raw"}
+
+
+def _t(n: Node) -> str:
+    return n.text.decode("utf8", "replace")
+
+
+def _walk(n: Node):
+    """Pre-order traversal with an explicit stack: deeply nested code must not hit the recursion limit."""
+    stack = [n]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        stack.extend(reversed(cur.children))
+
+
+def _line(n: Node) -> int:
+    return n.start_point[0] + 1
+
+
+def _str(n: Node | None) -> str | None:
+    """A plain string literal's value; None for f-strings with interpolation or anything else."""
+    if n is None or n.type != "string" or any(c.type == "interpolation" for c in n.children):
+        return None
+    return "".join(_t(c) for c in n.children if c.type == "string_content")
+
+
+def _kwarg(call: Node, name: str) -> Node | None:
+    args = call.child_by_field_name("arguments")
+    for a in (args.named_children if args is not None else []):
+        if a.type == "keyword_argument" and _t(a.child_by_field_name("name")) == name:
+            return a.child_by_field_name("value")
+    return None
+
+
+def _pos(call: Node, i: int = 0) -> Node | None:
+    args = call.child_by_field_name("arguments")
+    pos = [a for a in (args.named_children if args is not None else []) if a.type != "keyword_argument"]
+    return pos[i] if len(pos) > i else None
+
+
+def _join(*parts: str) -> str:
+    segs = [p.strip("/") for p in parts if p and p.strip("/")]
+    return "/" + "/".join(segs) if segs else "/"
+
+
+class _File:
+    def __init__(self, rel: str, code: bytes):
+        self.rel, self.root = rel, PY.parse(code).root_node
+        self.modules: dict[str, str] = {}               # local name -> dotted module ("crud" -> "app.crud")
+        self.from_names: dict[str, tuple[str, str]] = {}  # local name -> (module, name)
+        self.funcs: dict[str, Node] = {}                # module-level function name -> def
+        self.objs: dict[str, tuple[str, str]] = {}      # var -> (kind, own prefix)  kind: fastapi|router|flask|blueprint
+        for n in self.root.named_children:
+            if n.type == "import_statement":
+                for d in n.named_children:
+                    if d.type == "dotted_name":
+                        self.modules[_t(d).split(".")[0]] = _t(d).split(".")[0]
+                    elif d.type == "aliased_import":
+                        self.modules[_t(d.child_by_field_name("alias"))] = _t(d.child_by_field_name("name"))
+            elif n.type == "import_from_statement":
+                mod = n.child_by_field_name("module_name")
+                base = self._absolute(_t(mod)) if mod is not None else ""
+                for d in n.named_children[1:]:
+                    nm, alias = (d, d) if d.type == "dotted_name" else (
+                        d.child_by_field_name("name"), d.child_by_field_name("alias"))
+                    if nm is None:
+                        continue
+                    local = _t(alias)
+                    # `from app import crud` may import a module or a name: record both readings
+                    self.from_names[local] = (base, _t(nm))
+                    self.modules.setdefault(local, f"{base}.{_t(nm)}".strip("."))
+            elif n.type == "function_definition":
+                self.funcs[_t(n.child_by_field_name("name"))] = n
+            elif n.type == "decorated_definition":
+                d = n.child_by_field_name("definition")
+                if d is not None and d.type == "function_definition":
+                    self.funcs[_t(d.child_by_field_name("name"))] = d
+            elif n.type == "expression_statement" and n.named_children and n.named_children[0].type == "assignment":
+                a = n.named_children[0]
+                left, right = a.child_by_field_name("left"), a.child_by_field_name("right")
+                if left is not None and right is not None and left.type == "identifier" and right.type == "call":
+                    ctor = _t(right.child_by_field_name("function")).split(".")[-1]
+                    if ctor == "FastAPI":
+                        self.objs[_t(left)] = ("fastapi", "")
+                    elif ctor == "APIRouter":
+                        self.objs[_t(left)] = ("router", _str(_kwarg(right, "prefix")) or "")
+                    elif ctor == "Flask":
+                        self.objs[_t(left)] = ("flask", "")
+                    elif ctor == "Blueprint":
+                        self.objs[_t(left)] = ("blueprint", _str(_kwarg(right, "url_prefix")) or "")
+
+    def _absolute(self, mod: str) -> str:
+        """`.crud` from app/routers/items.py -> app.routers.crud; `..x` goes one package up."""
+        if not mod.startswith("."):
+            return mod
+        dots = len(mod) - len(mod.lstrip("."))
+        pkg = posixpath.dirname(self.rel).split("/") if posixpath.dirname(self.rel) else []
+        pkg = pkg[: len(pkg) - (dots - 1)] if dots > 1 else pkg
+        rest = mod.lstrip(".")
+        return ".".join([p for p in pkg if p] + ([rest] if rest else []))
+
+
+class _Repo:
+    def __init__(self, sources: dict[str, bytes]):
+        self.files = {rel: _File(rel, code) for rel, code in sources.items() if rel.endswith(".py")}
+        # string constants by name, from module level and class bodies (FastAPI keeps route prefixes in
+        # a Settings class: `API_V1_STR: str = "/api/v1"`); a name with two different values is ambiguous
+        found: dict[str, set[str]] = {}
+        self.file_consts: dict[str, dict[str, str]] = {}
+        for rel, f in self.files.items():
+            local: dict[str, str] = {}
+            for n in _walk(f.root):
+                if n.type != "assignment":
+                    continue
+                left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+                val = _str(right)
+                if left is not None and left.type == "identifier" and val is not None:
+                    local.setdefault(_t(left), val)
+                    found.setdefault(_t(left), set()).add(val)
+            self.file_consts[rel] = local
+        self.consts = {k: next(iter(v)) for k, v in found.items() if len(v) == 1}  # unambiguous fallback
+
+    def _const_in(self, dotted: str, name: str) -> str | None:
+        target = self.module_file(dotted)
+        return self.file_consts.get(target, {}).get(name) if target else None
+
+    def string(self, rel: str, n: Node | None) -> str | None:
+        """A literal, or a constant it names, looked up where the name comes from: this module, the
+        module it was imported from (`from app.config import PREFIX`), or the module an attribute's
+        base names (`settings.API_V1_STR`); a repo-wide name is used only when it is unambiguous."""
+        if n is None:
+            return None
+        lit = _str(n)
+        if lit is not None:
+            return lit
+        f = self.files[rel]
+        if n.type == "identifier":
+            name = _t(n)
+            if name in self.file_consts.get(rel, {}):
+                return self.file_consts[rel][name]
+            if name in f.from_names:
+                mod, real = f.from_names[name]
+                hit = self._const_in(mod, real)
+                if hit is not None:
+                    return hit
+            return self.consts.get(name)
+        if n.type == "attribute":
+            base, attr = n.child_by_field_name("object"), _t(n.child_by_field_name("attribute"))
+            if base is not None and base.type == "identifier":
+                b = _t(base)
+                for mod in ([f.from_names[b][0]] if b in f.from_names else []) + (
+                        [f.modules[b]] if b in f.modules else []):
+                    hit = self._const_in(mod, attr)
+                    if hit is not None:
+                        return hit
+            return self.consts.get(attr)
+        return None
+
+    def module_file(self, dotted: str) -> str | None:
+        path = dotted.replace(".", "/")
+        for cand in (f"{path}.py", f"{path}/__init__.py"):
+            if cand in self.files:
+                return cand
+        return None
+
+    def obj(self, rel: str, expr: Node) -> tuple[str, str] | None:
+        """(file, var) of an app/router an expression names: `router`, `items.router`."""
+        f = self.files[rel]
+        if expr.type == "identifier":
+            name = _t(expr)
+            if name in f.objs:
+                return rel, name
+            if name in f.from_names:
+                mod, real = f.from_names[name]
+                target = self.module_file(mod)
+                if target and real in self.files[target].objs:
+                    return target, real
+            return None
+        if expr.type == "attribute":
+            base, attr = expr.child_by_field_name("object"), _t(expr.child_by_field_name("attribute"))
+            if base is not None and base.type == "identifier" and _t(base) in f.modules:
+                target = self.module_file(f.modules[_t(base)])
+                if target and attr in self.files[target].objs:
+                    return target, attr
+        return None
+
+    def func(self, rel: str, callee: Node) -> tuple[str, Node, str] | None:
+        """(file, def, label) for `helper(...)`, `crud.get_user(...)` or an imported function."""
+        f = self.files[rel]
+        if callee.type == "identifier":
+            name = _t(callee)
+            if name in f.funcs:
+                return rel, f.funcs[name], name
+            if name in f.from_names:
+                mod, real = f.from_names[name]
+                target = self.module_file(mod)
+                if target and real in self.files[target].funcs:
+                    return target, self.files[target].funcs[real], name
+        elif callee.type == "attribute":
+            base, attr = callee.child_by_field_name("object"), _t(callee.child_by_field_name("attribute"))
+            if base is not None and base.type == "identifier" and _t(base) in f.modules:
+                target = self.module_file(f.modules[_t(base)])
+                if target and attr in self.files[target].funcs:
+                    return target, self.files[target].funcs[attr], f"{_t(base)}.{attr}"
+        return None
+
+    def mounts(self) -> dict[tuple[str, str], list[tuple[tuple[str, str] | None, str, bool]]]:
+        """child -> [(parent, prefix, replaces own prefix)], one per include (a router can be mounted
+        twice). include_router prepends its prefix; register_blueprint's url_prefix replaces the
+        blueprint's own."""
+        out: dict = {}
+        for rel, f in self.files.items():
+            for n in _walk(f.root):
+                if n.type != "call":
+                    continue
+                fn = n.child_by_field_name("function")
+                if fn is None or fn.type != "attribute":
+                    continue
+                method = _t(fn.child_by_field_name("attribute"))
+                if method not in {"include_router", "register_blueprint"}:
+                    continue
+                child_expr = _pos(n, 0)
+                child = self.obj(rel, child_expr) if child_expr is not None else None
+                parent = self.obj(rel, fn.child_by_field_name("object"))
+                if child is None:
+                    continue
+                key = "prefix" if method == "include_router" else "url_prefix"
+                out.setdefault(child, []).append(
+                    (parent, self.string(rel, _kwarg(n, key)) or "",
+                     method == "register_blueprint" and _kwarg(n, key) is not None))
+        return out
+
+    def full_prefixes(self, obj: tuple[str, str], mounts: dict, depth: int = 0) -> list[str]:
+        """Every URL prefix the object is reachable under."""
+        own = self.files[obj[0]].objs[obj[1]][1]
+        if obj not in mounts or depth > 8:
+            return [own]
+        out: list[str] = []
+        for parent, prefix, replaces in mounts[obj]:
+            ups = self.full_prefixes(parent, mounts, depth + 1) if parent is not None else [""]
+            out += [_join(up, prefix) if replaces else _join(up, prefix, own) for up in ups]
+        return list(dict.fromkeys(out))
+
+
+# ---------- request input and taint ----------
+
+def _params(fn: Node) -> list[tuple[str, str | None, Node | None, Node]]:
+    """(name, type, default, node) for each parameter."""
+    out = []
+    params = fn.child_by_field_name("parameters")
+    for p in (params.named_children if params is not None else []):
+        if p.type == "identifier":
+            out.append((_t(p), None, None, p))
+        elif p.type in {"typed_parameter", "typed_default_parameter", "default_parameter"}:
+            name = p.child_by_field_name("name") or next((c for c in p.named_children if c.type == "identifier"), None)
+            typ = p.child_by_field_name("type")
+            out.append((_t(name) if name is not None else "", _t(typ) if typ is not None else None,
+                        p.child_by_field_name("value"), p))
+    return out
+
+
+def _flask_view_args(path: str) -> dict[str, bool]:
+    """`/x/<int:id>/<name>` -> {'id': safe, 'name': tainted}."""
+    out = {}
+    for seg in path.split("<")[1:]:
+        inner = seg.split(">", 1)[0]
+        conv, _, name = inner.rpartition(":")
+        out[name] = conv in SAFE_CONVERTERS
+    return out
+
+
+def _handler_inputs(fn: Node, rel: str, framework: str, path: str) -> tuple[dict[str, str], set[str]]:
+    """(tainted names -> origin label, request-object names)."""
+    tainted: dict[str, str] = {}
+    req_objs: set[str] = set()
+    view = _flask_view_args(path) if framework in {"flask", "blueprint"} else {}
+    for name, typ, default, node in _params(fn):
+        if name in {"self", "cls"}:
+            continue
+        if typ in NOT_INPUT_TYPES or (typ and typ.split(".")[-1] in NOT_INPUT_TYPES):
+            if typ and typ.split(".")[-1] in {"Request", "WebSocket", "HTTPConnection"}:
+                req_objs.add(name)
+            continue
+        if default is not None and default.type == "call" and _t(default.child_by_field_name("function")) == "Depends":
+            continue  # a dependency (db session, current user), not request input
+        if framework in {"flask", "blueprint"}:
+            if name in view and not view[name]:
+                tainted[name] = f"<{name}> path argument ({rel}:{_line(node)})"
+            continue
+        if typ and (typ in SAFE_TYPES or typ.split("[")[0] in {"Literal"}):
+            continue  # FastAPI converts and validates: a number or bool cannot carry a payload
+        tainted[name] = f"{name}{': ' + typ if typ else ''} parameter ({rel}:{_line(node)})"
+    return tainted, req_objs
+
+
+def _expr_taint(n: Node | None, tainted: dict[str, str], req_objs: set[str], where: str) -> str | None:
+    """Where request input enters `n`, or None. Iterative (an explicit stack, children left to right),
+    so deeply nested expressions cannot hit the recursion limit."""
+    stack = [n] if n is not None else []
+    while stack:
+        cur = stack.pop()
+        if cur.type == "identifier":
+            if tainted.get(_t(cur)):
+                return tainted[_t(cur)]
+            continue
+        text = _t(cur)
+        if cur.type in {"attribute", "call", "subscript", "await"}:
+            for p in FLASK_INPUT:
+                if text == p or text.startswith((p + ".", p + "(", p + "[")):
+                    return f"{p} ({where}:{_line(cur)})"
+            base = cur
+            while base.type in {"attribute", "call", "subscript", "await"}:
+                nxt = (base.child_by_field_name("object") or base.child_by_field_name("function")
+                       or base.child_by_field_name("value")
+                       or (base.named_children[0] if base.named_children else None))
+                if nxt is None or nxt is base:
+                    break
+                base = nxt
+            if base.type == "identifier" and _t(base) in req_objs:
+                return f"{text.split('(')[0]} ({where}:{_line(cur)})"
+            if base.type == "identifier" and _t(base) in tainted and cur.type != "call":
+                return tainted[_t(base)]
+        if cur.type in {"string", "integer", "float", "true", "false", "none"} and not any(
+                c.type == "interpolation" for c in cur.children):
+            continue
+        stack.extend(reversed(cur.named_children))
+    return None
+
+
+def _taint(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str) -> dict[str, str]:
+    out = dict(tainted)
+    for _ in range(4):
+        before = dict(out)
+        for n in _walk(fn):
+            if n.type != "assignment":
+                continue
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            hit = _expr_taint(right, out, req_objs, where)
+            if not hit or left is None:
+                continue
+            names = [left] if left.type == "identifier" else [c for c in _walk(left) if c.type == "identifier"]
+            for nm in names:
+                out.setdefault(_t(nm), f"{hit} -> {_t(nm)} ({where}:{_line(n)})")
+        if out == before:
+            break
+    return out
+
+
+# ---------- risky calls ----------
+
+def _dynamic(n: Node | None, fn: Node, seen: set[str] | None = None) -> bool:
+    """f-string with an interpolation, `+`/`%` building, `.format(...)`, or a name assigned one.
+    `seen` stops alias cycles (`a = b`, `b = a`)."""
+    if n is None:
+        return False
+    for c in _walk(n):
+        if c.type == "interpolation":
+            return True
+        if c.type == "binary_operator" and any(ch.type in {"+", "%"} for ch in c.children):
+            return True
+        if c.type == "call" and _t(c.child_by_field_name("function")).endswith(".format"):
+            return True
+    if n.type == "identifier":
+        seen = set() if seen is None else seen
+        if _t(n) in seen:
+            return False
+        seen.add(_t(n))
+        for a in _walk(fn):
+            if a.type == "assignment" and _t(a.child_by_field_name("left")) == _t(n) and \
+                    _dynamic(a.child_by_field_name("right"), fn, seen):
+                return True
+    return False
+
+
+def _classify(call: Node) -> tuple[str, str, Node | None] | None:
+    """(kind, label, the argument that forms the query/command/path)."""
+    fn = call.child_by_field_name("function")
+    if fn is None:
+        return None
+    name = _t(fn)
+    first = _pos(call, 0)
+    if name in SHELL_CALLS:
+        if name.startswith("subprocess.") and first is not None and first.type == "list" \
+                and _t(_kwarg(call, "shell") or call).strip() != "True":
+            return None  # an argument list without shell=True is not a shell string
+        return "shell", name, first
+    if name in {"eval", "exec"}:
+        return "eval", name, first
+    if name in PATH_CALLS or name.split(".")[-1] in {"FileResponse", "send_file"}:
+        return "path", name, first or _kwarg(call, "path")
+    if name.split(".")[-1] == "text" and first is not None:
+        return "sql", name, first
+    if fn.type == "attribute" and _t(fn.child_by_field_name("attribute")) in SQL_METHODS:
+        label = name if len(name) < 40 else _t(fn.child_by_field_name("attribute"))
+        return "sql", label, first
+    return None
+
+
+def _sinks(fn: Node, rel: str, tainted: dict[str, str], req_objs: set[str]):
+    from .mapper import Sink  # the same Sink the JS mapper uses
+    out = []
+    for n in _walk(fn):
+        if n.type == "pair" and _str(n.child_by_field_name("key")) == "$where":
+            val = n.child_by_field_name("value")
+            hit = _expr_taint(val, tainted, req_objs, rel)
+            out.append(Sink("nosql", "$where", _line(n), _dynamic(val, fn), rel, tainted=bool(hit), trace=hit or ""))
+            continue
+        if n.type != "call":
+            continue
+        cls = _classify(n)
+        if not cls:
+            continue
+        kind, label, payload = cls
+        hit = _expr_taint(payload, tainted, req_objs, rel)
+        dynamic = _dynamic(payload, fn) or (kind == "eval" and payload is not None and payload.type != "string")
+        if not dynamic and not hit:
+            continue  # a literal query with bound parameters, a fixed command or path: nothing to inject
+        out.append(Sink(kind, label, _line(n), dynamic, rel, tainted=bool(hit), trace=hit or ""))
+    return out
+
+
+# ---------- routes and paths ----------
+
+def map_python(sources: dict[str, bytes]) -> list:
+    from .mapper import Path_, Source
+    repo = _Repo(sources)
+    mounts = repo.mounts()
+    paths: list = []
+    for rel, f in repo.files.items():
+        for n in _walk(f.root):
+            if n.type != "decorated_definition":
+                continue
+            fn = n.child_by_field_name("definition")
+            if fn is None or fn.type != "function_definition":
+                continue
+            for d in (c for c in n.children if c.type == "decorator"):
+                call = d.named_children[0] if d.named_children else None
+                if call is None or call.type != "call":
+                    continue
+                target = call.child_by_field_name("function")
+                if target is None or target.type != "attribute":
+                    continue
+                verb = _t(target.child_by_field_name("attribute"))
+                obj = repo.obj(rel, target.child_by_field_name("object"))
+                if obj is None or (verb not in ROUTE_METHODS and verb != "route"):
+                    continue
+                kind = repo.files[obj[0]].objs[obj[1]][0]
+                path = _str(_pos(call, 0)) or _str(_kwarg(call, "path")) or "<dynamic>"
+                if verb == "route":
+                    methods_node = _kwarg(call, "methods")
+                    methods = [_str(m) for m in methods_node.named_children] if methods_node is not None \
+                        and methods_node.type == "list" else ["GET"]
+                    methods = [m.upper() for m in methods if m]
+                else:
+                    methods = [verb.upper()]
+                for prefix in repo.full_prefixes(obj, mounts):
+                    paths += _paths_for(repo, rel, fn, kind, path, _join(prefix, path), methods, Path_, Source)
+    return paths
+
+
+def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str, methods: list[str],
+               Path_, Source) -> list:
+    inputs, req_objs = _handler_inputs(fn, rel, kind, path)
+    tainted = _taint(fn, inputs, req_objs, rel)
+    sources = [Source(label.split(" (")[0], _line(fn)) for label in inputs.values()]
+    if req_objs or any(_expr_taint(c, {}, set(), rel) for c in _walk(fn) if c.type in {"attribute", "call"}):
+        sources += [Source(f"{name} (request)", _line(fn)) for name in sorted(req_objs)]
+        if kind in {"flask", "blueprint"}:
+            sources += [Source(p, _line(fn)) for p in FLASK_INPUT if p in _t(fn)]
+    if not sources:
+        return []
+    snippet = _t(fn)
+    candidates = [("", rel, s, snippet) for s in _sinks(fn, rel, tainted, req_objs)]
+    # one hop: a function in this file or an imported module (crud.find_items(q))
+    for c in _walk(fn):
+        if c.type != "call":
+            continue
+        callee = c.child_by_field_name("function")
+        hop = repo.func(rel, callee) if callee is not None else None
+        if hop is None or hop[1] is fn:
+            continue
+        hfile, hdef, label = hop
+        initial: dict[str, str] = {}
+        hop_reqs: set[str] = set()
+        params = [p[0] for p in _params(hdef) if p[0] not in {"self", "cls"}]
+        args = c.child_by_field_name("arguments")
+        bound: list[tuple[str, Node]] = []  # (callee parameter, argument) for positional and keyword args
+        pos = [a for a in (args.named_children if args is not None else []) if a.type != "keyword_argument"]
+        bound += [(params[i], a) for i, a in enumerate(pos) if i < len(params)]
+        for a in (args.named_children if args is not None else []):
+            if a.type == "keyword_argument":
+                name, value = _t(a.child_by_field_name("name")), a.child_by_field_name("value")
+                if name in params and value is not None:
+                    bound.append((name, value))
+        for pname, a in bound:
+            if a.type == "identifier" and _t(a) in req_objs:
+                hop_reqs.add(pname)  # the Request object itself crosses the hop
+                continue
+            hit = _expr_taint(a, tainted, req_objs, rel)
+            if hit:
+                initial[pname] = f"{hit} -> {pname} ({rel}:{_line(c)})"
+        htaint = _taint(hdef, initial, hop_reqs, hfile)
+        hsnip = f"# route handler ({rel}) calls:\n{_t(c)}\n\n# --- {label} is defined in {hfile} ---\n{_t(hdef)}"
+        candidates += [(label, hfile, s, hsnip) for s in _sinks(hdef, hfile, htaint, hop_reqs)]
+    out = []
+    for method in methods:
+        for i, (via, sfile, s, snip) in enumerate(candidates):
+            out.append(Path_(id=f"{method} {full}:{sfile}:{s.line}:{i}", file=rel, route=full, method=method,
+                             handler_line=_line(fn), sources=sources, sink=s, route_file=rel, via=via,
+                             snippet=snip, lang="python"))
+    return out
