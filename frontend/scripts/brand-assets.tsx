@@ -5,11 +5,12 @@
 
 import { readFile, writeFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import satori from "satori"
 import { Resvg } from "@resvg/resvg-js"
 import { BRAND, MARK_PATHS, MARK_VIEWBOX, markSvg } from "../src/lib/brand"
 
-const root = join(import.meta.dir, "..")
+const root = fileURLToPath(new URL("..", import.meta.url))
 const out = (p: string) => join(root, p)
 const semibold = await readFile(out("src/assets/fonts/Geist-SemiBold.ttf"))
 

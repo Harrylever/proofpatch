@@ -55,9 +55,9 @@ A visitor's repo would run its own build steps (`npm install` scripts, its Docke
        reverse_proxy 127.0.0.1:8000
    }
    ```
-7. Build the page with the worker's address, on Vercel or anywhere:
+7. Build the page with the worker's address and its own public address (for share cards and the sitemap), on Vercel or anywhere:
    ```bash
-   NEXT_PUBLIC_WORKER_URL=https://worker.example.com bun run build
+   NEXT_PUBLIC_WORKER_URL=https://worker.example.com NEXT_PUBLIC_SITE_URL=https://proofpatch.example.com bun run build
    ```
 
 ## Alternative: a Railway Sandbox instead of a VM

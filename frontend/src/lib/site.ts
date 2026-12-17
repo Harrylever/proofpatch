@@ -21,3 +21,26 @@ export const SITE_KEYWORDS = [
   "open-weight models",
 ]
 export const REPO_URL = "https://github.com/Harrylever/proofpatch"
+
+export const SITE_TITLE = `${SITE_NAME}: find a flaw, prove it, fix it, and prove the fix`
+
+/** The generic share card. Run links swap in /og?run=<id>. */
+export const OG_IMAGE = { url: "/og", width: 1200, height: 630, alt: `${SITE_NAME}: ${SITE_TAGLINE}` }
+
+// Metadata merges shallowly: a page that sets openGraph or twitter replaces the layout's whole
+// object, so pages spread these and override only what changes.
+export const SITE_OPEN_GRAPH = {
+  type: "website" as const,
+  siteName: SITE_NAME,
+  locale: "en_US",
+  url: "/",
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
+  images: [OG_IMAGE],
+}
+export const SITE_TWITTER = {
+  card: "summary_large_image" as const,
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
+  images: [OG_IMAGE],
+}
