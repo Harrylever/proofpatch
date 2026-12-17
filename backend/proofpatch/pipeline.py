@@ -192,7 +192,9 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     `all_findings` (a benchmark count), try every exploitable finding and record each proof in
     `proven_all`. With `patch`, fix the first proof while the original app is still up (its
     normal-use check is validated there)."""
-    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]]
+    # the sandbox runs Node apps: in a mixed repo, Python leads stay "found, not yet proven" and are
+    # neither counted against `top` nor fired at the Node app
+    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"] and f["path"].get("lang") != "python"]
     targets = exploitable if all_findings else exploitable[:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": []}
     if not targets:

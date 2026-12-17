@@ -95,3 +95,89 @@ def test_prefix_from_a_settings_constant_resolves():
                          b"@router.get('/run')\ndef run(cmd: str):\n    os.system(cmd)\n",
     }
     assert [p.route for p in map_python(files)] == ["/api/v1/tools/run"]
+
+
+# --- CodeRabbit round on PR #19 ----------------------------------------------------------------
+
+def test_mixed_repo_sends_only_js_findings_to_the_sandbox(tmp_path, monkeypatch):
+    from proofpatch import pipeline
+    from proofpatch.ingest import IngestResult
+
+    def finding(fid, lang):
+        return {"path": {"id": fid, "lang": lang, "method": "GET", "route": "/x", "file": "x",
+                         "sink": {"kind": "sql", "call": "c", "line": 1, "file": "x"}},
+                "exploitable": True, "parsed": True, "score": 9, "vuln_type": "sql"}
+
+    class FakeSandbox:
+        def __init__(self, *a, **k): ...
+        def __enter__(self): return self
+        def __exit__(self, *a): ...
+
+    tried = []
+    monkeypatch.setattr(pipeline, "Sandbox", FakeSandbox)
+    monkeypatch.setattr(pipeline, "copy_source", lambda root, dest: root)
+    monkeypatch.setattr(pipeline, "prove", lambda f, *a, **k: tried.append(f["path"]["id"]) or {
+        "finding_id": f["path"]["id"], "confirmed": False, "proof": None, "attempts": []})
+    ing = IngestResult(root=tmp_path, files=[], truncated=False)
+    pipeline.run_exploits([finding("PY", "python"), finding("JS", "js")], ing, object(), tmp_path / "r", top=1)
+    assert tried == ["JS"]  # the Python lead is not counted against top and never reaches the Node sandbox
+
+
+def test_python_only_report_says_found_not_yet_proven():
+    from proofpatch.report import build_facts
+    facts = build_facts({"source": "s", "files": 1, "candidates": 1, "triaged": 0, "findings": [], "mode": "full",
+                         "exploit": {"mode": "reason", "sandbox": None, "planned": [], "tried": [], "proven": None}})
+    assert facts["mode"] == "reason"
+
+
+def test_deeply_nested_code_does_not_hit_the_recursion_limit():
+    from proofpatch.pymapper import map_python
+    body = "x = " + "(" * 1500 + "1" + ")" * 1500 + "\n"
+    src = (b"import os\nfrom fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/r')\ndef r(cmd: str):\n    "
+           + body.encode() + b"    os.system(cmd)\n")
+    assert [p.route for p in map_python({"main.py": src})] == ["/r"]
+
+
+def test_cyclic_aliases_terminate():
+    from proofpatch.pymapper import map_python
+    src = (b"import os\nfrom fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/c')\ndef c(q: str):\n"
+           b"    a = b\n    b = a\n    os.system(a)\n    os.system(q)\n")
+    assert [p.sink.tainted for p in map_python({"main.py": src})] == [True]
+
+
+def test_one_hop_carries_keyword_arguments_and_request_objects():
+    from proofpatch.pymapper import map_python
+    files = {
+        "app/main.py": b"from fastapi import FastAPI, Request\nfrom app import crud\napp = FastAPI()\n\n"
+                       b"@app.get('/kw')\ndef kw(q: str):\n    return crud.find(term=q)\n\n"
+                       b"@app.get('/req')\nasync def req(request: Request):\n    return crud.from_request(request)\n",
+        "app/crud.py": b"import sqlite3\nconn = sqlite3.connect(':memory:')\n\n"
+                       b"def find(term):\n    return conn.execute('SELECT ' + term)\n\n"
+                       b"def from_request(r):\n    return conn.execute('SELECT ' + r.query_params.get('x'))\n",
+    }
+    got = {p.route: p.sink.tainted for p in map_python(files)}
+    assert got == {"/kw": True, "/req": True}
+
+
+def test_router_included_twice_gets_both_prefixes():
+    from proofpatch.pymapper import map_python
+    files = {
+        "main.py": b"from fastapi import FastAPI\nimport routes\napp = FastAPI()\n"
+                   b"app.include_router(routes.router, prefix='/v1')\napp.include_router(routes.router, prefix='/v2')\n",
+        "routes.py": b"import os\nfrom fastapi import APIRouter\nrouter = APIRouter()\n\n"
+                     b"@router.get('/run')\ndef run(cmd: str):\n    os.system(cmd)\n",
+    }
+    assert sorted(p.route for p in map_python(files)) == ["/v1/run", "/v2/run"]
+
+
+def test_same_named_constants_resolve_from_the_imported_module():
+    from proofpatch.pymapper import map_python
+    files = {
+        "app/config.py": b"PREFIX = '/api'\n",
+        "worker/config.py": b"PREFIX = '/internal'\n",
+        "app/main.py": b"from fastapi import FastAPI\nfrom app.config import PREFIX\nfrom app import routes\n"
+                       b"app = FastAPI()\napp.include_router(routes.router, prefix=PREFIX)\n",
+        "app/routes.py": b"import os\nfrom fastapi import APIRouter\nrouter = APIRouter()\n\n"
+                         b"@router.get('/run')\ndef run(cmd: str):\n    os.system(cmd)\n",
+    }
+    assert [p.route for p in map_python(files)] == ["/api/run"]

@@ -35,9 +35,12 @@ def _t(n: Node) -> str:
 
 
 def _walk(n: Node):
-    yield n
-    for c in n.children:
-        yield from _walk(c)
+    """Pre-order traversal with an explicit stack: deeply nested code must not hit the recursion limit."""
+    stack = [n]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        stack.extend(reversed(cur.children))
 
 
 def _line(n: Node) -> int:
@@ -133,27 +136,54 @@ class _Repo:
         # string constants by name, from module level and class bodies (FastAPI keeps route prefixes in
         # a Settings class: `API_V1_STR: str = "/api/v1"`); a name with two different values is ambiguous
         found: dict[str, set[str]] = {}
-        for f in self.files.values():
+        self.file_consts: dict[str, dict[str, str]] = {}
+        for rel, f in self.files.items():
+            local: dict[str, str] = {}
             for n in _walk(f.root):
                 if n.type != "assignment":
                     continue
                 left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
                 val = _str(right)
                 if left is not None and left.type == "identifier" and val is not None:
+                    local.setdefault(_t(left), val)
                     found.setdefault(_t(left), set()).add(val)
-        self.consts = {k: next(iter(v)) for k, v in found.items() if len(v) == 1}
+            self.file_consts[rel] = local
+        self.consts = {k: next(iter(v)) for k, v in found.items() if len(v) == 1}  # unambiguous fallback
 
-    def string(self, n: Node | None) -> str | None:
-        """A literal, or a constant it names (`API_PREFIX`, `settings.API_V1_STR`)."""
+    def _const_in(self, dotted: str, name: str) -> str | None:
+        target = self.module_file(dotted)
+        return self.file_consts.get(target, {}).get(name) if target else None
+
+    def string(self, rel: str, n: Node | None) -> str | None:
+        """A literal, or a constant it names, looked up where the name comes from: this module, the
+        module it was imported from (`from app.config import PREFIX`), or the module an attribute's
+        base names (`settings.API_V1_STR`); a repo-wide name is used only when it is unambiguous."""
         if n is None:
             return None
         lit = _str(n)
         if lit is not None:
             return lit
+        f = self.files[rel]
         if n.type == "identifier":
-            return self.consts.get(_t(n))
+            name = _t(n)
+            if name in self.file_consts.get(rel, {}):
+                return self.file_consts[rel][name]
+            if name in f.from_names:
+                mod, real = f.from_names[name]
+                hit = self._const_in(mod, real)
+                if hit is not None:
+                    return hit
+            return self.consts.get(name)
         if n.type == "attribute":
-            return self.consts.get(_t(n.child_by_field_name("attribute")))
+            base, attr = n.child_by_field_name("object"), _t(n.child_by_field_name("attribute"))
+            if base is not None and base.type == "identifier":
+                b = _t(base)
+                for mod in ([f.from_names[b][0]] if b in f.from_names else []) + (
+                        [f.modules[b]] if b in f.modules else []):
+                    hit = self._const_in(mod, attr)
+                    if hit is not None:
+                        return hit
+            return self.consts.get(attr)
         return None
 
     def module_file(self, dotted: str) -> str | None:
@@ -204,9 +234,10 @@ class _Repo:
                     return target, self.files[target].funcs[attr], f"{_t(base)}.{attr}"
         return None
 
-    def mounts(self) -> dict[tuple[str, str], tuple[tuple[str, str] | None, str, bool]]:
-        """child -> (parent, prefix, replaces own prefix). include_router prepends its prefix;
-        register_blueprint's url_prefix replaces the blueprint's own."""
+    def mounts(self) -> dict[tuple[str, str], list[tuple[tuple[str, str] | None, str, bool]]]:
+        """child -> [(parent, prefix, replaces own prefix)], one per include (a router can be mounted
+        twice). include_router prepends its prefix; register_blueprint's url_prefix replaces the
+        blueprint's own."""
         out: dict = {}
         for rel, f in self.files.items():
             for n in _walk(f.root):
@@ -224,17 +255,21 @@ class _Repo:
                 if child is None:
                     continue
                 key = "prefix" if method == "include_router" else "url_prefix"
-                out[child] = (parent, self.string(_kwarg(n, key)) or "", method == "register_blueprint"
-                              and _kwarg(n, key) is not None)
+                out.setdefault(child, []).append(
+                    (parent, self.string(rel, _kwarg(n, key)) or "",
+                     method == "register_blueprint" and _kwarg(n, key) is not None))
         return out
 
-    def full_prefix(self, obj: tuple[str, str], mounts: dict, depth: int = 0) -> str:
+    def full_prefixes(self, obj: tuple[str, str], mounts: dict, depth: int = 0) -> list[str]:
+        """Every URL prefix the object is reachable under."""
         own = self.files[obj[0]].objs[obj[1]][1]
         if obj not in mounts or depth > 8:
-            return own
-        parent, prefix, replaces = mounts[obj]
-        up = self.full_prefix(parent, mounts, depth + 1) if parent is not None else ""
-        return _join(up, prefix) if replaces else _join(up, prefix, own)
+            return [own]
+        out: list[str] = []
+        for parent, prefix, replaces in mounts[obj]:
+            ups = self.full_prefixes(parent, mounts, depth + 1) if parent is not None else [""]
+            out += [_join(up, prefix) if replaces else _join(up, prefix, own) for up in ups]
+        return list(dict.fromkeys(out))
 
 
 # ---------- request input and taint ----------
@@ -289,33 +324,36 @@ def _handler_inputs(fn: Node, rel: str, framework: str, path: str) -> tuple[dict
 
 
 def _expr_taint(n: Node | None, tainted: dict[str, str], req_objs: set[str], where: str) -> str | None:
-    if n is None:
-        return None
-    if n.type == "identifier":
-        return tainted.get(_t(n))
-    text = _t(n)
-    if n.type in {"attribute", "call", "subscript", "await"}:
-        for p in FLASK_INPUT:
-            if text == p or text.startswith((p + ".", p + "(", p + "[")):
-                return f"{p} ({where}:{_line(n)})"
-        base = n
-        while base.type in {"attribute", "call", "subscript", "await"}:
-            nxt = (base.child_by_field_name("object") or base.child_by_field_name("function")
-                   or base.child_by_field_name("value") or (base.named_children[0] if base.named_children else None))
-            if nxt is None or nxt is base:
-                break
-            base = nxt
-        if base.type == "identifier" and _t(base) in req_objs:
-            return f"{text.split('(')[0]} ({where}:{_line(n)})"
-        if base.type == "identifier" and _t(base) in tainted and n.type != "call":
-            return tainted[_t(base)]
-    if n.type in {"string", "integer", "float", "true", "false", "none"} and not any(
-            c.type == "interpolation" for c in n.children):
-        return None
-    for c in n.named_children:
-        hit = _expr_taint(c, tainted, req_objs, where)
-        if hit:
-            return hit
+    """Where request input enters `n`, or None. Iterative (an explicit stack, children left to right),
+    so deeply nested expressions cannot hit the recursion limit."""
+    stack = [n] if n is not None else []
+    while stack:
+        cur = stack.pop()
+        if cur.type == "identifier":
+            if tainted.get(_t(cur)):
+                return tainted[_t(cur)]
+            continue
+        text = _t(cur)
+        if cur.type in {"attribute", "call", "subscript", "await"}:
+            for p in FLASK_INPUT:
+                if text == p or text.startswith((p + ".", p + "(", p + "[")):
+                    return f"{p} ({where}:{_line(cur)})"
+            base = cur
+            while base.type in {"attribute", "call", "subscript", "await"}:
+                nxt = (base.child_by_field_name("object") or base.child_by_field_name("function")
+                       or base.child_by_field_name("value")
+                       or (base.named_children[0] if base.named_children else None))
+                if nxt is None or nxt is base:
+                    break
+                base = nxt
+            if base.type == "identifier" and _t(base) in req_objs:
+                return f"{text.split('(')[0]} ({where}:{_line(cur)})"
+            if base.type == "identifier" and _t(base) in tainted and cur.type != "call":
+                return tainted[_t(base)]
+        if cur.type in {"string", "integer", "float", "true", "false", "none"} and not any(
+                c.type == "interpolation" for c in cur.children):
+            continue
+        stack.extend(reversed(cur.named_children))
     return None
 
 
@@ -340,8 +378,9 @@ def _taint(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str) ->
 
 # ---------- risky calls ----------
 
-def _dynamic(n: Node | None, fn: Node) -> bool:
-    """f-string with an interpolation, `+`/`%` building, `.format(...)`, or a name assigned one."""
+def _dynamic(n: Node | None, fn: Node, seen: set[str] | None = None) -> bool:
+    """f-string with an interpolation, `+`/`%` building, `.format(...)`, or a name assigned one.
+    `seen` stops alias cycles (`a = b`, `b = a`)."""
     if n is None:
         return False
     for c in _walk(n):
@@ -352,9 +391,13 @@ def _dynamic(n: Node | None, fn: Node) -> bool:
         if c.type == "call" and _t(c.child_by_field_name("function")).endswith(".format"):
             return True
     if n.type == "identifier":
+        seen = set() if seen is None else seen
+        if _t(n) in seen:
+            return False
+        seen.add(_t(n))
         for a in _walk(fn):
             if a.type == "assignment" and _t(a.child_by_field_name("left")) == _t(n) and \
-                    _dynamic(a.child_by_field_name("right"), fn):
+                    _dynamic(a.child_by_field_name("right"), fn, seen):
                 return True
     return False
 
@@ -440,8 +483,8 @@ def map_python(sources: dict[str, bytes]) -> list:
                     methods = [m.upper() for m in methods if m]
                 else:
                     methods = [verb.upper()]
-                full = _join(repo.full_prefix(obj, mounts), path)
-                paths += _paths_for(repo, rel, fn, kind, path, full, methods, Path_, Source)
+                for prefix in repo.full_prefixes(obj, mounts):
+                    paths += _paths_for(repo, rel, fn, kind, path, _join(prefix, path), methods, Path_, Source)
     return paths
 
 
@@ -468,17 +511,27 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
             continue
         hfile, hdef, label = hop
         initial: dict[str, str] = {}
-        params = [p for p in _params(hdef) if p[0] not in {"self", "cls"}]
+        hop_reqs: set[str] = set()
+        params = [p[0] for p in _params(hdef) if p[0] not in {"self", "cls"}]
         args = c.child_by_field_name("arguments")
+        bound: list[tuple[str, Node]] = []  # (callee parameter, argument) for positional and keyword args
         pos = [a for a in (args.named_children if args is not None else []) if a.type != "keyword_argument"]
-        for i, a in enumerate(pos):
-            if i < len(params):
-                hit = _expr_taint(a, tainted, req_objs, rel)
-                if hit:
-                    initial[params[i][0]] = f"{hit} -> {params[i][0]} ({rel}:{_line(c)})"
-        htaint = _taint(hdef, initial, set(), hfile)
+        bound += [(params[i], a) for i, a in enumerate(pos) if i < len(params)]
+        for a in (args.named_children if args is not None else []):
+            if a.type == "keyword_argument":
+                name, value = _t(a.child_by_field_name("name")), a.child_by_field_name("value")
+                if name in params and value is not None:
+                    bound.append((name, value))
+        for pname, a in bound:
+            if a.type == "identifier" and _t(a) in req_objs:
+                hop_reqs.add(pname)  # the Request object itself crosses the hop
+                continue
+            hit = _expr_taint(a, tainted, req_objs, rel)
+            if hit:
+                initial[pname] = f"{hit} -> {pname} ({rel}:{_line(c)})"
+        htaint = _taint(hdef, initial, hop_reqs, hfile)
         hsnip = f"# route handler ({rel}) calls:\n{_t(c)}\n\n# --- {label} is defined in {hfile} ---\n{_t(hdef)}"
-        candidates += [(label, hfile, s, hsnip) for s in _sinks(hdef, hfile, htaint, set())]
+        candidates += [(label, hfile, s, hsnip) for s in _sinks(hdef, hfile, htaint, hop_reqs)]
     out = []
     for method in methods:
         for i, (via, sfile, s, snip) in enumerate(candidates):
