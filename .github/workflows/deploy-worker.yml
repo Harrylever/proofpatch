@@ -43,12 +43,15 @@ jobs:
       # (the worker defaults are 2 an hour per visitor, 30 a day in total).
       FULL_RUNS_PER_HOUR: ${{ vars.FULL_RUNS_PER_HOUR || '2' }}
     steps:
-      - name: Check the Railway token is set
+      - name: Check the Railway token and the run limit
         run: |
           if [ -z "$RAILWAY_TOKEN" ]; then
             echo "::error::Add a repository secret RAILWAY_TOKEN (Railway token for the proofpatch project) to enable deploys."
             exit 1
           fi
+          # Validate before the worker is drained: an invalid value must not leave it refusing runs
+          case "$FULL_RUNS_PER_HOUR" in ''|*[!0-9]*)
+            echo "::error::the FULL_RUNS_PER_HOUR repository variable must be a whole number"; exit 1 ;; esac
 
       - name: Install the Railway CLI
         run: npm install --global @railway/cli@5
@@ -102,10 +105,8 @@ jobs:
           # the exec timeout below (which must exceed this wait plus the prepare and restart time).
           export WAIT_FOR_IDLE_S=300
           bash scripts/worker_update.sh'
-          # Substitute the limit on the runner: inside the sandbox the variable is unset, so a
-          # remote ${FULL_RUNS_PER_HOUR:-2} would silently fall back to 2.
-          case "$FULL_RUNS_PER_HOUR" in ''|*[!0-9]*)
-            echo "::error::the FULL_RUNS_PER_HOUR repository variable must be a whole number"; exit 1 ;; esac
+          # Substitute the limit on the runner (validated before the drain): inside the sandbox the
+          # variable is unset, so a remote ${FULL_RUNS_PER_HOUR:-2} would silently fall back to 2.
           CMD="export FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR; $CMD"
           for attempt in 1 2 3; do  # a run that keeps the worker busy gets more than one try
             if railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
@@ -119,6 +120,12 @@ jobs:
             echo "update attempt $attempt failed; retrying in 2 minutes"
             sleep 120
           done
+
+      - name: Clear the drain flag when the deploy failed
+        if: failure()
+        run: |
+          railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+            --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- 'rm -f /root/.draining' || true
 
       - name: Check the worker health
         run: |
