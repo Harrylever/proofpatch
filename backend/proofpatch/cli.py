@@ -1,8 +1,10 @@
 """CLI: ingest -> map -> triage [-> exploit + verify in the sandbox [-> patch + re-prove]].
-Usage: python -m proofpatch audit <path-or-url> [--exploit] [--patch] [--top N]"""
+Usage: python -m proofpatch audit <path-or-url> [--exploit] [--patch] [--top N] [--all] [--events]"""
 import argparse
 import json
+import secrets
 import sys
+import time
 from pathlib import Path
 
 from . import pipeline
@@ -12,10 +14,32 @@ from .nexus import Nexus
 
 
 def audit(src: str, settings: Settings, nexus: Nexus | None = None, run_dir: Path | None = None,
-          exploit: bool = False, top: int = 3, patch: bool = False, mode: str = "full", code: str | None = None) -> dict:
-    """CLI defaults: map and triage only unless --exploit / --patch / --mode reason ask for more."""
-    return pipeline.audit(src, settings, code=code, mode=mode, exploit=exploit or patch or mode == "reason",
-                          patch=patch, top=top, nexus=nexus, run_dir=run_dir)
+          exploit: bool = False, top: int = 3, patch: bool = False, mode: str = "full", code: str | None = None,
+          all_findings: bool = False, events: bool = False, label: str | None = None) -> dict:
+    """CLI defaults: map and triage only unless --exploit / --patch / --mode reason ask for more.
+    `events` writes events.jsonl like the worker does, in a gallery run-id folder, so the run can be
+    replayed on the page; `all_findings` tries every exploitable finding (a benchmark count)."""
+    kw: dict = {}
+    if events:
+        run_dir = run_dir or settings.runs_dir / (time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2))
+        run_dir.mkdir(parents=True, exist_ok=True)
+        log = run_dir / "events.jsonl"
+
+        def emit(event: str, **data) -> None:
+            n = sum(1 for _ in log.open()) if log.exists() else 0
+            with log.open("a") as f:
+                f.write(json.dumps({"id": n, "event": event, "t": round(time.time(), 3), "data": data},
+                                   default=str) + "\n")
+
+        emit("run", run_id=run_dir.name, source=label or src or "pasted code", mode=mode)
+        kw["emit"] = emit
+    result = pipeline.audit(src, settings, code=code, mode=mode, exploit=exploit or patch or all_findings or mode == "reason",
+                            patch=patch, top=top, nexus=nexus, run_dir=run_dir, label=label,
+                            all_findings=all_findings, **kw)
+    if events:
+        from .server import summarize
+        kw["emit"]("done", run_id=run_dir.name, **summarize(result))
+    return result
 
 
 def render_exploit(ex: dict) -> list[str]:
@@ -96,6 +120,9 @@ def render(res: dict) -> str:
             f"{', through ' + p['via'] if p['via'] else ''})\n   {f['reason']}")
     if "exploit" in res:
         out += render_exploit(res["exploit"])
+    if bm := res.get("benchmark"):
+        out.append(f"Benchmark: {bm['summary']}")
+        out += [f"  {f['status']}: {f['title']} on {f['route']}" for f in bm["in_scope"]]
     if rp := res.get("report"):
         if rp.get("prose"):
             out.append(f"Report: {rp['prose']['summary']}" + (" (template prose)" if rp["prose_by"] == "template" else ""))
@@ -113,13 +140,18 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--exploit", action="store_true", help="prove the top findings in the Docker sandbox")
     a.add_argument("--top", type=int, default=3, help="how many exploitable findings to try (default 3)")
     a.add_argument("--patch", action="store_true", help="fix the proven flaw and re-fire the same exploit (implies --exploit)")
+    a.add_argument("--all", action="store_true", dest="all_findings",
+                   help="try every exploitable finding instead of stopping at the first proof (a benchmark count)")
+    a.add_argument("--events", action="store_true", help="write events.jsonl so the run can be replayed on the page")
+    a.add_argument("--label", help="what the run calls its source, e.g. the repo's public URL")
     a.add_argument("--mode", choices=pipeline.MODES, default="full",
                    help="reason: no sandbox; write a proposed proof for the top lead and stop (pasted code always uses this)")
     args = ap.parse_args(argv)
     code = sys.stdin.read() if args.source == "-" else None
     mode = "reason" if code is not None else args.mode
     print(render(audit(None if code is not None else args.source, Settings.load(), exploit=args.exploit,
-                       top=args.top, patch=args.patch, mode=mode, code=code)))
+                       top=args.top, patch=args.patch, mode=mode, code=code, all_findings=args.all_findings,
+                       events=args.events, label=args.label)))
     return 0
 
 
