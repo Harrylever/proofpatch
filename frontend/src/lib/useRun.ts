@@ -47,6 +47,8 @@ export interface RunState {
   steps: Record<StepName, StepState>;
   files?: number;
   truncated?: boolean;
+  stack?: { apps: { path: string; language: string; framework: string; support: string }[]; supported: boolean; message: string };
+  stackWarning?: string;
   candidates?: number;
   findings: FindingCard[];
   models: ModelCall[];
@@ -100,7 +102,9 @@ function reduce(s: RunState, a: Action): RunState {
       if (step === "ingest" && d.status === "done") {
         next.files = d.files;
         next.truncated = !!d.truncated;
+        if (d.stack) next.stack = d.stack;
       }
+      if (step === "map" && d.status === "done" && d.warning) next.stackWarning = d.warning;
       if (step === "map" && d.status === "done") next.candidates = d.candidates;
       if (step === "triage" && d.status === "done") next.findings = d.findings;
       if (step === "patch" && d.status === "done") next.fixed = d.fixed;
