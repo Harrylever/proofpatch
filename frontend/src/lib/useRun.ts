@@ -44,6 +44,7 @@ export interface RunState {
   mode: Mode | null;
   steps: Record<StepName, StepState>;
   files?: number;
+  truncated?: boolean;
   candidates?: number;
   findings: FindingCard[];
   models: ModelCall[];
@@ -93,7 +94,10 @@ function reduce(s: RunState, a: Action): RunState {
       const step = d.step as StepName;
       const note = d.reason ?? d.error ?? (d.status === "error" ? "failed" : undefined);
       const next: RunState = { ...s, steps: { ...s.steps, [step]: { status: d.status, note } } };
-      if (step === "ingest" && d.status === "done") next.files = d.files;
+      if (step === "ingest" && d.status === "done") {
+        next.files = d.files;
+        next.truncated = !!d.truncated;
+      }
       if (step === "map" && d.status === "done") next.candidates = d.candidates;
       if (step === "triage" && d.status === "done") next.findings = d.findings;
       if (step === "patch" && d.status === "done") next.fixed = d.fixed;

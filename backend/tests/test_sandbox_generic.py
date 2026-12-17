@@ -161,3 +161,23 @@ def test_default_dockerfile_keeps_npm_install_without_a_lockfile(tmp_path):
     df = default_dockerfile(tmp_path)
     assert "npm ci" not in df
     assert "RUN npm install --omit=dev --no-audit --no-fund" in df
+
+
+def test_build_failure_on_missing_copy_files_says_to_try_the_repo_root(tmp_path, monkeypatch):
+    # immich/server/Dockerfile copies pnpm-lock.yaml and packages/ from the monorepo root; built
+    # from the server/ folder alone, docker stops at "COPY failed: file not found"
+    log = ("Step 5/96 : COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./\n"
+           "COPY failed: file not found in build context or excluded by .dockerignore: "
+           "stat pnpm-lock.yaml: file does not exist")
+    monkeypatch.setattr(sandbox, "_docker", lambda *a, **k:
+                        type("R", (), {"returncode": 1, "stdout": "", "stderr": log})())
+    src = tmp_path / "src"
+    src.mkdir()
+    write_pkg(src, scripts={"build": "nest build", "start": "node dist/main.js"})
+    (src / "Dockerfile").write_text("FROM node:22-slim\nCOPY package.json pnpm-lock.yaml ./\n")
+    import pytest
+    with pytest.raises(sandbox.SandboxError) as e:
+        Sandbox(src, TargetSpec("immich-server", 3000), tag="mono1").build()
+    msg = str(e.value)
+    assert "COPY failed" in msg
+    assert "outside" in msg.lower() and "repository root" in msg.lower()
