@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .benchmarks import score
 from .config import Settings
+from .detect import detect
 from .exploit import plan_only, prove
 from .ingest import IngestResult, collect_files, ingest, save_paste
 from .mapper import map_repo
@@ -108,19 +109,42 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     emit("step", step="ingest", status="start", source=source)
     ing: IngestResult = (collect_files(save_paste(code, run_dir / "work"), settings.max_files) if code is not None
                          else ingest(src, run_dir / "work", settings.max_files))
-    emit("step", step="ingest", status="done", files=len(ing.files), truncated=ing.truncated)
+    # identify the stack (no model calls); pasted code has no manifest, so it is never stopped here
+    stack = detect(ing.root) if code is None else {"apps": [], "supported": True, "message": "pasted code"}
+    emit("step", step="ingest", status="done", files=len(ing.files), truncated=ing.truncated, stack=stack)
 
     emit("step", step="map", status="start")
     paths = map_repo(ing.root, ing.files)
+    if not stack["supported"] and not paths:
+        # nothing proofpatch maps: say so plainly instead of a misleading "nothing to prove"
+        emit("step", step="map", status="skipped", reason=stack["message"])
+        for s in ("triage", "exploit", "verify", "patch"):
+            emit("step", step=s, status="skipped", reason=stack["message"])
+        result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
+                  "candidates": 0, "triaged": 0, "findings": [], "run_dir": str(run_dir), "stack": stack,
+                  "unsupported": stack["message"]}
+        emit("step", step="report", status="start")
+        report = build_report(result, nexus)  # nothing proven, so no model call
+        report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n"
+        (run_dir / "report.md").write_text(report["markdown"])
+        result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
+        emit("step", step="report", status="done", markdown=report["markdown"], prose=report["prose"],
+             prose_by=report["prose_by"])
+        (run_dir / "result.json").write_text(json.dumps(result, indent=2))
+        return result
+    if not stack["supported"]:  # detection said unsupported, but routes were mapped: keep going, say so
+        stack["warning"] = (f"{stack['message']} Routes were still mapped, so the run continues; "
+                            "treat the results with care.")
     emit("step", step="map", status="done", candidates=len(paths),
-         routes=sorted({f"{p.method} {p.route}" for p in paths}))
+         routes=sorted({f"{p.method} {p.route}" for p in paths}), warning=stack.get("warning"))
 
     emit("step", step="triage", status="start", limit=settings.max_triage)
     ranked = triage(paths, nexus, settings.max_triage) if paths else []
     emit("step", step="triage", status="done", findings=[finding_card(f) for f in ranked])
 
     result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
-              "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
+              "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir),
+              "stack": stack}
     python_only = bool(paths) and all(p.lang == "python" for p in paths)
     if exploit and mode == "full" and python_only:
         # the sandbox runs Node apps only: Python findings get a proposed proof, never a run
@@ -139,6 +163,8 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         result["benchmark"] = score(result)
     emit("step", step="report", status="start")
     report = build_report(result, nexus)
+    if stack.get("apps"):
+        report["markdown"] += f"\n\n## Stack\n\n{stack.get('warning') or stack['message']}\n"
     if bm := result.get("benchmark"):
         report["markdown"] += _benchmark_markdown(bm)
     (run_dir / "report.md").write_text(report["markdown"])

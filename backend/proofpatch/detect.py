@@ -1,0 +1,167 @@
+"""Step 1 (after the code is fetched): identify the stack from its manifests, so a repo proofpatch
+cannot map is told so plainly instead of ending in a misleading "nothing to prove".
+
+No model calls: package.json dependencies, Python requirement files, and the manifests of other
+ecosystems (go.mod, pom.xml, Gemfile, ...). A folder without a manifest falls back to the imports
+in its source files. Each app found (a monorepo has several) gets a support level:
+  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS)
+  map:  mapped and triaged; findings stay "found, not yet proven" (FastAPI, Flask)
+  none: not supported yet
+"""
+import json
+import re
+from pathlib import Path
+
+MAX_DEPTH = 3
+SKIP = {"node_modules", ".git", "dist", "build", ".venv", "venv", "__pycache__", "site-packages", "vendor",
+        "test", "tests", "examples", "docs", "fixtures"}
+
+# package.json dependency -> (framework, support); first match wins, so NestJS beats the Express it uses
+JS_FRAMEWORKS = [
+    ("@nestjs/core", "NestJS", "full"),
+    ("express", "Express", "full"),
+    ("fastify", "Fastify", "none"),
+    ("koa", "Koa", "none"),
+    ("@hapi/hapi", "Hapi", "none"),
+    ("hapi", "Hapi", "none"),
+    ("@adonisjs/core", "AdonisJS", "none"),
+    ("sails", "Sails", "none"),
+    ("@loopback/core", "LoopBack", "none"),
+    ("next", "Next.js", "none"),
+    ("nuxt", "Nuxt", "none"),
+    ("@sveltejs/kit", "SvelteKit", "none"),
+    ("@remix-run/node", "Remix", "none"),
+    ("hono", "Hono", "none"),
+]
+FRONTEND_DEPS = {"react", "vue", "svelte", "@angular/core", "solid-js", "preact", "vite"}
+PY_FRAMEWORKS = [
+    ("fastapi", "FastAPI", "map"),
+    ("flask", "Flask", "map"),
+    ("django", "Django", "none"),
+    ("starlette", "Starlette", "none"),
+    ("tornado", "Tornado", "none"),
+    ("aiohttp", "aiohttp", "none"),
+    ("sanic", "Sanic", "none"),
+    ("bottle", "Bottle", "none"),
+    ("pyramid", "Pyramid", "none"),
+]
+OTHER_MANIFESTS = [
+    ("go.mod", "Go"),
+    ("pom.xml", "Java"),
+    ("build.gradle", "Java/Kotlin"),
+    ("build.gradle.kts", "Kotlin"),
+    ("Gemfile", "Ruby"),
+    ("composer.json", "PHP"),
+    ("Cargo.toml", "Rust"),
+    ("mix.exs", "Elixir"),
+]
+SOURCE_HINTS = [  # no manifest at all: what the source imports
+    (re.compile(r"""@nestjs/(core|common)"""), "NestJS", "TypeScript", "full"),
+    (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full"),
+    (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "map"),
+    (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "map"),
+    (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "none"),
+]
+NO_FRAMEWORK = "no server framework found"
+SUPPORTED_TEXT = ("proofpatch maps Express and NestJS (proven and fixed in a sandbox) and FastAPI and Flask "
+                  "(found, not yet proven)")
+
+
+def _manifests(root: Path) -> list[Path]:
+    out: list[Path] = []
+
+    def walk(d: Path, depth: int) -> None:
+        if depth > MAX_DEPTH:
+            return
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            return
+        for p in entries:
+            if p.is_dir():
+                if p.name not in SKIP and not p.name.startswith("."):
+                    walk(p, depth + 1)
+            elif p.name in {"package.json", "requirements.txt", "pyproject.toml", "Pipfile", "setup.py"} \
+                    or p.name in dict(OTHER_MANIFESTS):
+                out.append(p)
+
+    walk(root, 0)
+    return out
+
+
+def _js_app(manifest: Path) -> tuple[str, str, str] | None:
+    try:
+        pkg = json.loads(manifest.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+    language = "TypeScript" if "typescript" in deps or (manifest.parent / "tsconfig.json").exists() else "JavaScript"
+    for dep, framework, support in JS_FRAMEWORKS:
+        if dep in deps:
+            return framework, "TypeScript" if framework == "NestJS" else language, support
+    if deps.keys() & FRONTEND_DEPS:
+        front = next(d for d in ("react", "vue", "svelte", "@angular/core", "solid-js", "preact", "vite") if d in deps)
+        name = {"@angular/core": "Angular", "solid-js": "Solid", "vite": "Vite"}.get(front, front.capitalize())
+        return f"{name} (frontend)", language, "none"
+    if pkg.get("workspaces") or not deps:
+        return None  # a workspace root or an empty manifest: the apps below it decide
+    return NO_FRAMEWORK, language, "none"
+
+
+def _py_app(manifest: Path) -> tuple[str, str, str] | None:
+    try:
+        text = manifest.read_text(errors="replace").lower()
+    except OSError:
+        return None
+    for dep, framework, support in PY_FRAMEWORKS:
+        if re.search(rf"(^|[\s\"'\[,]){re.escape(dep)}([\s=<>~!\[;,\"']|$)", text, re.MULTILINE):
+            return framework, "Python", support
+    return None
+
+
+def detect(root: Path) -> dict:
+    apps: dict[str, dict] = {}
+    for m in _manifests(root):
+        rel = m.parent.relative_to(root).as_posix() or "."
+        if m.name == "package.json":
+            found = _js_app(m)
+        elif m.name in {"requirements.txt", "pyproject.toml", "Pipfile", "setup.py"}:
+            found = _py_app(m)
+        else:
+            found = ("", dict(OTHER_MANIFESTS)[m.name], "none")
+        if not found:
+            continue
+        framework, language, support = found
+        current = apps.get(rel)
+        if current is None or (current["support"] == "none" and support != "none"):
+            apps[rel] = {"path": rel, "language": language, "framework": framework or language,
+                         "support": support}
+    if not apps:  # no manifest: look at what the source imports
+        for pattern, framework, language, support in SOURCE_HINTS:
+            for f in list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]:
+                if any(part in SKIP for part in f.relative_to(root).parts):
+                    continue
+                try:
+                    if pattern.search(f.read_text(errors="replace")):
+                        apps["."] = {"path": ".", "language": language, "framework": framework, "support": support}
+                        break
+                except OSError:
+                    continue
+            if apps:
+                break
+    listed = sorted(apps.values(), key=lambda a: a["path"])
+    if any(a["framework"] != NO_FRAMEWORK for a in listed):  # a tooling-only root next to real apps is noise
+        listed = [a for a in listed if a["framework"] != NO_FRAMEWORK]
+    supported = any(a["support"] != "none" for a in listed)
+    if supported:
+        message = "Detected " + "; ".join(
+            f"{a['framework']} ({a['language']})" + (f" in {a['path']}" if a["path"] != "." else "") + ": "
+            + {"full": "fully supported", "map": "mapped and triaged, findings stay \"found, not yet proven\"",
+               "none": "not supported yet"}[a["support"]] for a in listed)
+    elif listed:
+        what = ", ".join(f"{a['framework']} ({a['language']})" if a["framework"] != a["language"] else a["language"]
+                         for a in listed)
+        message = f"Detected {what}: not supported yet. {SUPPORTED_TEXT}."
+    else:
+        message = f"No supported language or framework was found: not supported yet. {SUPPORTED_TEXT}."
+    return {"apps": listed, "supported": supported, "message": message}
