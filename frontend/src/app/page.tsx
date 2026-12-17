@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
+import { Mark } from "@/components/logo";
 import { Reveal } from "@/components/motion/reveal";
 import { Typewriter } from "@/components/motion/typewriter";
 import { ProofBench } from "@/components/proof-bench";
@@ -94,7 +95,7 @@ export default function Home() {
           onClick={() => open(null)}
           className="inline-flex items-center gap-2 rounded-[2px] font-heading text-[17px] font-semibold tracking-[-0.02em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          <span aria-hidden className="inline-block size-2.5 bg-foreground" />
+          <Mark />
           proofpatch
         </button>
         <div className="flex items-center gap-3">
