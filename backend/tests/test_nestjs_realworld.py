@@ -260,3 +260,85 @@ export class BackupService {
     p = paths[0]
     assert p.via == "this.backups.read" and p.sink.kind == "path"
     assert p.unresolved == ["this.paths.resolve(name)"]
+
+
+# --- CodeRabbit round on PR #17 ----------------------------------------------------------------
+
+def test_nosql_stays_on_when_a_workspace_app_uses_mongoose(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({"private": True, "workspaces": ["apps/*"]}))
+    app = tmp_path / "apps" / "api"
+    app.mkdir(parents=True)
+    (app / "package.json").write_text(json.dumps({"dependencies": {"express": "^4", "mongoose": "^8"}}))
+    (app / "app.js").write_text(
+        "const app = require('express')();\n"
+        "app.delete('/users/:id', (req, res) => { col.remove({ id: req.params.id }); });\n")
+    assert [p.sink.kind for p in map_repo(tmp_path, ["apps/api/app.js"])] == ["nosql"]
+
+
+def test_app_badge_only_comes_from_an_app_boundary():
+    from proofpatch.pipeline import _app_of
+    assert _app_of("src/users/users.controller.ts") is None              # a feature folder
+    assert _app_of("apps/api/src/users/users.controller.ts") == "api"    # a workspace app
+    assert _app_of("src/maintenance/maintenance-worker.controller.ts") == "maintenance"
+    assert _app_of("src/controllers/asset.controller.ts") is None
+
+
+def test_swagger_documentation_decorators_are_not_guards():
+    files = {"src/a.controller.ts": b"""
+import { Controller, Get } from '@nestjs/common';
+import { ApiUnauthorizedResponse } from '@nestjs/swagger';
+
+@Controller('a')
+export class AController {
+  @ApiUnauthorizedResponse()
+  @Get()
+  list() {
+    return [];
+  }
+}
+"""}
+    rs = discover(RepoIndex(files))
+    assert len(rs) == 1 and rs[0].guards == []
+
+
+def test_template_paths_with_substitutions_stay_dynamic():
+    files = {
+        "src/paths.ts": b"const suffix = 'x';\nexport const USERS = `users/${suffix}`;\nexport const PLAIN = `plain`;\n",
+        "src/a.controller.ts": b"""
+import { Controller, Get } from '@nestjs/common';
+import { USERS, PLAIN } from './paths';
+
+@Controller(USERS)
+export class AController {
+  @Get()
+  list() { return []; }
+}
+
+@Controller(PLAIN)
+export class BController {
+  @Get()
+  list() { return []; }
+}
+""",
+    }
+    paths = {r.full_path for r in discover(RepoIndex(files))}
+    assert paths == {"/<dynamic>", "/plain"}
+
+
+def test_path_constants_resolve_in_module_scope_not_inside_functions():
+    files = {"src/a.controller.ts": b"""
+import { Controller, Get } from '@nestjs/common';
+
+function helper() {
+  const PATH = 'internal';
+  return PATH;
+}
+const PATH = 'users';
+
+@Controller(PATH)
+export class AController {
+  @Get()
+  list() { return []; }
+}
+"""}
+    assert [r.full_path for r in discover(RepoIndex(files))] == ["/users"]

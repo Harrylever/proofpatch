@@ -1044,18 +1044,32 @@ def _is_service_call(call: str, injected_names: set[str]) -> bool:
     return any(call.startswith(f"this.{n}.") for n in injected_names)
 
 
-def _has_nosql_dep(root: Path) -> bool:
-    try:
-        pkg = json.loads((root / "package.json").read_text())
-    except (OSError, json.JSONDecodeError):
-        return True  # no manifest (pasted code, or a folder without one): keep NoSQL detection
-    deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
-    return "mongodb" in deps or "mongoose" in deps
+def _has_nosql_dep(root: Path, files: list[str] | None = None) -> bool:
+    """True when the repo uses MongoDB: the root manifest, or the manifest of any workspace app
+    that holds scanned files (a monorepo root rarely lists `mongoose`; `apps/api/package.json` does).
+    With no manifest at all (pasted code, a bare folder) NoSQL detection stays on."""
+    dirs = {Path(".")}
+    for f in files or []:
+        parent = Path(f).parent
+        while parent != Path("."):
+            dirs.add(parent)
+            parent = parent.parent
+    found = False
+    for d in dirs:
+        try:
+            pkg = json.loads((root / d / "package.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        found = True
+        deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+        if "mongodb" in deps or "mongoose" in deps:
+            return True
+    return not found
 
 
 def map_repo(root: Path, files: list[str]) -> list[Path_]:
     ri = RepoIndex({f: (root / f).read_bytes() for f in files})
-    ri.nosql = _has_nosql_dep(root)
+    ri.nosql = _has_nosql_dep(root, files)
     return [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
 
 

@@ -93,7 +93,8 @@ class _Syms:
         self.express_names: set[str] = set()
         self.router_names: set[str] = set()
         self.funcs: dict[str, Node] = {}                         # name -> function node
-        self.enums: dict[str, Node] = {}                         # name -> enum declaration
+        self.enums: dict[str, Node] = {}                         # name -> enum declaration (module level)
+        self.module_bindings: dict[str, Node] = {}               # module-level const -> initializer
         for n in _walk(root):
             if n.type == "variable_declarator":
                 self._declarator(n)
@@ -107,7 +108,7 @@ class _Syms:
                 self._import(n)
             elif n.type == "export_statement":
                 self._export(n)
-            elif n.type == "enum_declaration":
+            elif n.type == "enum_declaration" and _module_level(n):
                 nm = n.child_by_field_name("name")
                 if nm is not None:
                     self.enums[_text(nm)] = n
@@ -132,6 +133,8 @@ class _Syms:
                 self._bind_import(nm, spec, "named" if prop else "default", prop)
             else:
                 self.bindings.setdefault(nm, value)
+                if _module_level(n):  # route paths resolve in module scope, never a function-local const
+                    self.module_bindings.setdefault(nm, value)
                 if value.type in FUNC_TYPES:
                     self.funcs[nm] = value
         elif name.type == "object_pattern" and spec is not None and prop is None:
@@ -311,16 +314,51 @@ def _conditions(node: Node) -> tuple[str, bool]:
 AUTH_NAME_RE = re.compile(r"auth|guard|role|permission|admin|maintenance|protected|login", re.I)
 
 
-def _auth_decorator(d: Node) -> bool:
+SCOPE_TYPES = FUNC_TYPES | {"class_body", "statement_block"}
+
+
+def _module_level(n: Node) -> bool:
+    """True when `n` is not inside a function, method, class body or block."""
+    p = n.parent
+    while p is not None:
+        if p.type in SCOPE_TYPES:
+            return False
+        p = p.parent
+    return True
+
+
+def _static_string(n: Node) -> str | None:
+    """A string literal, or a template literal with no `${...}` (those are only known at run time)."""
+    if n.type == "string":
+        return _strval(n)
+    if n.type == "template_string" and not any(c.type == "template_substitution" for c in n.named_children):
+        return _strval(n)
+    return None
+
+
+DOC_DECORATOR_SPECS = {"@nestjs/swagger"}
+
+
+def _auth_decorator(d: Node, imports: dict | None = None) -> bool:
     """A custom decorator whose name signals access control; recorded so triage sees the route is
-    not open to anyone. It is context, not proof: the decorator's own logic is not evaluated."""
+    not open to anyone. It is context, not proof: the decorator's own logic is not evaluated.
+    OpenAPI documentation decorators (@ApiUnauthorizedResponse from @nestjs/swagger) only describe
+    responses, so they never count."""
     expr = d.named_children[0] if d.named_children else None
     if expr is None:
         return False
     fn = expr.child_by_field_name("function") if expr.type == "call_expression" else expr
+    base = fn
     if fn is not None and fn.type == "member_expression":
+        base = fn.child_by_field_name("object")
         fn = fn.child_by_field_name("property")
-    return fn is not None and bool(AUTH_NAME_RE.search(_text(fn)))
+    if fn is None:
+        return False
+    name = _text(fn)
+    imp = (imports or {}).get(_text(base)) if base is not None else None
+    if (imp and imp[0] in DOC_DECORATOR_SPECS) or name.startswith("Api"):
+        return False
+    return bool(AUTH_NAME_RE.search(name))
 
 
 def _join(a: str, b: str) -> str:
@@ -559,7 +597,7 @@ class Discovery:
         for c in (body.named_children if body is not None else []):
             nm, val = c.child_by_field_name("name"), c.child_by_field_name("value")
             if nm is not None and val is not None and _strval(nm) == member:
-                return _strval(val) if val.type in {"string", "template_string"} else None
+                return _static_string(val)
         return None
 
     def _path_value(self, rel: str, n: Node, depth: int = 0) -> str | None:
@@ -568,12 +606,12 @@ class Discovery:
         if depth > 8:
             return None
         if n.type in {"string", "template_string"}:
-            return _strval(n)
+            return _static_string(n)
         if n.type == "identifier":
             name = _text(n)
             s = self.syms[rel]
-            if name in s.bindings:
-                return self._path_value(rel, s.bindings[name], depth + 1)
+            if name in s.module_bindings:
+                return self._path_value(rel, s.module_bindings[name], depth + 1)
             imp = s.imports.get(name)
             if imp is not None:
                 spec, kind, prop = imp
@@ -598,7 +636,8 @@ class Discovery:
             return [""]
         a = args[0]
         if a.type in {"string", "template_string"}:
-            return [_strval(a)]
+            v = _static_string(a)
+            return [v] if v is not None else ["<dynamic>"]
         if a.type == "array":
             out: list[str] = []
             for c in a.named_children:
@@ -628,7 +667,7 @@ class Discovery:
                 prefixes = self._nest_paths(rel, nd[1])
             elif nd and nd[0] == "UseGuards":
                 class_guards += [_text(a) for a in nd[1]]
-            elif nd is None and _auth_decorator(d):  # custom auth, e.g. immich's @Authenticated({ admin: true })
+            elif nd is None and _auth_decorator(d, self.syms[rel].imports):  # custom auth, e.g. immich's @Authenticated({ admin: true })
                 class_guards.append(_text(d.named_children[0]))
         body = cls.child_by_field_name("body")
         if prefixes is None or body is None:
@@ -650,7 +689,7 @@ class Discovery:
                         nd2 = self._nest_decorator(rel, d2)
                         if nd2 and nd2[0] == "UseGuards":
                             guards += [g for g in (_text(a) for a in nd2[1]) if g not in guards]
-                        elif nd2 is None and _auth_decorator(d2):
+                        elif nd2 is None and _auth_decorator(d2, self.syms[rel].imports):
                             guards.append(_text(d2.named_children[0]))
                     for prefix in prefixes:
                         for path in self._nest_paths(rel, nd[1]):

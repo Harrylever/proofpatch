@@ -31,16 +31,20 @@ def _quiet(*_a, **_k) -> None:
     pass
 
 
-APP_DIRS = {"controllers", "routes", "src", "api", "app", "modules"}  # not app names
+WORKSPACE_DIRS = {"apps", "packages", "services"}  # monorepo app boundaries: apps/<name>/...
+WORKER_DIRS = {"maintenance", "worker", "workers", "admin-api", "microservices"}  # a second app in one tree
 
 
 def _app_of(route_file: str) -> str | None:
-    """Which app a route belongs to, when a repo holds more than one (immich has the API in
-    src/controllers and a maintenance worker in src/maintenance): the folder above the controller,
-    unless it is a generic one."""
+    """Which app a route belongs to, only where the path establishes an app boundary: a workspace
+    app (`apps/api/...`) or a separate worker inside one source tree (immich's `src/maintenance`).
+    A feature folder (`src/users/users.controller.ts`) is not an app, so it gets no badge."""
     parts = route_file.split("/")[:-1]
-    for part in reversed(parts):
-        if part not in APP_DIRS:
+    for i, part in enumerate(parts[:-1]):
+        if part in WORKSPACE_DIRS:
+            return parts[i + 1]
+    for part in parts:
+        if part in WORKER_DIRS:
             return part
     return None
 

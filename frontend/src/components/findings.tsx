@@ -59,7 +59,12 @@ export function Findings({
                 {f.reason && <p className="mt-1 text-sm">{f.reason}</p>}
                 {(f.guards?.length || f.unresolved?.length) ? (
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {f.guards?.length ? <>Behind auth: <code className="font-mono">{f.guards.join(", ")}</code>. </> : null}
+                    {f.guards?.length ? (
+                      <>
+                        Recorded guards/decorators: <code className="font-mono">{f.guards.join(", ")}</code> (access
+                        control not evaluated).{" "}
+                      </>
+                    ) : null}
                     {f.unresolved?.length ? (
                       <>The code that decides this was not available to the scan (<code className="font-mono">{f.unresolved[0]}</code>{f.unresolved.length > 1 ? ` and ${f.unresolved.length - 1} more` : ""}), so the score is capped.</>
                     ) : null}
