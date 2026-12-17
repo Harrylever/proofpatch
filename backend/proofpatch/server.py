@@ -153,7 +153,8 @@ def summarize(result: dict) -> dict:
     return {"source": result["source"], "mode": result.get("mode", "full"), "files": result["files"],
             "findings": len(result["findings"]), "leads": sum(f["exploitable"] for f in result["findings"]),
             "proven": proven_card, "proof": pr and pr["proof"], "fixed": bool(pt.get("fixed")),
-            "summary": (rp.get("prose") or {}).get("summary"), "error": ex.get("error")}
+            "summary": (rp.get("prose") or {}).get("summary"), "error": ex.get("error"),
+            "benchmark": (result.get("benchmark") or {}).get("summary")}
 
 
 def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_available=docker_ok,

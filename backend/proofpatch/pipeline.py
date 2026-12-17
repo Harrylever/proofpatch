@@ -12,6 +12,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
+from .benchmarks import score
 from .config import Settings
 from .exploit import plan_only, prove
 from .ingest import IngestResult, collect_files, ingest, save_paste
@@ -49,6 +50,21 @@ def _app_of(route_file: str) -> str | None:
     return None
 
 
+def _benchmark_markdown(bm: dict) -> str:
+    rows = "\n".join(f"| {f['title']} | `{f['route']}` | {f['status']} |" for f in bm["in_scope"])
+    out_rows = "\n".join(f"- {f['title']}: {f['reason']}" for f in bm["out_of_scope"])
+    return (f"\n\n## Benchmark: {bm['benchmark']}\n\n{bm['summary']}.\n\n"
+            f"| Documented flaw | Route | Result |\n|---|---|---|\n{rows}\n\n"
+            f"Outside what proofpatch maps:\n\n{out_rows}\n\nSource: {bm['source']}\n")
+
+
+def _is_nodegoat(root: Path) -> bool:
+    try:
+        return json.loads((root / "package.json").read_text()).get("name") == "owasp-nodejs-goat"
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
 def finding_card(f: dict) -> dict:
     """What the page needs to draw one finding before any proof exists. The label comes from the
     sink kind's CWE title, not the model's free text, so the label, the filter and the CWE tag
@@ -76,7 +92,7 @@ def model_row(row: dict) -> dict:
 def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
           exploit: bool = True, patch: bool = True, top: int = 3, nexus: Nexus | None = None,
           run_dir: Path | None = None, emit=_quiet, label: str | None = None,
-          prebuilt: dict | None = None, remote: bool = False) -> dict:
+          prebuilt: dict | None = None, remote: bool = False, all_findings: bool = False) -> dict:
     """Run the pipeline on a repo (`src`: local path or public GitHub URL) or on pasted `code`.
     `label` is what the run calls its source (a prepared target's public URL, not its server path).
     `prebuilt` runs the target from its prepared image (public worker) instead of building the repo.
@@ -107,15 +123,20 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
               "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
     if exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
-                                         settings.runs_dir / "remote_sandboxes.json", candidates=len(paths))
+                                         settings.runs_dir / "remote_sandboxes.json", candidates=len(paths),
+                                         all_findings=all_findings)
     elif exploit:
         result["exploit"] = plan_leads(ranked, ing, nexus, emit, candidates=len(paths))
     else:
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason="not requested")
 
+    if _is_nodegoat(ing.root):  # score the run against NodeGoat's documented flaws
+        result["benchmark"] = score(result)
     emit("step", step="report", status="start")
     report = build_report(result, nexus)
+    if bm := result.get("benchmark"):
+        report["markdown"] += _benchmark_markdown(bm)
     (run_dir / "report.md").write_text(report["markdown"])
     result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
     emit("step", step="report", status="done", markdown=report["markdown"], prose=report["prose"],
@@ -156,11 +177,15 @@ def _on(spec, docker_env: dict | None):
 
 def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: Path, top: int,
                  patch: bool = False, emit=_quiet, prebuilt: dict | None = None, remote: bool = False,
-                 ledger_path: Path | None = None, candidates: int | None = None) -> dict:
+                 ledger_path: Path | None = None, candidates: int | None = None,
+                 all_findings: bool = False) -> dict:
     """Try the top `top` exploitable findings in one sandbox; stop at the first one proven. With
-    `patch`, fix it while the original app is still up (its normal-use check is validated there)."""
-    targets = [f for f in ranked if f["parsed"] and f["exploitable"]][:top]
-    out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None}
+    `all_findings` (a benchmark count), try every exploitable finding and record each proof in
+    `proven_all`. With `patch`, fix the first proof while the original app is still up (its
+    normal-use check is validated there)."""
+    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]]
+    targets = exploitable if all_findings else exploitable[:top]
+    out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": []}
     if not targets:
         out["error"] = _nothing_to_prove(candidates)
         for s in ("exploit", "verify", "patch"):
@@ -185,8 +210,10 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
                 rec = prove(f, sb, nexus, src, ing.files, emit=emit)
                 out["tried"].append(rec)
                 if rec["confirmed"]:
-                    out["proven"] = rec
-                    break
+                    out["proven_all"].append(rec["finding_id"])
+                    out["proven"] = out["proven"] or rec
+                    if not all_findings:
+                        break
             emit("step", step="exploit", status="done", tried=len(out["tried"]))
             done_steps.add("exploit")
             emit("step", step="verify", status="done", proven=bool(out["proven"]),

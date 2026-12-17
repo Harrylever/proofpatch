@@ -84,6 +84,7 @@ function RunList({
                   <span className="block truncate text-sm text-muted-foreground">
                     {r.proven ? `${r.proven.tags?.title ?? r.proven.vuln_type} on ${r.proven.route}` : r.summary ?? `${r.findings} path${r.findings === 1 ? "" : "s"} scored`}
                   </span>
+                  {r.benchmark && <span className="block text-sm">{r.benchmark.split(";")[0]}</span>}
                 </span>
                 <span className={cn("text-sm sm:text-right", o.className)}>{o.text}</span>
               </button>

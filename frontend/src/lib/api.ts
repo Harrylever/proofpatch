@@ -109,6 +109,7 @@ export interface RunSummary {
   fixed: boolean;
   summary: string | null;
   error: string | null;
+  benchmark?: string | null; // e.g. "2 of 2 in-scope OWASP NodeGoat flaws proven in the sandbox ..."
 }
 
 export interface Health {

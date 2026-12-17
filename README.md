@@ -57,6 +57,9 @@ cd backend
 uv run python -m proofpatch audit ../targets/vuln-express --patch     # demo app: SQL injection on POST /login
 uv run python -m proofpatch audit ../targets/vuln-nest --patch        # NestJS app: SQL injection on POST /login
 uv run python -m proofpatch audit ../workdir/nodegoat --patch         # NodeGoat (after make nodegoat-prepare)
+uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events --label https://github.com/OWASP/NodeGoat
+#   ^ the NodeGoat count: tries every exploitable finding, scores the run against NodeGoat's documented flaws,
+#     and writes events.jsonl so the run can be copied into gallery/ and replayed on the page
 # --exploit stops after the proof; --patch also fixes it and fires the same exploit again.
 # Every run writes runs/<time>/result.json, routing.jsonl (model per call) and report.md.
 ```
