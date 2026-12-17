@@ -93,6 +93,8 @@ class _Syms:
         self.express_names: set[str] = set()
         self.router_names: set[str] = set()
         self.funcs: dict[str, Node] = {}                         # name -> function node
+        self.enums: dict[str, Node] = {}                         # name -> enum declaration (module level)
+        self.module_bindings: dict[str, Node] = {}               # module-level const -> initializer
         for n in _walk(root):
             if n.type == "variable_declarator":
                 self._declarator(n)
@@ -106,6 +108,10 @@ class _Syms:
                 self._import(n)
             elif n.type == "export_statement":
                 self._export(n)
+            elif n.type == "enum_declaration" and _module_level(n):
+                nm = n.child_by_field_name("name")
+                if nm is not None:
+                    self.enums[_text(nm)] = n
 
     def _bind_import(self, local: str, spec: str, kind: str, prop: str | None) -> None:
         if spec == "express":
@@ -127,6 +133,8 @@ class _Syms:
                 self._bind_import(nm, spec, "named" if prop else "default", prop)
             else:
                 self.bindings.setdefault(nm, value)
+                if _module_level(n):  # route paths resolve in module scope, never a function-local const
+                    self.module_bindings.setdefault(nm, value)
                 if value.type in FUNC_TYPES:
                     self.funcs[nm] = value
         elif name.type == "object_pattern" and spec is not None and prop is None:
@@ -299,6 +307,58 @@ def _conditions(node: Node) -> tuple[str, bool]:
                 non_prod = True
         child, p = p, p.parent
     return " and ".join(reversed(conds)), non_prod
+
+
+# Custom access-control decorators (not from @nestjs/common), recognised by name:
+# immich's @Authenticated({ admin: true }) and @MaintenanceRoute(), @Roles(...), @AdminOnly(), ...
+AUTH_NAME_RE = re.compile(r"auth|guard|role|permission|admin|maintenance|protected|login", re.I)
+
+
+SCOPE_TYPES = FUNC_TYPES | {"class_body", "statement_block"}
+
+
+def _module_level(n: Node) -> bool:
+    """True when `n` is not inside a function, method, class body or block."""
+    p = n.parent
+    while p is not None:
+        if p.type in SCOPE_TYPES:
+            return False
+        p = p.parent
+    return True
+
+
+def _static_string(n: Node) -> str | None:
+    """A string literal, or a template literal with no `${...}` (those are only known at run time)."""
+    if n.type == "string":
+        return _strval(n)
+    if n.type == "template_string" and not any(c.type == "template_substitution" for c in n.named_children):
+        return _strval(n)
+    return None
+
+
+DOC_DECORATOR_SPECS = {"@nestjs/swagger"}
+
+
+def _auth_decorator(d: Node, imports: dict | None = None) -> bool:
+    """A custom decorator whose name signals access control; recorded so triage sees the route is
+    not open to anyone. It is context, not proof: the decorator's own logic is not evaluated.
+    OpenAPI documentation decorators (@ApiUnauthorizedResponse from @nestjs/swagger) only describe
+    responses, so they never count."""
+    expr = d.named_children[0] if d.named_children else None
+    if expr is None:
+        return False
+    fn = expr.child_by_field_name("function") if expr.type == "call_expression" else expr
+    base = fn
+    if fn is not None and fn.type == "member_expression":
+        base = fn.child_by_field_name("object")
+        fn = fn.child_by_field_name("property")
+    if fn is None:
+        return False
+    name = _text(fn)
+    imp = (imports or {}).get(_text(base)) if base is not None else None
+    if (imp and imp[0] in DOC_DECORATOR_SPECS) or name.startswith("Api"):
+        return False
+    return bool(AUTH_NAME_RE.search(name))
 
 
 def _join(a: str, b: str) -> str:
@@ -477,7 +537,9 @@ class Discovery:
     # ----- registration scan -----
     def scan(self) -> None:
         for rel, s in self.syms.items():
-            nest_core = any(spec == "@nestjs/core" for spec, _, _ in s.imports.values())
+            # setGlobalPrefix is called on the Nest app, wherever it is configured: main.ts imports
+            # @nestjs/core, but immich does it in app.common.ts, which imports @nestjs/platform-express
+            nest_core = any(spec.startswith("@nestjs/") for spec, _, _ in s.imports.values())
             for n in _walk(s.root):
                 if n.type == "call_expression":
                     self._call(rel, n)
@@ -516,24 +578,82 @@ class Discovery:
             name = self._nest_name(rel, expr)
         return (name, args, expr) if name else None
 
-    @staticmethod
-    def _nest_paths(args: list[Node]) -> list[str]:
-        """`()` -> [''], `('x')`, `(['a', 'b'])`, `({ path: 'x' })`; anything else is dynamic."""
+    def _enum_member(self, rel: str, enum_name: str, member: str, depth: int = 0) -> str | None:
+        """`RouteKey.Asset` -> 'asset', for an enum declared here or imported from another file."""
+        if depth > 6:
+            return None
+        s = self.syms[rel]
+        enum = s.enums.get(enum_name)
+        if enum is None:
+            imp = s.imports.get(enum_name)
+            if imp is None:
+                return None
+            spec, _, prop = imp
+            target = self.ri.resolve_module(rel, spec)
+            if target is None:
+                return None
+            return self._enum_member(target, prop or enum_name, member, depth + 1)
+        body = enum.child_by_field_name("body")
+        for c in (body.named_children if body is not None else []):
+            nm, val = c.child_by_field_name("name"), c.child_by_field_name("value")
+            if nm is not None and val is not None and _strval(nm) == member:
+                return _static_string(val)
+        return None
+
+    def _path_value(self, rel: str, n: Node, depth: int = 0) -> str | None:
+        """A path string from a literal, a const, an enum member, or an import of one.
+        `@Controller(RouteKey.Asset)` is the usual NestJS style, so this matters."""
+        if depth > 8:
+            return None
+        if n.type in {"string", "template_string"}:
+            return _static_string(n)
+        if n.type == "identifier":
+            name = _text(n)
+            s = self.syms[rel]
+            if name in s.module_bindings:
+                return self._path_value(rel, s.module_bindings[name], depth + 1)
+            imp = s.imports.get(name)
+            if imp is not None:
+                spec, kind, prop = imp
+                target = self.ri.resolve_module(rel, spec)
+                if target is None:
+                    return None
+                key = prop or ("default" if kind == "default" else name)
+                exp = self.syms[target].exports.get(key)
+                if isinstance(exp, Node):
+                    return self._path_value(target, exp, depth + 1)
+            return None
+        if n.type == "member_expression":
+            o, p = n.child_by_field_name("object"), n.child_by_field_name("property")
+            if o is not None and p is not None:
+                return self._enum_member(rel, _text(o), _text(p), depth + 1)
+        return None
+
+    def _nest_paths(self, rel: str, args: list[Node]) -> list[str]:
+        """`()` -> [''], `('x')`, `(['a', 'b'])`, `({ path: 'x' })`, or a const/enum/import path;
+        anything unresolvable is dynamic."""
         if not args:
             return [""]
         a = args[0]
         if a.type in {"string", "template_string"}:
-            return [_strval(a)]
+            v = _static_string(a)
+            return [v] if v is not None else ["<dynamic>"]
         if a.type == "array":
-            out = [_strval(c) for c in a.named_children if c.type in {"string", "template_string"}]
-            return out if len(out) == len(a.named_children) and out else ["<dynamic>"]
+            out: list[str] = []
+            for c in a.named_children:
+                v = self._path_value(rel, c)
+                if v is None:
+                    return ["<dynamic>"]
+                out.append(v)
+            return out if out else ["<dynamic>"]
         if a.type == "object":
             for c in a.named_children:
                 k = c.child_by_field_name("key") if c.type == "pair" else None
                 if k is not None and _strval(k) == "path":
-                    return Discovery._nest_paths([c.child_by_field_name("value")])
+                    return self._nest_paths(rel, [c.child_by_field_name("value")])
             return [""]  # @Controller({ host: ... }) with no path
-        return ["<dynamic>"]
+        v = self._path_value(rel, a)
+        return [v] if v is not None else ["<dynamic>"]
 
     def _nest_controller(self, rel: str, cls: Node) -> None:
         decos = [c for c in cls.children if c.type == "decorator"]
@@ -544,9 +664,11 @@ class Discovery:
         for d in decos:
             nd = self._nest_decorator(rel, d)
             if nd and nd[0] == "Controller":
-                prefixes = self._nest_paths(nd[1])
+                prefixes = self._nest_paths(rel, nd[1])
             elif nd and nd[0] == "UseGuards":
                 class_guards += [_text(a) for a in nd[1]]
+            elif nd is None and _auth_decorator(d, self.syms[rel].imports):  # custom auth, e.g. immich's @Authenticated({ admin: true })
+                class_guards.append(_text(d.named_children[0]))
         body = cls.child_by_field_name("body")
         if prefixes is None or body is None:
             return
@@ -567,8 +689,10 @@ class Discovery:
                         nd2 = self._nest_decorator(rel, d2)
                         if nd2 and nd2[0] == "UseGuards":
                             guards += [g for g in (_text(a) for a in nd2[1]) if g not in guards]
+                        elif nd2 is None and _auth_decorator(d2, self.syms[rel].imports):
+                            guards.append(_text(d2.named_children[0]))
                     for prefix in prefixes:
-                        for path in self._nest_paths(nd[1]):
+                        for path in self._nest_paths(rel, nd[1]):
                             self.nest.append(FoundRoute(
                                 nd[0].upper(), _join(prefix, path), path, rel, _line(nd[2]), [c], nd[2],
                                 obj_id=f"{rel}:{_line(cls)}:controller", guards=list(guards)))

@@ -5,6 +5,7 @@ Handlers can be inline (`app.post('/x', (req, res) => ...)`) or named and import
 another file (`app.post('/x', handler.method)`). One hop into data-access methods
 (`dao.method(...)`) is followed, because that is where queries usually live. A light taint
 pass records whether request input reaches each risky call, and the chain it took."""
+import json
 import posixpath
 import re
 from itertools import pairwise
@@ -85,6 +86,7 @@ class Path_:
     confidence: str = "high"  # low: the route's app/router object could not be traced
     condition: str = ""  # environment check the route sits in, if any
     guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...) on the route
+    unresolved: list[str] = field(default_factory=list)  # injected-service calls whose body was not read
     lines: list[int] = field(default_factory=list)  # every sink line when similar calls are grouped
     snippet: str = field(repr=False, default="")
 
@@ -218,7 +220,9 @@ def _nest_decorator_name(fi: FileIndex, expr: Node) -> str | None:
 class RepoIndex:
     def __init__(self, sources: dict[str, bytes]):
         self.files = set(sources)
+        self.top_dirs = {f.split("/", 1)[0] for f in sources if "/" in f}
         self.idx = {rel: FileIndex(rel, code) for rel, code in sources.items()}
+        self.nosql = True  # map_repo turns this off when the repo has no mongodb/mongoose dependency
         # NestJS DI tokens -> (file, class name): { provide: TOKEN, useClass|useExisting: Class }
         self.providers: dict[str, tuple[str, str]] = {}
         for rel, fi in self.idx.items():
@@ -270,13 +274,25 @@ class RepoIndex:
                         self.providers.setdefault(token, (target, _text(cls)))
 
     def resolve_module(self, rel: str, spec: str) -> str | None:
-        if not spec.startswith("."):
-            return None
-        base = posixpath.normpath(posixpath.join(posixpath.dirname(rel), spec))
-        cands = [base, *[base + e for e in MODULE_EXTS], *[base + "/index" + e for e in MODULE_EXTS]]
-        for cand in cands:
-            if cand in self.files:
-                return cand
+        """A relative import, or a baseUrl-style alias such as `src/enum.js` (a common tsconfig
+        setup: the first segment is a top-level folder of the repo). TypeScript ESM imports name
+        the compiled `.js` file, so `.js` also tries the `.ts` source."""
+        if spec.startswith("."):
+            base = posixpath.normpath(posixpath.join(posixpath.dirname(rel), spec))
+        elif spec.split("/", 1)[0] in self.top_dirs:
+            base = posixpath.normpath(spec)
+        else:
+            return None  # a package from node_modules
+        stems = [base]
+        for js, ts in ((".js", ".ts"), (".jsx", ".tsx"), (".mjs", ".mts"), (".cjs", ".cts")):
+            if base.endswith(js):
+                stems.append(base[: -len(js)] + ts)
+                stems.append(base[: -len(js)])
+        for stem in stems:
+            cands = [stem, *[stem + e for e in MODULE_EXTS], *[stem + "/index" + e for e in MODULE_EXTS]]
+            for cand in cands:
+                if cand in self.files:
+                    return cand
         return None
 
     def lookup_member(self, rel: str, var: str, prop: str) -> tuple[str, Node] | None:
@@ -817,13 +833,51 @@ def _injected(ri: RepoIndex, rel: str, node: Node) -> dict[str, list[str]]:
 
     out: dict[str, list[str]] = {}
     for prop, pname in props.items():
-        cands = candidates(tokens.get(pname), types.get(pname))
-        if cands:
-            out[prop] = cands
+        out[prop] = candidates(tokens.get(pname), types.get(pname))
     for prop, tok, tname in fields:
-        cands = candidates(tok, tname)
-        if cands:
-            out.setdefault(prop, cands)
+        out.setdefault(prop, candidates(tok, tname))
+    return out
+
+
+DB_INJECT_DECORATORS = {"InjectModel", "InjectRepository", "InjectDataSource", "InjectConnection",
+                        "InjectEntityManager", "InjectKnex", "InjectKysely"}
+
+
+def _db_clients(ri: RepoIndex, rel: str, node: Node) -> set[str]:
+    """Injected `this.<name>`s that are database clients rather than application services: injected
+    with @InjectModel/@InjectRepository/..., typed with a class from a package (DataSource from
+    typeorm, Kysely, Model from mongoose, PrismaClient, ...), or named like one (db, pool, knex...).
+    Their calls are the database calls, so they stay sinks; an app service is a hop."""
+    cls = _class_of(node)
+    body = cls.child_by_field_name("body") if cls is not None else None
+    if body is None:
+        return set()
+    fi = ri.idx[rel]
+    ctor = next((c for c in body.named_children
+                 if c.type == "method_definition" and _text(c.child_by_field_name("name")) == "constructor"), None)
+    params = ctor.child_by_field_name("parameters") if ctor is not None else None
+    members = [c for c in (params.named_children if params is not None else [])
+               if c.type in {"required_parameter", "optional_parameter"}]
+    members += [f for f in body.named_children if f.type == "public_field_definition"]
+    out: set[str] = set()
+    for m in members:
+        nm = m.child_by_field_name("pattern") if m.type != "public_field_definition" else m.child_by_field_name("name")
+        if nm is None:
+            continue
+        name = _text(nm)
+        decos = {_decorator_name(d) for d in m.children if d.type == "decorator"}
+        tname = None
+        ann = next((x for x in m.children if x.type == "type_annotation"), None)
+        if ann is not None and ann.named_children:
+            tn = ann.named_children[0]
+            if tn.type == "generic_type":
+                tn = tn.child_by_field_name("name") or (tn.named_children[0] if tn.named_children else None)
+            if tn is not None and tn.type == "type_identifier":
+                tname = _text(tn)
+        spec = (fi.imports.get(tname) or fi.requires.get(tname)) if tname else None
+        from_package = bool(spec) and not spec.startswith(".") and spec.split("/", 1)[0] not in ri.top_dirs
+        if decos & DB_INJECT_DECORATORS or from_package or DB_RECEIVER.search(name):
+            out.add(name)
     return out
 
 
@@ -839,10 +893,13 @@ def _class_method(node: Node, name: str) -> Node | None:
     return None
 
 
-def _calls(ri: RepoIndex, file: str, node: Node):
+def _calls(ri: RepoIndex, file: str, node: Node, unresolved: list[str] | None = None):
     """Yield (label, call node, target file, target method) for each call in `node` that resolves
-    to a function: `dao.method(...)`, `this.service.method(...)` and `this.method(...)`."""
+    to a function: `dao.method(...)`, `this.service.method(...)` and `this.method(...)`.
+    When `unresolved` is given, calls on an injected service whose body is not in the repo (or not
+    read because of the file cap) are appended there, so triage knows the deciding code is missing."""
     injected = _injected(ri, file, node)
+    clients = _db_clients(ri, file, node) if unresolved is not None else set()
     for n in _walk(node):
         if n.type != "call_expression":
             continue
@@ -860,11 +917,14 @@ def _calls(ri: RepoIndex, file: str, node: Node):
             r = (file, m) if m is not None else None
         elif obj.type == "member_expression" and obj.child_by_field_name("object") is not None \
                 and _text(obj.child_by_field_name("object")) == "this":
-            for target in injected.get(_text(obj.child_by_field_name("property")), []):
+            prop_name = _text(obj.child_by_field_name("property"))
+            for target in injected.get(prop_name, []):
                 m = ri.idx[target].funcs.get(p)
                 if m is not None:
                     r = (target, m)
                     break
+            if r is None and prop_name in injected and prop_name not in clients and unresolved is not None:
+                unresolved.append(_text(n))  # the service's body was never available
         if r is not None and r[1] is not node:
             label = f"{_text(obj)}.{p}"
             yield label, n, r[0], r[1]
@@ -932,6 +992,7 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     if handler is None or not sources:
         return out
     hinit: dict[str, str] = {}
+    unresolved: list[str] = []
     for name, label, line, safe in _nest_param_inputs(handler, ri, hfile):
         hinit[name] = f"{label} ({hfile}:{line})"
         for f in safe:
@@ -939,8 +1000,12 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     htaint = _taint(handler, hinit, where=hfile)
     # `dao.insert(...)` in the handler looks like a database call, but it is the hop itself:
     # the real query is inside the method, so keep only the hop to avoid reporting it twice.
-    hop_vias = {label for label, *_ in _calls(ri, hfile, handler)}
-    candidates = [("", hfile, s, hsnip) for s in _sinks(handler, hfile, htaint) if s.call not in hop_vias]
+    # A call on an injected service (`this.items.remove(id)`) is a hop even when its file was not
+    # read: the method body holds the query, so the call itself is not a database sink.
+    injected_names = set(_injected(ri, hfile, handler)) - _db_clients(ri, hfile, handler)
+    hop_vias = {label for label, *_ in _calls(ri, hfile, handler, unresolved)}
+    candidates = [("", hfile, s, hsnip, unresolved) for s in _sinks(handler, hfile, htaint)
+                  if s.call not in hop_vias and not _is_service_call(s.call, injected_names)]
     for steps, dfile, dnode, dtaint in _trace_hops(ri, hfile, handler, htaint):
         via = " -> ".join(label for label, *_ in steps)
         # Show the call at each hop and the deepest method's own body: the rest may hold
@@ -949,11 +1014,19 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         for prev, cur in pairwise(steps):
             dsnip += f"\n// {prev[0]} (in {prev[3]}) calls:\n{cur[1]}\n"
         dsnip += f"\n// --- {steps[-1][0]} is defined in {dfile} ---\n" + _text(dnode)
-        deeper = {label for label, *_ in _calls(ri, dfile, dnode)}
-        candidates += [(via, dfile, s, dsnip) for s in _sinks(dnode, dfile, dtaint) if s.call not in deeper]
-    for i, (via, sfile, s, snip) in enumerate(candidates):
+        # unread calls inside the reached method decide this path too (a service that asks
+        # another, unread, service for the file path): they get the same warning and score cap
+        hop_unresolved: list[str] = []
+        deeper = {label for label, *_ in _calls(ri, dfile, dnode, hop_unresolved)}
+        injected_d = set(_injected(ri, dfile, dnode)) - _db_clients(ri, dfile, dnode)
+        chain_unresolved = list(dict.fromkeys(unresolved + hop_unresolved))
+        candidates += [(via, dfile, s, dsnip, chain_unresolved) for s in _sinks(dnode, dfile, dtaint)
+                       if s.call not in deeper and not _is_service_call(s.call, injected_d)]
+    for i, (via, sfile, s, snip, unres) in enumerate(candidates):
         out.append(Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
-                         via=via, snippet=snip, **common))
+                         via=via, snippet=snip, unresolved=list(unres), **common))
+    if not ri.nosql:  # NoSQL calls are only risky where the repo actually uses MongoDB/mongoose
+        out = [p for p in out if p.sink.kind != "nosql"]
     return out
 
 
@@ -966,8 +1039,38 @@ def map_source(code: bytes, file: str) -> list[Path_]:
     return map_sources({file: code})
 
 
+def _is_service_call(call: str, injected_names: set[str]) -> bool:
+    """A call on an injected application service (not a database client): a hop, never a sink."""
+    return any(call.startswith(f"this.{n}.") for n in injected_names)
+
+
+def _has_nosql_dep(root: Path, files: list[str] | None = None) -> bool:
+    """True when the repo uses MongoDB: the root manifest, or the manifest of any workspace app
+    that holds scanned files (a monorepo root rarely lists `mongoose`; `apps/api/package.json` does).
+    With no manifest at all (pasted code, a bare folder) NoSQL detection stays on."""
+    dirs = {Path(".")}
+    for f in files or []:
+        parent = Path(f).parent
+        while parent != Path("."):
+            dirs.add(parent)
+            parent = parent.parent
+    found = False
+    for d in dirs:
+        try:
+            pkg = json.loads((root / d / "package.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        found = True
+        deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+        if "mongodb" in deps or "mongoose" in deps:
+            return True
+    return not found
+
+
 def map_repo(root: Path, files: list[str]) -> list[Path_]:
-    return map_sources({f: (root / f).read_bytes() for f in files})
+    ri = RepoIndex({f: (root / f).read_bytes() for f in files})
+    ri.nosql = _has_nosql_dep(root, files)
+    return [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
 
 
 def rank_paths(paths: list[Path_]) -> list[Path_]:

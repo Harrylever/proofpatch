@@ -26,6 +26,10 @@ export interface FindingCard {
   vuln_type: string;
   reason: string;
   tags: Tags | null;
+  label?: string;        // the sink kind's CWE title; older saved runs lack it
+  app?: string | null;   // which app the route belongs to when a repo holds several
+  guards?: string[];     // NestJS @UseGuards / custom auth decorators on the route
+  unresolved?: string[]; // calls whose bodies were not available to triage
 }
 
 export interface PlanStep {
