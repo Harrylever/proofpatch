@@ -185,6 +185,7 @@ docs/       Notes
 - 2026-12-16: `main` is protected (required checks `backend`, `frontend`, `template`, branch up to date); automatic deploys wait at most 300 s at restart and `railway sandbox exec` gets 1800 s, so an update is never cut off mid-way.
 - 2026-12-16: CI checks a PR's description against the template and its title against Conventional Commits (`.github/workflows/pr-template.yml`, `scripts/check_pr_template.py`); `Deploy worker` (`.github/workflows/deploy-worker.yml`) updates the Railway worker on every merge to `main`: pull, `scripts/public_prepare.sh`, restart, then check `/health`.
 - 2026-12-16: dark theme: the Swiss Instrument palette inverted under a `.dark` token block, the stored theme applied before first paint, and a small header toggle cycling system → light → dark → system.
+- 2026-12-17: brand and search: a new mark (the ink square cut along its diagonal: flaw found, patch applied), app icons and a web manifest, full Open Graph/Twitter metadata, robots, sitemap and JSON-LD. Shared `?run=` links get their own title and card (`/og?run=<id>`) from the run's summary, falling back to the generic card within 1.5 s if the worker is offline. Set `NEXT_PUBLIC_SITE_URL` at build time.
 
 ## Prior work and AI disclosure
 
@@ -193,7 +194,7 @@ docs/       Notes
 
 ## Credits
 
-Libraries: FastAPI, Uvicorn, sse-starlette, httpx, docker (Python SDK), tree-sitter, tree-sitter-javascript, python-dotenv, pydantic, Next.js, React, Tailwind CSS, shadcn/ui, Express, better-sqlite3.
+Libraries: FastAPI, Uvicorn, sse-starlette, httpx, docker (Python SDK), tree-sitter, tree-sitter-javascript, python-dotenv, pydantic, Next.js, React, Tailwind CSS, shadcn/ui, Satori and resvg (brand files and share cards), Express, better-sqlite3. Fonts: Geist and IBM Plex Mono (SIL OFL).
 Models: served via Fireworks Nexus Auto (the actual model names seen in traces will be listed here after kickoff).
 Infrastructure: Docker, Node.js, Python, uv, MongoDB.
 Benchmark target: [OWASP NodeGoat](https://github.com/OWASP/NodeGoat) (Apache-2.0), cloned at run time, not included in this repo.
