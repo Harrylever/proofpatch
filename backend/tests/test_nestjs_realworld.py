@@ -180,3 +180,45 @@ export class WorkerController {
 """}
     rs = discover(RepoIndex(files))
     assert len(rs) == 1 and rs[0].guards == ["MaintenanceRoute()"]  # ApiDoc is documentation, not auth
+
+
+def test_injected_database_clients_keep_their_sinks():
+    # an injected DB client is not an application service: its calls are the database calls
+    files = {"src/items.controller.ts": b"""
+import { Controller, Get, Query } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { DataSource } from 'typeorm';
+import { Model } from 'mongoose';
+import { ItemsService } from './items.service';
+
+@Controller('items')
+export class ItemsController {
+  constructor(
+    private readonly dataSource: DataSource,
+    @InjectModel('Item') private readonly itemModel: Model<any>,
+    private readonly items: ItemsService,
+  ) {}
+
+  @Get('sql')
+  bySql(@Query('id') id: string) {
+    return this.dataSource.query('SELECT * FROM items WHERE id = ' + id);
+  }
+
+  @Get('mongo')
+  byMongo(@Query('name') name: string) {
+    return this.itemModel.find({ name: name });
+  }
+
+  @Get('svc')
+  bySvc(@Query('id') id: string) {
+    return this.items.remove(id);
+  }
+}
+"""}
+    paths = map_sources(files)
+    got = {(p.route, p.sink.kind, p.sink.call) for p in paths}
+    assert ("/items/sql", "sql", "this.dataSource.query") in got
+    assert ("/items/mongo", "nosql", "this.itemModel.find") in got
+    assert not any(p.route == "/items/svc" for p in paths)  # unread app service: a hop, not a sink
+    sql = next(p for p in paths if p.route == "/items/sql")
+    assert sql.unresolved == []  # a DB client is not a missing service body

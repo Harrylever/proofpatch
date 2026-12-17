@@ -839,6 +839,48 @@ def _injected(ri: RepoIndex, rel: str, node: Node) -> dict[str, list[str]]:
     return out
 
 
+DB_INJECT_DECORATORS = {"InjectModel", "InjectRepository", "InjectDataSource", "InjectConnection",
+                        "InjectEntityManager", "InjectKnex", "InjectKysely"}
+
+
+def _db_clients(ri: RepoIndex, rel: str, node: Node) -> set[str]:
+    """Injected `this.<name>`s that are database clients rather than application services: injected
+    with @InjectModel/@InjectRepository/..., typed with a class from a package (DataSource from
+    typeorm, Kysely, Model from mongoose, PrismaClient, ...), or named like one (db, pool, knex...).
+    Their calls are the database calls, so they stay sinks; an app service is a hop."""
+    cls = _class_of(node)
+    body = cls.child_by_field_name("body") if cls is not None else None
+    if body is None:
+        return set()
+    fi = ri.idx[rel]
+    ctor = next((c for c in body.named_children
+                 if c.type == "method_definition" and _text(c.child_by_field_name("name")) == "constructor"), None)
+    params = ctor.child_by_field_name("parameters") if ctor is not None else None
+    members = [c for c in (params.named_children if params is not None else [])
+               if c.type in {"required_parameter", "optional_parameter"}]
+    members += [f for f in body.named_children if f.type == "public_field_definition"]
+    out: set[str] = set()
+    for m in members:
+        nm = m.child_by_field_name("pattern") if m.type != "public_field_definition" else m.child_by_field_name("name")
+        if nm is None:
+            continue
+        name = _text(nm)
+        decos = {_decorator_name(d) for d in m.children if d.type == "decorator"}
+        tname = None
+        ann = next((x for x in m.children if x.type == "type_annotation"), None)
+        if ann is not None and ann.named_children:
+            tn = ann.named_children[0]
+            if tn.type == "generic_type":
+                tn = tn.child_by_field_name("name") or (tn.named_children[0] if tn.named_children else None)
+            if tn is not None and tn.type == "type_identifier":
+                tname = _text(tn)
+        spec = (fi.imports.get(tname) or fi.requires.get(tname)) if tname else None
+        from_package = bool(spec) and not spec.startswith(".") and spec.split("/", 1)[0] not in ri.top_dirs
+        if decos & DB_INJECT_DECORATORS or from_package or DB_RECEIVER.search(name):
+            out.add(name)
+    return out
+
+
 def _class_method(node: Node, name: str) -> Node | None:
     """The method `name` of the class that `node` sits in."""
     cls = _class_of(node)
@@ -857,6 +899,7 @@ def _calls(ri: RepoIndex, file: str, node: Node, unresolved: list[str] | None = 
     When `unresolved` is given, calls on an injected service whose body is not in the repo (or not
     read because of the file cap) are appended there, so triage knows the deciding code is missing."""
     injected = _injected(ri, file, node)
+    clients = _db_clients(ri, file, node) if unresolved is not None else set()
     for n in _walk(node):
         if n.type != "call_expression":
             continue
@@ -880,7 +923,7 @@ def _calls(ri: RepoIndex, file: str, node: Node, unresolved: list[str] | None = 
                 if m is not None:
                     r = (target, m)
                     break
-            if r is None and prop_name in injected and unresolved is not None:
+            if r is None and prop_name in injected and prop_name not in clients and unresolved is not None:
                 unresolved.append(_text(n))  # the service's body was never available
         if r is not None and r[1] is not node:
             label = f"{_text(obj)}.{p}"
@@ -959,7 +1002,7 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     # the real query is inside the method, so keep only the hop to avoid reporting it twice.
     # A call on an injected service (`this.items.remove(id)`) is a hop even when its file was not
     # read: the method body holds the query, so the call itself is not a database sink.
-    injected_names = set(_injected(ri, hfile, handler))
+    injected_names = set(_injected(ri, hfile, handler)) - _db_clients(ri, hfile, handler)
     hop_vias = {label for label, *_ in _calls(ri, hfile, handler, unresolved)}
     candidates = [("", hfile, s, hsnip) for s in _sinks(handler, hfile, htaint)
                   if s.call not in hop_vias and not _is_service_call(s.call, injected_names)]
@@ -972,7 +1015,7 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
             dsnip += f"\n// {prev[0]} (in {prev[3]}) calls:\n{cur[1]}\n"
         dsnip += f"\n// --- {steps[-1][0]} is defined in {dfile} ---\n" + _text(dnode)
         deeper = {label for label, *_ in _calls(ri, dfile, dnode)}
-        injected_d = set(_injected(ri, dfile, dnode))
+        injected_d = set(_injected(ri, dfile, dnode)) - _db_clients(ri, dfile, dnode)
         candidates += [(via, dfile, s, dsnip) for s in _sinks(dnode, dfile, dtaint)
                        if s.call not in deeper and not _is_service_call(s.call, injected_d)]
     for i, (via, sfile, s, snip) in enumerate(candidates):
@@ -993,6 +1036,7 @@ def map_source(code: bytes, file: str) -> list[Path_]:
 
 
 def _is_service_call(call: str, injected_names: set[str]) -> bool:
+    """A call on an injected application service (not a database client): a hop, never a sink."""
     return any(call.startswith(f"this.{n}.") for n in injected_names)
 
 
