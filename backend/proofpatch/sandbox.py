@@ -260,6 +260,10 @@ class Sandbox:
         self.build_log = (r.stdout + r.stderr)[-2000:]
         if r.returncode != 0:
             hint = " (is this target prepared? run scripts/public_prepare.sh)" if pre else ""
+            if not pre and "COPY failed" in self.build_log:
+                hint += (". The Dockerfile copies files that are outside the folder being built — a folder "
+                         "URL inside a monorepo often needs files from the repository root; try the "
+                         "repository root or a standalone app")
             raise SandboxError(f"image build failed{hint}: {self.build_log[-400:]}")
 
     def up(self) -> "Sandbox":

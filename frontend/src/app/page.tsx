@@ -150,6 +150,7 @@ export default function Home() {
                   <p className="font-mono text-[11.5px] text-muted-foreground">
                     {run.mode === "reason" ? "Reasoning only, nothing run" : "Full run in the sandbox"}
                     {run.files !== undefined && `, ${run.files} file${run.files === 1 ? "" : "s"}`}
+                    {run.truncated && ` (scan limit reached — only the first ${run.files} were read)`}
                     {run.candidates !== undefined && `, ${run.candidates} candidate path${run.candidates === 1 ? "" : "s"}`}
                   </p>
                   <h1 className="mt-1 truncate font-mono text-[20px] font-medium tracking-[-0.02em]">{shortSource(run.source) || runId}</h1>
