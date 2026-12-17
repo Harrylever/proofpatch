@@ -31,15 +31,36 @@ def _quiet(*_a, **_k) -> None:
     pass
 
 
+APP_DIRS = {"controllers", "routes", "src", "api", "app", "modules"}  # not app names
+
+
+def _app_of(route_file: str) -> str | None:
+    """Which app a route belongs to, when a repo holds more than one (immich has the API in
+    src/controllers and a maintenance worker in src/maintenance): the folder above the controller,
+    unless it is a generic one."""
+    parts = route_file.split("/")[:-1]
+    for part in reversed(parts):
+        if part not in APP_DIRS:
+            return part
+    return None
+
+
 def finding_card(f: dict) -> dict:
-    """What the page needs to draw one finding before any proof exists."""
+    """What the page needs to draw one finding before any proof exists. The label comes from the
+    sink kind's CWE title, not the model's free text, so the label, the filter and the CWE tag
+    always agree ("Path traversal", never "path_traversal")."""
     p = f["path"]
+    kind = p["sink"]["kind"]
     lines = p.get("lines") or [p["sink"]["line"]]
-    return {"id": p["id"], "route": f"{p['method']} {p['route']}", "kind": p["sink"]["kind"],
+    std = tags_for(kind)
+    return {"id": p["id"], "route": f"{p['method']} {p['route']}", "kind": kind,
+            "label": std["title"] if std else f["vuln_type"],
             "where": f"{p['sink'].get('file') or p['file']}:{','.join(map(str, lines))}",
             "call": p["sink"]["call"], "via": p.get("via") or None, "score": f["score"],
             "exploitable": f["exploitable"], "parsed": f["parsed"], "vuln_type": f["vuln_type"],
-            "reason": f["reason"], "tags": tags_for(p["sink"]["kind"]) if f["exploitable"] else None}
+            "reason": f["reason"], "tags": std if f["exploitable"] else None,
+            "app": _app_of(p.get("route_file") or p["file"]),
+            "guards": p.get("guards") or [], "unresolved": p.get("unresolved") or []}
 
 
 def model_row(row: dict) -> dict:

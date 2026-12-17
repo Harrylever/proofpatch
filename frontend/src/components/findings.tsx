@@ -45,13 +45,26 @@ export function Findings({
               <div className="min-w-0">
                 <p className="flex flex-wrap items-baseline gap-x-2">
                   <code className="font-mono text-[13px] font-medium">{f.route}</code>
-                  <span className="text-sm text-muted-foreground">{f.tags?.title ?? f.vuln_type}</span>
+                  <span className="text-sm text-muted-foreground">{f.label ?? f.tags?.title ?? f.vuln_type}</span>
+                  {f.app && (
+                    <span className="rounded-[2px] border border-border px-1.5 font-mono text-[11px] text-muted-foreground">
+                      {f.app}
+                    </span>
+                  )}
                 </p>
                 <p className="mt-0.5 truncate text-xs text-muted-foreground">
                   <code className="font-mono">{f.where}</code> via {f.call}
                   {f.via && <>, through {f.via}</>}
                 </p>
                 {f.reason && <p className="mt-1 text-sm">{f.reason}</p>}
+                {(f.guards?.length || f.unresolved?.length) ? (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {f.guards?.length ? <>Behind auth: <code className="font-mono">{f.guards.join(", ")}</code>. </> : null}
+                    {f.unresolved?.length ? (
+                      <>The code that decides this was not available to the scan (<code className="font-mono">{f.unresolved[0]}</code>{f.unresolved.length > 1 ? ` and ${f.unresolved.length - 1} more` : ""}), so the score is capped.</>
+                    ) : null}
+                  </p>
+                ) : null}
               </div>
               <div className="flex flex-row items-center gap-3 sm:flex-col sm:items-end sm:gap-1.5">
                 <span className={cn("text-sm", st.className)}>{st.text}</span>

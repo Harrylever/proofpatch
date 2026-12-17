@@ -61,20 +61,43 @@ def save_paste(code: str, workdir: Path) -> Path:
     return root
 
 
+ENTRY_STEMS = {"main", "server", "app", "index"}  # entry points: main.ts, server.ts, ...
+
+
+def _file_priority(rel: str) -> int:
+    """What to read first when the file cap is hit. Entry points, modules, controllers/routes and
+    services/repositories come before the rest: startup files are where setGlobalPrefix and the
+    app wiring live, and controllers are where the routes are."""
+    name = rel.rsplit("/", 1)[-1].lower()
+    stem = name.split(".")[0]
+    if stem in ENTRY_STEMS:
+        return 0
+    if ".module." in name:
+        return 1
+    if ".controller." in name or "/controllers/" in rel or "/routes/" in rel:
+        return 2
+    if stem in {"enum", "enums", "constants", "routes"}:  # route-path enums and constants live here
+        return 2
+    if ".service." in name or ".repository." in name:
+        return 3
+    return 4
+
+
 def collect_files(root: Path, max_files: int) -> IngestResult:
-    found: list[str] = []
-    truncated = False
+    candidates: list[tuple[int, str]] = []
+    total = 0
     for p in sorted(root.rglob("*")):
-        rel = p.relative_to(root)
-        if any(part in SKIP_DIRS for part in rel.parts):
+        rel = p.relative_to(root).as_posix()
+        if any(part in SKIP_DIRS for part in rel.split("/")):
             continue
         if not p.is_file() or p.suffix not in JS_EXTS or p.stat().st_size > MAX_FILE_BYTES:
             continue
-        if len(found) >= max_files:
-            truncated = True
-            break
-        found.append(rel.as_posix())
-    return IngestResult(root=root, files=found, truncated=truncated)
+        total += 1
+        candidates.append((_file_priority(rel), rel))
+    # priority first, path order inside a tier: with a cap, a big repo still gets its startup files
+    candidates.sort()
+    found = [rel for _, rel in candidates[:max_files]]
+    return IngestResult(root=root, files=found, truncated=total > len(found))
 
 
 def ingest(src: str, workdir: Path, max_files: int) -> IngestResult:

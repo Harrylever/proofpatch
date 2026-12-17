@@ -27,7 +27,11 @@ def _prompt(p: Path_) -> str:
         f"{' (reached through ' + p.via + ')' if p.via else ''}; "
         f"builds argument dynamically: {p.sink.dynamic}; "
         f"request input reaches it: {p.sink.tainted}"
-        f"{'; trace: ' + p.sink.trace if p.sink.trace else ''}\n\nHandler code:\n{p.snippet[:3000]}"
+        f"{'; trace: ' + p.sink.trace if p.sink.trace else ''}"
+        + (f"\nCalls whose bodies were not available (the deciding code was not shown): "
+           f"{', '.join(p.unresolved)}. Treat their effect as unknown; do not assume input reaches "
+           "the risky call unsanitised." if p.unresolved else "")
+        + f"\n\nHandler code:\n{p.snippet[:3000]}"
     )
 
 
@@ -81,6 +85,8 @@ def triage(paths: list[Path_], nexus: Nexus, limit: int = 15, effort: str | None
         if not v["parsed"]:
             retried = True
             v = parse_verdict(nexus.chat("triage_retry", SYSTEM + STRICT, prompt, max_tokens=3000, reasoning_effort=effort))
+        if p.unresolved and v["parsed"]:
+            v["score"] = min(v["score"], 7)  # the deciding service body was never shown
         results.append({"path": p.to_dict() | {"snippet": None}, **v, "retried": retried})
     # scored findings first by exploitability and score; unscored ones after, never mixed in as "unlikely"
     results.sort(key=lambda r: (r["parsed"], r["exploitable"], r["score"]), reverse=True)
