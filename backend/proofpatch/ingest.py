@@ -5,8 +5,10 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-SKIP_DIRS = {"node_modules", ".git", "dist", "build", "coverage", ".next"}
+SKIP_DIRS = {"node_modules", ".git", "dist", "build", "coverage", ".next", ".venv", "venv", "__pycache__",
+             "site-packages", "migrations", "tests", "test"}
 JS_EXTS = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
+SCAN_EXTS = JS_EXTS | {".py"}  # Python is mapped and triaged; only JS is ever patched
 MAX_FILE_BYTES = 200_000
 
 
@@ -90,7 +92,7 @@ def collect_files(root: Path, max_files: int) -> IngestResult:
         rel = p.relative_to(root).as_posix()
         if any(part in SKIP_DIRS for part in rel.split("/")):
             continue
-        if not p.is_file() or p.suffix not in JS_EXTS or p.stat().st_size > MAX_FILE_BYTES:
+        if not p.is_file() or p.suffix not in SCAN_EXTS or p.stat().st_size > MAX_FILE_BYTES:
             continue
         total += 1
         candidates.append((_file_priority(rel), rel))
