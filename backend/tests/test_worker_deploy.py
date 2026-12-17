@@ -152,4 +152,27 @@ def test_full_run_limits_can_be_tuned_by_a_repo_variable():
     job = d["jobs"]["update"]
     assert job["env"]["FULL_RUNS_PER_HOUR"] == "${{ vars.FULL_RUNS_PER_HOUR || '2' }}"
     run = next(str(s.get("run", "")) for s in job["steps"] if "worker_update.sh" in str(s.get("run", "")))
-    assert 'export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"' in run  # reaches uvicorn via railway_worker.sh
+    # the value must be substituted on the runner and baked into the sandbox command: inside the
+    # sandbox FULL_RUNS_PER_HOUR is unset, so a remote `${FULL_RUNS_PER_HOUR:-2}` silently gave 2
+    assert 'CMD="export FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR; $CMD"' in run
+    assert 'export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"' not in run
+
+
+def test_invalid_limit_is_rejected_before_the_worker_is_drained():
+    # validating after the drain would leave the running worker refusing runs (503) for good
+    d, _ = load_workflow("deploy-worker.yml")
+    steps = d["jobs"]["update"]["steps"]
+    validate = next(i for i, s in enumerate(steps) if "*[!0-9]*" in str(s.get("run", "")))
+    drain = next(i for i, s in enumerate(steps) if "Drain the worker" in str(s.get("name", "")))
+    assert validate < drain, [s.get("name") for s in steps]
+    update_run = next(str(s.get("run", "")) for s in steps if "worker_update.sh" in str(s.get("run", "")))
+    assert "*[!0-9]*" not in update_run
+
+
+def test_a_failed_deploy_clears_the_drain_flag():
+    # if a step fails after the drain, the worker must not stay unavailable
+    d, _ = load_workflow("deploy-worker.yml")
+    steps = d["jobs"]["update"]["steps"]
+    cleanup = next(s for s in steps if "drain flag" in str(s.get("name", "")).lower() and "failed" in str(s.get("name", "")).lower())
+    assert cleanup.get("if") == "failure()"
+    assert "rm -f /root/.draining" in cleanup["run"]
