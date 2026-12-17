@@ -166,6 +166,20 @@ export default function Home() {
 
               <StepRail steps={run.steps} />
 
+              {(() => {
+                const detail = Object.values(run.steps).find((s) => s.status === "error" && s.detail)?.detail;
+                return detail ? (
+                  <details className="text-sm">
+                    <summary className="cursor-pointer font-mono text-[12px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground">
+                      Show build log
+                    </summary>
+                    <pre className="mt-2 max-h-[60vh] overflow-auto whitespace-pre-wrap break-words bg-code px-3.5 py-3 font-mono text-[12px] leading-relaxed text-[#f1f2f4]">
+                      {detail}
+                    </pre>
+                  </details>
+                ) : null;
+              })()}
+
               {run.error && (
                 <p role="alert" className="border-l-2 border-exploit bg-exploit-soft px-4 py-3 text-sm text-exploit">
                   The run stopped: {run.error}
@@ -207,9 +221,15 @@ export default function Home() {
                 </p>
               )}
               {run.finished && run.mode === "full" && !run.proof && !run.error && !noCandidates && (
-                <p className="border-y border-border py-5 text-sm">
-                  Nothing was proven in the sandbox. The findings below are leads, not confirmed flaws.
-                </p>
+                (run.steps.verify.status === "error" || run.steps.exploit.status === "error") ? (
+                  <p className="border-y border-border py-5 text-sm">
+                    The sandbox couldn&apos;t build this repo, so no exploit was attempted. The findings below are leads.
+                  </p>
+                ) : (
+                  <p className="border-y border-border py-5 text-sm">
+                    Nothing was proven in the sandbox. The findings below are leads, not confirmed flaws.
+                  </p>
+                )
               )}
               {run.report && runId && (
                 <Reveal delay={80}>
