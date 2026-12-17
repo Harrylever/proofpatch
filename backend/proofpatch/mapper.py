@@ -1004,7 +1004,7 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     # read: the method body holds the query, so the call itself is not a database sink.
     injected_names = set(_injected(ri, hfile, handler)) - _db_clients(ri, hfile, handler)
     hop_vias = {label for label, *_ in _calls(ri, hfile, handler, unresolved)}
-    candidates = [("", hfile, s, hsnip) for s in _sinks(handler, hfile, htaint)
+    candidates = [("", hfile, s, hsnip, unresolved) for s in _sinks(handler, hfile, htaint)
                   if s.call not in hop_vias and not _is_service_call(s.call, injected_names)]
     for steps, dfile, dnode, dtaint in _trace_hops(ri, hfile, handler, htaint):
         via = " -> ".join(label for label, *_ in steps)
@@ -1014,13 +1014,17 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         for prev, cur in pairwise(steps):
             dsnip += f"\n// {prev[0]} (in {prev[3]}) calls:\n{cur[1]}\n"
         dsnip += f"\n// --- {steps[-1][0]} is defined in {dfile} ---\n" + _text(dnode)
-        deeper = {label for label, *_ in _calls(ri, dfile, dnode)}
+        # unread calls inside the reached method decide this path too (a service that asks
+        # another, unread, service for the file path): they get the same warning and score cap
+        hop_unresolved: list[str] = []
+        deeper = {label for label, *_ in _calls(ri, dfile, dnode, hop_unresolved)}
         injected_d = set(_injected(ri, dfile, dnode)) - _db_clients(ri, dfile, dnode)
-        candidates += [(via, dfile, s, dsnip) for s in _sinks(dnode, dfile, dtaint)
+        chain_unresolved = list(dict.fromkeys(unresolved + hop_unresolved))
+        candidates += [(via, dfile, s, dsnip, chain_unresolved) for s in _sinks(dnode, dfile, dtaint)
                        if s.call not in deeper and not _is_service_call(s.call, injected_d)]
-    for i, (via, sfile, s, snip) in enumerate(candidates):
+    for i, (via, sfile, s, snip, unres) in enumerate(candidates):
         out.append(Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
-                         via=via, snippet=snip, unresolved=list(unresolved), **common))
+                         via=via, snippet=snip, unresolved=list(unres), **common))
     if not ri.nosql:  # NoSQL calls are only risky where the repo actually uses MongoDB/mongoose
         out = [p for p in out if p.sink.kind != "nosql"]
     return out

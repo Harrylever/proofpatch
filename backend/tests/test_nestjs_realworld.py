@@ -222,3 +222,41 @@ export class ItemsController {
     assert not any(p.route == "/items/svc" for p in paths)  # unread app service: a hop, not a sink
     sql = next(p for p in paths if p.route == "/items/sql")
     assert sql.unresolved == []  # a DB client is not a missing service body
+
+
+def test_unread_calls_inside_reached_methods_are_recorded_for_their_paths():
+    # the sink is in BackupService (read); the code deciding the path is in PathService (not read)
+    files = {
+        "src/backup.controller.ts": b"""
+import { Controller, Get, Param } from '@nestjs/common';
+import { BackupService } from './backup.service';
+
+@Controller('backups')
+export class BackupController {
+  constructor(private readonly backups: BackupService) {}
+
+  @Get(':name')
+  download(@Param('name') name: string) {
+    return this.backups.read(name);
+  }
+}
+""",
+        "src/backup.service.ts": b"""
+import { readFileSync } from 'fs';
+import { PathService } from './path.service';
+
+export class BackupService {
+  constructor(private readonly paths: PathService) {}
+
+  read(name: string) {
+    const file = this.paths.resolve(name);
+    return readFileSync(file);
+  }
+}
+""",
+    }
+    paths = map_sources(files)
+    assert len(paths) == 1
+    p = paths[0]
+    assert p.via == "this.backups.read" and p.sink.kind == "path"
+    assert p.unresolved == ["this.paths.resolve(name)"]
