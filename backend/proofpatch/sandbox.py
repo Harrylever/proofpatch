@@ -67,6 +67,35 @@ class SandboxError(RuntimeError):
     pass
 
 
+COPY_RE = re.compile(r"^(COPY|ADD)\s+(.+)$")
+
+
+def missing_copy_sources(dockerfile: str, root: Path) -> list[str]:
+    """COPY/ADD sources in the Dockerfile that do not exist in the build context. Skips flags,
+    `--from` stages and variables. Catches a monorepo folder whose Dockerfile needs the repo root
+    (workspace lockfiles, packages/, ...) before any docker build is attempted."""
+    logical = re.sub(r"\\\s*\n", " ", dockerfile)  # join continuation lines
+    missing: list[str] = []
+    for line in logical.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = COPY_RE.match(line)
+        if not m:
+            continue
+        tokens = m.group(2).split()
+        if any(t.startswith("--from=") or t == "--from" for t in tokens):
+            continue  # copies from another stage or image, not from the build context
+        paths = [t for t in tokens if not t.startswith("--")]
+        for src in paths[:-1]:
+            if src.startswith(("http://", "https://")) or "$" in src or src in {".", "./"}:
+                continue
+            pattern = src.lstrip("./")
+            if not list(root.glob(pattern)):
+                missing.append(src)
+    return missing
+
+
 @dataclass
 class Service:
     name: str
@@ -253,8 +282,19 @@ class Sandbox:
         elif OFFLINE_BUILD and not self.env:  # a throwaway remote sandbox may build anything
             raise SandboxError("this worker only builds prepared targets (see scripts/public_prepare.sh)")
         else:
-            if not (self.src / "Dockerfile").exists():
-                (self.src / "Dockerfile").write_text(default_dockerfile(self.src))
+            df_path = self.src / "Dockerfile"
+            if not df_path.exists():
+                df_path.write_text(default_dockerfile(self.src))
+            # Fail fast, before docker: a folder URL inside a monorepo often has a Dockerfile that
+            # copies files from the repository root (workspace lockfiles, packages/), which cannot
+            # exist in a build context made of this folder alone.
+            missing = missing_copy_sources(df_path.read_text(errors="replace"), self.src)
+            if missing:
+                raise SandboxError(
+                    "the Dockerfile copies files that are not in this folder: "
+                    + ", ".join(missing[:5])
+                    + ". A folder URL inside a monorepo usually needs files from the repository root; "
+                    "try the repository root or a standalone app")
             args = ["build", "-q", "-t", self.image, str(self.src)]
         r = self._d(*args, timeout=600, check=False)
         self.build_log = (r.stdout + r.stderr)[-2000:]

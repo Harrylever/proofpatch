@@ -1,6 +1,8 @@
 """The generic sandbox profile for a Node repo without its own Dockerfile (TypeScript starters)."""
 import json
 
+import pytest
+
 from proofpatch import sandbox
 from proofpatch.sandbox import (
     MONGO,
@@ -174,10 +176,50 @@ def test_build_failure_on_missing_copy_files_says_to_try_the_repo_root(tmp_path,
     src = tmp_path / "src"
     src.mkdir()
     write_pkg(src, scripts={"build": "nest build", "start": "node dist/main.js"})
-    (src / "Dockerfile").write_text("FROM node:22-slim\nCOPY package.json pnpm-lock.yaml ./\n")
-    import pytest
+    # a Dockerfile the static check can't catch (e.g. .dockerignore excludes it): the hint after the
+    # docker failure still applies
+    (src / "Dockerfile").write_text("FROM node:22-slim\nCOPY . .\n")
     with pytest.raises(sandbox.SandboxError) as e:
         Sandbox(src, TargetSpec("immich-server", 3000), tag="mono1").build()
     msg = str(e.value)
     assert "COPY failed" in msg
     assert "outside" in msg.lower() and "repository root" in msg.lower()
+
+
+def test_dockerfile_copy_sources_are_checked_before_building(tmp_path, monkeypatch):
+    # immich/server/Dockerfile: pnpm-lock.yaml and packages/ live at the monorepo root, so building
+    # the server/ folder can never work — fail fast instead of a remote sandbox build
+    from proofpatch.sandbox import missing_copy_sources
+    (tmp_path / "Dockerfile").write_text(
+        "FROM node:22-slim\n"
+        "COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./\n"
+        "COPY --from=builder /out /out\n"
+        "COPY packages/sdk ./packages/sdk/\n"
+        "COPY . .\n")
+    write_pkg(tmp_path)
+    missing = missing_copy_sources((tmp_path / "Dockerfile").read_text(), tmp_path)
+    assert missing == ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "packages/sdk"]
+
+
+def test_dockerfile_copy_check_ignores_wildcards_and_present_files(tmp_path):
+    from proofpatch.sandbox import missing_copy_sources
+    write_pkg(tmp_path, scripts={"start": "node server.js"})
+    (tmp_path / "package-lock.json").write_text("{}")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.ts").write_text("x")
+    text = ("COPY package*.json ./\nCOPY src ./src\n"
+            "COPY --chown=node:node --from=builder /app/dist ./dist\n")
+    assert missing_copy_sources(text, tmp_path) == []
+
+
+def test_sandbox_fails_fast_when_the_dockerfile_needs_files_outside_the_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "_docker", lambda *a, **k: pytest.fail("must not build"))
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Dockerfile").write_text("FROM node:22-slim\nCOPY pnpm-lock.yaml ./\n")
+    write_pkg(src)
+    with pytest.raises(sandbox.SandboxError) as e:
+        Sandbox(src, TargetSpec("immich-server", 3000), tag="mono2").build()
+    msg = str(e.value)
+    assert "pnpm-lock.yaml" in msg and "repository root" in msg
+    assert "before building" in msg or "not in this folder" in msg

@@ -64,3 +64,16 @@ export function shortSource(source: string | null): string {
   if (!source) return "";
   return source.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "");
 }
+
+/** One plain sentence for a step error. The raw log stays in the step's detail for the toggle. */
+export function shortStepError(note: string): string {
+  if (/not in this folder/i.test(note)) {
+    const files = note.match(/not in this folder: ([^.]*)\./);
+    if (files) return `Couldn't build this repo: its Dockerfile needs ${files[1].trim()} from the repository root.`;
+  }
+  if (/COPY failed|image build failed/i.test(note))
+    return "Couldn't build this repo: its Dockerfile needs files that aren't in this folder.";
+  if (/did not answer its health check/i.test(note)) return "The app didn't answer in the sandbox.";
+  if (/only builds prepared targets/i.test(note)) return "This repo can't be built on the public worker.";
+  return note.split("\n")[0].slice(0, 180);
+}

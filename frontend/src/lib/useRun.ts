@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useReducer } from "react";
+import { shortStepError } from "./format";
 import {
   type Attempt,
   eventsUrl,
@@ -18,6 +19,7 @@ export const STEPS: StepName[] = ["ingest", "map", "triage", "exploit", "verify"
 export interface StepState {
   status: StepStatus;
   note?: string;
+  detail?: string;  // the raw error/log, behind a toggle
 }
 
 export interface Proof {
@@ -92,8 +94,9 @@ function reduce(s: RunState, a: Action): RunState {
       return { ...s, source: d.source, mode: d.mode };
     case "step": {
       const step = d.step as StepName;
-      const note = d.reason ?? d.error ?? (d.status === "error" ? "failed" : undefined);
-      const next: RunState = { ...s, steps: { ...s.steps, [step]: { status: d.status, note } } };
+      const error = d.error ? String(d.error) : undefined;
+      const note = error ? shortStepError(error) : d.reason ?? (d.status === "error" ? "failed" : undefined);
+      const next: RunState = { ...s, steps: { ...s.steps, [step]: { status: d.status, note, detail: error } } };
       if (step === "ingest" && d.status === "done") {
         next.files = d.files;
         next.truncated = !!d.truncated;

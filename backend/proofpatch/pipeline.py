@@ -147,9 +147,13 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services],
                       "remote": remote}
     step = "exploit"
+    done_steps: set[str] = set()
     host = RemoteDocker(Ledger(ledger_path or run_dir / "remote_sandboxes.json"), emit) if remote else nullcontext()
     try:
         emit("step", step="exploit", status="start", sandbox=out["sandbox"], trying=[f["path"]["id"] for f in targets])
+        # The sandbox comes up before any exploit is planned: a build or startup failure belongs to
+        # the proof step, and the steps that never ran get marked skipped rather than left blank.
+        step = "verify"
         with host as docker_env, Sandbox(src, _on(spec, docker_env)) as sb:
             emit("step", step="verify", status="start", note="target is up in the sandbox")
             for f in targets:
@@ -159,9 +163,11 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
                     out["proven"] = rec
                     break
             emit("step", step="exploit", status="done", tried=len(out["tried"]))
+            done_steps.add("exploit")
             emit("step", step="verify", status="done", proven=bool(out["proven"]),
                  proof=out["proven"] and out["proven"]["proof"],
                  finding_id=out["proven"] and out["proven"]["finding_id"])
+            done_steps.add("verify")
             step = "patch"
             if not patch:
                 emit("step", step="patch", status="skipped", reason="not requested")
@@ -176,7 +182,13 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
                 out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work", emit=emit)
                 emit("step", step="patch", status="done", fixed=out["patch"]["fixed"], diff=out["patch"].get("diff"),
                      explanation=out["patch"].get("explanation"))
+                done_steps.add("patch")
     except (SandboxError, NexusError, RemoteError) as e:  # recorded, so the run file and report are still written
         out["error"] = f"{type(e).__name__}: {e}"
         emit("step", step=step, status="error", error=out["error"])
+        why = "sandbox build failed" if "image build failed" in out["error"] or "not in this folder" in out["error"] \
+            else "the sandbox failed before this step"
+        for s in ("exploit", "verify", "patch"):
+            if s != step and s not in done_steps:
+                emit("step", step=s, status="skipped", reason=why)
     return out
