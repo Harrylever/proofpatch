@@ -152,4 +152,8 @@ def test_full_run_limits_can_be_tuned_by_a_repo_variable():
     job = d["jobs"]["update"]
     assert job["env"]["FULL_RUNS_PER_HOUR"] == "${{ vars.FULL_RUNS_PER_HOUR || '2' }}"
     run = next(str(s.get("run", "")) for s in job["steps"] if "worker_update.sh" in str(s.get("run", "")))
-    assert 'export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"' in run  # reaches uvicorn via railway_worker.sh
+    # the value must be substituted on the runner and baked into the sandbox command: inside the
+    # sandbox FULL_RUNS_PER_HOUR is unset, so a remote `${FULL_RUNS_PER_HOUR:-2}` silently gave 2
+    assert 'CMD="export FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR; $CMD"' in run
+    assert 'export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"' not in run
+    assert '*[!0-9]*' in run  # a non-numeric variable is rejected before it reaches the shell

@@ -101,8 +101,12 @@ jobs:
           # starts while the images are rebuilding. Keep it short so the restart cannot outlast
           # the exec timeout below (which must exceed this wait plus the prepare and restart time).
           export WAIT_FOR_IDLE_S=300
-          export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"
           bash scripts/worker_update.sh'
+          # Substitute the limit on the runner: inside the sandbox the variable is unset, so a
+          # remote ${FULL_RUNS_PER_HOUR:-2} would silently fall back to 2.
+          case "$FULL_RUNS_PER_HOUR" in ''|*[!0-9]*)
+            echo "::error::the FULL_RUNS_PER_HOUR repository variable must be a whole number"; exit 1 ;; esac
+          CMD="export FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR; $CMD"
           for attempt in 1 2 3; do  # a run that keeps the worker busy gets more than one try
             if railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
                  --id "$RAILWAY_SANDBOX_ID" --timeout 1800 -- "$CMD"; then
