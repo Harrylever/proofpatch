@@ -87,6 +87,7 @@ class Path_:
     condition: str = ""  # environment check the route sits in, if any
     guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...) on the route
     unresolved: list[str] = field(default_factory=list)  # injected-service calls whose body was not read
+    lang: str = "js"  # js | python (Python findings are mapped and triaged, never run)
     lines: list[int] = field(default_factory=list)  # every sink line when similar calls are grouped
     snippet: str = field(repr=False, default="")
 
@@ -1068,9 +1069,15 @@ def _has_nosql_dep(root: Path, files: list[str] | None = None) -> bool:
 
 
 def map_repo(root: Path, files: list[str]) -> list[Path_]:
-    ri = RepoIndex({f: (root / f).read_bytes() for f in files})
-    ri.nosql = _has_nosql_dep(root, files)
-    return [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
+    js = [f for f in files if not f.endswith(".py")]
+    py = [f for f in files if f.endswith(".py")]
+    ri = RepoIndex({f: (root / f).read_bytes() for f in js})
+    ri.nosql = _has_nosql_dep(root, js)
+    out = [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
+    if py:
+        from .pymapper import map_python
+        out += map_python({f: (root / f).read_bytes() for f in py})
+    return out
 
 
 def rank_paths(paths: list[Path_]) -> list[Path_]:

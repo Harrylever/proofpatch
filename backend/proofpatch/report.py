@@ -52,7 +52,7 @@ def build_facts(result: dict) -> dict:
     findings = result["findings"]
     facts: dict = {"source": result["source"], "files": result["files"], "candidates": result["candidates"],
                    "triaged": result["triaged"], "sandbox": ex.get("sandbox"), "proven": None, "others": [],
-                   "mode": result.get("mode", "full"), "planned": []}
+                   "mode": ex.get("mode") or result.get("mode") or "full", "planned": []}
     for rec in ex.get("planned", []):
         if rec.get("plan"):
             facts["planned"].append({"finding_id": rec["finding_id"], "steps": [_step_text(s) for s in rec["plan"]["steps"]],

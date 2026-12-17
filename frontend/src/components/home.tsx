@@ -69,7 +69,9 @@ export function Home() {
 
   const live = !!runId && !run.finished && run.connection !== "lost";
   // the map step found routes, but no risky call reachable from user input: nothing for the sandbox to prove
-  const noCandidates = run.finished && run.candidates === 0 && !run.error;
+  // the stack check found nothing proofpatch maps, and no routes were mapped either
+  const unsupported = !!run.stack && !run.stack.supported && run.steps.map.status === "skipped";
+  const noCandidates = run.finished && run.candidates === 0 && !run.error && !unsupported;
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
   const patching = run.steps.patch.status === "start";
   const patchFailed =
@@ -155,6 +157,9 @@ export function Home() {
                     {run.candidates !== undefined && `, ${run.candidates} candidate path${run.candidates === 1 ? "" : "s"}`}
                   </p>
                   <h1 className="mt-1 truncate font-mono text-[20px] font-medium tracking-[-0.02em]">{shortSource(run.source) || runId}</h1>
+                  {run.stack && run.stack.apps.length > 0 && run.stack.supported && (
+                    <p className="mt-1 text-xs text-muted-foreground">{run.stackWarning ?? run.stack.message}</p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -213,6 +218,9 @@ export function Home() {
                   <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />
                 </Reveal>
               )}
+              {unsupported && run.stack && (
+                <p className="border-y border-border py-5 text-sm">{run.stack.message}</p>
+              )}
               {noCandidates && (
                 <p className="border-y border-border py-5 text-sm">
                   Nothing to prove: no risky call reachable from user input was found. That is the
@@ -221,7 +229,7 @@ export function Home() {
                   {run.mode === "full" ? ", so exploit, verify and patch were skipped." : "."}
                 </p>
               )}
-              {run.finished && run.mode === "full" && !run.proof && !run.error && !noCandidates && (
+              {run.finished && run.mode === "full" && !run.proof && !run.error && !noCandidates && !unsupported && (
                 (run.steps.verify.status === "error" || run.steps.exploit.status === "error") ? (
                   <p className="border-y border-border py-5 text-sm">
                     The sandbox couldn&apos;t build this repo, so no exploit was attempted. The findings below are leads.

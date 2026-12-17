@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .benchmarks import score
 from .config import Settings
+from .detect import detect
 from .exploit import plan_only, prove
 from .ingest import IngestResult, collect_files, ingest, save_paste
 from .mapper import map_repo
@@ -108,20 +109,47 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     emit("step", step="ingest", status="start", source=source)
     ing: IngestResult = (collect_files(save_paste(code, run_dir / "work"), settings.max_files) if code is not None
                          else ingest(src, run_dir / "work", settings.max_files))
-    emit("step", step="ingest", status="done", files=len(ing.files), truncated=ing.truncated)
+    # identify the stack (no model calls); pasted code has no manifest, so it is never stopped here
+    stack = detect(ing.root) if code is None else {"apps": [], "supported": True, "message": "pasted code"}
+    emit("step", step="ingest", status="done", files=len(ing.files), truncated=ing.truncated, stack=stack)
 
     emit("step", step="map", status="start")
     paths = map_repo(ing.root, ing.files)
+    if not stack["supported"] and not paths:
+        # nothing proofpatch maps: say so plainly instead of a misleading "nothing to prove"
+        emit("step", step="map", status="skipped", reason=stack["message"])
+        for s in ("triage", "exploit", "verify", "patch"):
+            emit("step", step=s, status="skipped", reason=stack["message"])
+        result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
+                  "candidates": 0, "triaged": 0, "findings": [], "run_dir": str(run_dir), "stack": stack,
+                  "unsupported": stack["message"]}
+        emit("step", step="report", status="start")
+        report = build_report(result, nexus)  # nothing proven, so no model call
+        report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n"
+        (run_dir / "report.md").write_text(report["markdown"])
+        result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
+        emit("step", step="report", status="done", markdown=report["markdown"], prose=report["prose"],
+             prose_by=report["prose_by"])
+        (run_dir / "result.json").write_text(json.dumps(result, indent=2))
+        return result
+    if not stack["supported"]:  # detection said unsupported, but routes were mapped: keep going, say so
+        stack["warning"] = (f"{stack['message']} Routes were still mapped, so the run continues; "
+                            "treat the results with care.")
     emit("step", step="map", status="done", candidates=len(paths),
-         routes=sorted({f"{p.method} {p.route}" for p in paths}))
+         routes=sorted({f"{p.method} {p.route}" for p in paths}), warning=stack.get("warning"))
 
     emit("step", step="triage", status="start", limit=settings.max_triage)
     ranked = triage(paths, nexus, settings.max_triage) if paths else []
     emit("step", step="triage", status="done", findings=[finding_card(f) for f in ranked])
 
     result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
-              "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir)}
-    if exploit and mode == "full":
+              "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir),
+              "stack": stack}
+    python_only = bool(paths) and all(p.lang == "python" for p in paths)
+    if exploit and mode == "full" and python_only:
+        # the sandbox runs Node apps only: Python findings get a proposed proof, never a run
+        result["exploit"] = plan_leads(ranked, ing, nexus, emit, candidates=len(paths), skip_reason=PYTHON_SKIP)
+    elif exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
                                          settings.runs_dir / "remote_sandboxes.json", candidates=len(paths),
                                          all_findings=all_findings)
@@ -135,6 +163,8 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         result["benchmark"] = score(result)
     emit("step", step="report", status="start")
     report = build_report(result, nexus)
+    if stack.get("apps"):
+        report["markdown"] += f"\n\n## Stack\n\n{stack.get('warning') or stack['message']}\n"
     if bm := result.get("benchmark"):
         report["markdown"] += _benchmark_markdown(bm)
     (run_dir / "report.md").write_text(report["markdown"])
@@ -151,8 +181,12 @@ def _nothing_to_prove(candidates: int | None) -> str:
     return "no finding was rated exploitable"
 
 
+PYTHON_SKIP = ("Python apps are mapped and triaged; the sandbox runs Node apps only, so findings stay "
+               "\"found, not yet proven\"")
+
+
 def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,
-               candidates: int | None = None) -> dict:
+               candidates: int | None = None, skip_reason: str | None = None) -> dict:
     """Reasoning-only: a proposed proof for the top lead, never run."""
     leads = [f for f in ranked if f["parsed"] and f["exploitable"]]
     out: dict = {"mode": "reason", "sandbox": None, "tried": [], "proven": None, "planned": []}
@@ -166,7 +200,8 @@ def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,
         out["error"] = _nothing_to_prove(candidates)
     emit("step", step="exploit", status="done", mode="reason", planned=len(out["planned"]), error=out.get("error"))
     for s in ("verify", "patch"):
-        emit("step", step=s, status="skipped", reason="no sandbox in this mode: findings stay \"found, not yet proven\"")
+        emit("step", step=s, status="skipped",
+             reason=skip_reason or "no sandbox in this mode: findings stay \"found, not yet proven\"")
     return out
 
 
@@ -183,7 +218,9 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     `all_findings` (a benchmark count), try every exploitable finding and record each proof in
     `proven_all`. With `patch`, fix the first proof while the original app is still up (its
     normal-use check is validated there)."""
-    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]]
+    # the sandbox runs Node apps: in a mixed repo, Python leads stay "found, not yet proven" and are
+    # neither counted against `top` nor fired at the Node app
+    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"] and f["path"].get("lang") != "python"]
     targets = exploitable if all_findings else exploitable[:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": []}
     if not targets:
