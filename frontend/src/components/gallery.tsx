@@ -64,7 +64,7 @@ function RunList({
   if (runs.length === 0) return null;
   return (
     <section aria-labelledby={id}>
-      <SectionLabel index={index}>{title}</SectionLabel>
+      <SectionLabel index={index}>{title} ({runs.length})</SectionLabel>  {/* the count, not a section number */}
       <h2 id={id} className="sr-only">
         {title}
       </h2>
