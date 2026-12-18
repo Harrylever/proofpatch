@@ -145,11 +145,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
               "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir),
               "stack": stack}
-    python_only = bool(paths) and all(p.lang == "python" for p in paths)
-    if exploit and mode == "full" and python_only:
-        # the sandbox runs Node apps only: Python findings get a proposed proof, never a run
-        result["exploit"] = plan_leads(ranked, ing, nexus, emit, candidates=len(paths), skip_reason=PYTHON_SKIP)
-    elif exploit and mode == "full":
+    if exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
                                          settings.runs_dir / "remote_sandboxes.json", candidates=len(paths),
                                          all_findings=all_findings)
@@ -188,8 +184,8 @@ def _nothing_to_prove(candidates: int | None) -> str:
     return "no finding was rated exploitable"
 
 
-PYTHON_SKIP = ("Python apps are mapped and triaged; the sandbox runs Node apps only, so findings stay "
-               "\"found, not yet proven\"")
+MIXED_PYTHON_NOTE = ("Python findings stay \"found, not yet proven\" in a repo that also has JavaScript "
+                     "findings: the sandbox runs the JavaScript app")
 
 
 def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,
@@ -225,25 +221,29 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     `all_findings` (a benchmark count), try every exploitable finding and record each proof in
     `proven_all`. With `patch`, fix the first proof while the original app is still up (its
     normal-use check is validated there)."""
-    # the sandbox runs Node apps: in a mixed repo, Python leads stay "found, not yet proven" and are
-    # neither counted against `top` nor fired at the Node app
-    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"] and f["path"].get("lang") != "python"]
+    # a repo whose mapped candidates are all Python runs in the Python sandbox; in a mixed repo the
+    # JavaScript app runs and Python leads stay "found, not yet proven"
+    py_only = bool(ranked) and all(f["path"].get("lang") == "python" for f in ranked)
+    exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]
+                   and (py_only or f["path"].get("lang") != "python")]
     targets = exploitable if all_findings else exploitable[:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": []}
+    if not py_only and any(f["parsed"] and f["exploitable"] and f["path"].get("lang") == "python" for f in ranked):
+        out["note"] = MIXED_PYTHON_NOTE
     if not targets:
-        out["error"] = _nothing_to_prove(candidates)
+        out["error"] = out.get("note") or _nothing_to_prove(candidates)
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason=out["error"])
         return out
-    src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
-    spec = detect_spec(src)
-    spec.prebuilt = prebuilt
-    out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services],
-                      "remote": remote}
     step = "exploit"
     done_steps: set[str] = set()
     host = RemoteDocker(Ledger(ledger_path or run_dir / "remote_sandboxes.json"), emit) if remote else nullcontext()
     try:
+        src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
+        spec = detect_spec(src, lang="python" if py_only else "js")
+        spec.prebuilt = prebuilt
+        out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services],
+                          "remote": remote}
         emit("step", step="exploit", status="start", sandbox=out["sandbox"], trying=[f["path"]["id"] for f in targets])
         # The sandbox comes up before any exploit is planned: a build or startup failure belongs to
         # the proof step, and the steps that never ran get marked skipped rather than left blank.

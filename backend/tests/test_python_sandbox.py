@@ -133,3 +133,31 @@ def test_prebuilt_python_target_uses_numeric_chown(tmp_path, monkeypatch):
     Sandbox(src, spec, tag="p1").build()
     df = (tmp_path / "src.proofpatch.Dockerfile").read_text()
     assert "COPY --chown=65534:65534 . /app" in df and "USER 65534" in df
+
+
+def test_run_exploits_python_only_uses_the_python_spec(tmp_path, monkeypatch):
+    from proofpatch import pipeline
+    from proofpatch.ingest import IngestResult
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "main.py").write_text(FASTAPI_MAIN)
+    (repo / "requirements.txt").write_text("fastapi\nuvicorn\n")
+    seen = {}
+
+    class FakeSandbox:
+        def __init__(self, src, spec, *a, **k):
+            seen["spec"] = spec
+
+        def __enter__(self): return self
+
+        def __exit__(self, *a): ...
+
+    monkeypatch.setattr(pipeline, "Sandbox", FakeSandbox)
+    monkeypatch.setattr(pipeline, "prove", lambda f, *a, **k: {
+        "finding_id": f["path"]["id"], "confirmed": False, "proof": None, "attempts": []})
+    ing = IngestResult(root=repo, files=["main.py"], truncated=False)
+    finding = {"path": {"id": "PY", "lang": "python", "method": "POST", "route": "/login", "file": "main.py",
+                        "sink": {"kind": "sql", "call": "execute", "line": 3, "file": ""}},
+               "exploitable": True, "parsed": True, "score": 9, "vuln_type": "sql"}
+    pipeline.run_exploits([finding], ing, object(), tmp_path / "run", top=1)
+    assert seen["spec"].lang == "python" and seen["spec"].port == 8000

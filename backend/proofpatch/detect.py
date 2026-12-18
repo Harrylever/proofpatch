@@ -4,8 +4,8 @@ cannot map is told so plainly instead of ending in a misleading "nothing to prov
 No model calls: package.json dependencies, Python requirement files, and the manifests of other
 ecosystems (go.mod, pom.xml, Gemfile, ...). A folder without a manifest falls back to the imports
 in its source files. Each app found (a monorepo has several) gets a support level:
-  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS)
-  map:  mapped and triaged; findings stay "found, not yet proven" (FastAPI, Flask)
+  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS, FastAPI, Flask)
+  map:  mapped and triaged; findings stay "found, not yet proven"
   none: not supported yet
 """
 import json
@@ -35,8 +35,8 @@ JS_FRAMEWORKS = [
 ]
 FRONTEND_DEPS = {"react", "vue", "svelte", "@angular/core", "solid-js", "preact", "vite"}
 PY_FRAMEWORKS = [
-    ("fastapi", "FastAPI", "map"),
-    ("flask", "Flask", "map"),
+    ("fastapi", "FastAPI", "full"),
+    ("flask", "Flask", "full"),
     ("django", "Django", "none"),
     ("starlette", "Starlette", "none"),
     ("tornado", "Tornado", "none"),
@@ -58,13 +58,12 @@ OTHER_MANIFESTS = [
 SOURCE_HINTS = [  # no manifest at all: what the source imports
     (re.compile(r"""@nestjs/(core|common)"""), "NestJS", "TypeScript", "full"),
     (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full"),
-    (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "map"),
-    (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "map"),
+    (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full"),
+    (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full"),
     (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "none"),
 ]
 NO_FRAMEWORK = "no server framework found"
-SUPPORTED_TEXT = ("proofpatch maps Express and NestJS (proven and fixed in a sandbox) and FastAPI and Flask "
-                  "(found, not yet proven)")
+SUPPORTED_TEXT = "proofpatch maps Express, NestJS, FastAPI and Flask (all proven and fixed in a sandbox)"
 
 
 def _manifests(root: Path) -> list[Path]:
