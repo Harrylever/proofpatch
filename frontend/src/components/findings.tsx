@@ -1,3 +1,8 @@
+"use client";
+
+import { useId, useState } from "react";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import type { FindingCard } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { SectionLabel } from "./section-label";
@@ -20,16 +25,45 @@ export function Findings({
   provenId: string | null;
   mode: string | null;
 }) {
+  const [open, setOpen] = useState(true);
+  const listId = useId();
   if (findings.length === 0) return null;
+  const count = `${findings.length} ${findings.length === 1 ? "path" : "paths"}`;
   return (
     <section aria-labelledby="findings-title">
       <SectionLabel>Findings</SectionLabel>
       <h2 id="findings-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.03em]">
-        What the scan found
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={listId}
+          onClick={() => setOpen((o) => !o)}
+          className="group/toggle flex w-full items-center justify-between gap-3 rounded-[2px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <span>What the scan found</span>
+          <span className="flex shrink-0 items-center gap-2 font-sans text-sm font-normal tracking-normal text-muted-foreground group-hover/toggle:text-foreground">
+            <span className="font-mono text-[12px] tabular-nums">{count}</span>
+            <HugeiconsIcon
+              icon={ArrowDown01Icon}
+              size={18}
+              aria-hidden
+              className={cn("transition-transform duration-200 motion-reduce:transition-none", !open && "-rotate-90")}
+            />
+          </span>
+        </button>
       </h2>
       <p className="mt-1 text-sm text-muted-foreground">
         Paths from user input to a risky call, scored by Nexus. Only a proven one is a confirmed flaw.
       </p>
+      <div
+        id={listId}
+        inert={!open}
+        className={cn(
+          "grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none",
+          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+        )}
+      >
+      <div className="min-h-0 overflow-hidden">
       <ul className="mt-4 divide-y divide-border border-y border-border">
         {findings.map((f) => {
           const st = status(f, provenId, mode);
@@ -89,6 +123,8 @@ export function Findings({
           );
         })}
       </ul>
+      </div>
+      </div>
     </section>
   );
 }
