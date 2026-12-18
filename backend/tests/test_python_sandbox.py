@@ -73,3 +73,63 @@ def test_detect_spec_js_default_is_unchanged(tmp_path):
     (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
     (tmp_path / "server.js").write_text("app.listen(3100)")
     assert detect_spec(tmp_path).lang == "js" and detect_spec(tmp_path).port == 3100
+
+
+# --- the default Dockerfile and prepared-image ownership ------------------------------------
+
+from proofpatch.sandbox import default_dockerfile  # noqa: E402
+
+
+def test_python_dockerfile_requirements_and_uvicorn_added_when_missing(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "requirements.txt").write_text("fastapi==0.115\n")
+    df = default_dockerfile(tmp_path)
+    assert df.startswith("FROM python:3.12-slim")
+    assert "RUN pip install --no-cache-dir -r requirements.txt uvicorn" in df
+    assert 'CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]' in df
+    assert "USER 65534:65534" in df
+
+
+def test_python_dockerfile_does_not_duplicate_uvicorn(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "requirements.txt").write_text("fastapi\nuvicorn[standard]==0.30\n")
+    df = default_dockerfile(tmp_path)
+    assert "-r requirements.txt\n" in df and "requirements.txt uvicorn" not in df
+
+
+def test_python_dockerfile_flask_and_subdirectory(tmp_path):
+    (tmp_path / "backend" / "app").mkdir(parents=True)
+    (tmp_path / "backend" / "requirements.txt").write_text("flask\n")
+    (tmp_path / "backend" / "app" / "main.py").write_text(FLASK_APP)
+    df = default_dockerfile(tmp_path)
+    assert "WORKDIR /app/backend" in df and "COPY backend/requirements.txt ./" in df
+    assert "COPY . /app" in df
+    assert 'CMD ["python", "-m", "flask", "--app", "app.main:app", "run", "--host", "0.0.0.0", "--port", "5000"]' in df
+
+
+def test_python_dockerfile_without_manifest_installs_the_framework(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    assert "RUN pip install --no-cache-dir fastapi uvicorn" in default_dockerfile(tmp_path)
+
+
+def test_python_dockerfile_pyproject_installs_the_app(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo-api"\n')
+    df = default_dockerfile(tmp_path)
+    assert df.index("COPY . /app") < df.index("RUN pip install --no-cache-dir .")
+    assert detect_spec(tmp_path, lang="python").label == "demo-api"
+
+
+def test_prebuilt_python_target_uses_numeric_chown(tmp_path, monkeypatch):
+    from proofpatch import sandbox
+    from proofpatch.sandbox import Sandbox, TargetSpec
+    calls = []
+    monkeypatch.setattr(sandbox, "_docker", lambda *a, **k: calls.append(a) or
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    src = tmp_path / "src"
+    src.mkdir()
+    spec = TargetSpec("fastapi", 8000, prebuilt={"image": "proofpatch/cache:x", "workdir": "/app",
+                                                  "user": "65534", "chown": "65534:65534"})
+    Sandbox(src, spec, tag="p1").build()
+    df = (tmp_path / "src.proofpatch.Dockerfile").read_text()
+    assert "COPY --chown=65534:65534 . /app" in df and "USER 65534" in df

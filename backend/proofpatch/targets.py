@@ -21,6 +21,7 @@ class AllowedTarget:
     path: Path             # the prepared copy on the server
     workdir: str           # where the image keeps the app's source
     user: str = "node"     # who the app runs as
+    chown: str = ""        # user:group for COPY --chown (defaults to user:user)
     commit: str = ""       # pinned commit, for targets cloned by the prepare script
 
     @property
@@ -28,7 +29,10 @@ class AllowedTarget:
         return f"proofpatch/cache:{self.key}"
 
     def prebuilt(self) -> dict:
-        return {"image": self.image, "workdir": self.workdir, "user": self.user}
+        out = {"image": self.image, "workdir": self.workdir, "user": self.user}
+        if self.chown:
+            out["chown"] = self.chown
+        return out
 
 
 ALLOWED: tuple[AllowedTarget, ...] = (

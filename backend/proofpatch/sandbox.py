@@ -22,7 +22,8 @@ PROBE_TIMEOUT_S = 60
 # Public mode builds only prepared targets: FROM the image scripts/public_prepare.sh built, then
 # COPY the source in. No RUN step executes and the build has no network.
 OFFLINE_BUILD = os.environ.get("PUBLIC_MODE") == "1" or os.environ.get("SANDBOX_OFFLINE_BUILD") == "1"
-COPY_SKIP = shutil.ignore_patterns("node_modules", ".git", ".next", "coverage", "dist")
+COPY_SKIP = shutil.ignore_patterns("node_modules", ".git", ".next", "coverage", "dist", "__pycache__",
+                                   ".venv", "venv", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", "*.pyc")
 
 DEFAULT_DOCKERFILE = """FROM node:22-slim
 WORKDIR /app
@@ -56,7 +57,10 @@ def _install_cmd(root: Path, dev: bool) -> str:
 
 
 def default_dockerfile(root: Path) -> str:
-    """The generic image for a Node repo without its own Dockerfile."""
+    """The generic image for a repo without its own Dockerfile: Python when its manifests or imports
+    say FastAPI/Flask, otherwise Node."""
+    if (framework := _py_framework(root)) is not None:
+        return _python_dockerfile(root, framework)
     scripts = _pkg(root).get("scripts") or {}
     dev = bool(scripts.get("build"))
     template = BUILD_DOCKERFILE if dev else DEFAULT_DOCKERFILE
@@ -333,6 +337,36 @@ def python_spec(root: Path) -> TargetSpec:
                       notes=f"The app is a Python {name} app.", lang="python")
 
 
+def _python_dockerfile(root: Path, framework: str) -> str:
+    entry = python_entry(root, framework)
+    if entry is None:
+        example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
+        raise SandboxError(f"could not find a {PY_FRAMEWORK_NAMES[framework]} app instance (for example `{example}`) in this repo to start")
+    app_dir = python_app_dir(root)
+    rel = app_dir.relative_to(root).as_posix()
+    prefix = f"{rel}/" if rel not in ("", ".") else ""
+    port = _guess_python_port(root, framework)
+    module, var = entry
+    lines = ["FROM python:3.12-slim", "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp",
+             f"WORKDIR /app{('/' + rel) if prefix else ''}"]
+    req = app_dir / "requirements.txt"
+    if req.is_file():
+        extra = " uvicorn" if framework == "fastapi" and "uvicorn" not in _read(req).lower() else ""
+        lines += [f"COPY {prefix}requirements.txt ./",
+                  f"RUN pip install --no-cache-dir -r requirements.txt{extra}", "COPY . /app"]
+    elif (app_dir / "pyproject.toml").is_file():
+        lines += ["COPY . /app", "RUN pip install --no-cache-dir ."]
+    else:
+        pkgs = "fastapi uvicorn" if framework == "fastapi" else "flask"
+        lines += [f"RUN pip install --no-cache-dir {pkgs}", "COPY . /app"]
+    lines.append("USER 65534:65534")
+    runner = (["python", "-m", "uvicorn", f"{module}:{var}", "--host", "0.0.0.0", "--port", str(port)]
+              if framework == "fastapi" else
+              ["python", "-m", "flask", "--app", f"{module}:{var}", "run", "--host", "0.0.0.0", "--port", str(port)])
+    lines.append("CMD " + json.dumps(runner))
+    return "\n".join(lines) + "\n"
+
+
 def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
     """Known benchmark targets get a profile; anything else gets a generic Node profile, or a Python
     one when the pipeline found only Python candidates."""
@@ -440,7 +474,8 @@ class Sandbox:
         pre = self.spec.prebuilt
         if pre:  # prepared target: no step of the repo's own Dockerfile runs
             df = self.src.parent / f"{self.src.name}.proofpatch.Dockerfile"
-            df.write_text(f"FROM {pre['image']}\nCOPY --chown={pre['user']}:{pre['user']} . {pre['workdir']}\n"
+            chown = pre.get("chown") or f"{pre['user']}:{pre['user']}"
+            df.write_text(f"FROM {pre['image']}\nCOPY --chown={chown} . {pre['workdir']}\n"
                           f"USER {pre['user']}\n")
             args = ["build", "-q", "--network", "none", "-f", str(df), "-t", self.image, str(self.src)]
         elif OFFLINE_BUILD and not self.env:  # a throwaway remote sandbox may build anything
