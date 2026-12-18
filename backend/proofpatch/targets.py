@@ -47,6 +47,18 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         path=REPO_ROOT / "targets" / "vuln-nest", workdir="/app",
     ),
     AllowedTarget(
+        key="vuln-fastapi", label="FastAPI app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-fastapi",),
+        path=REPO_ROOT / "targets" / "vuln-fastapi", workdir="/app",
+        user="65534", chown="65534:65534",
+    ),
+    AllowedTarget(
+        key="vuln-flask", label="Flask app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-flask",),
+        path=REPO_ROOT / "targets" / "vuln-flask", workdir="/app",
+        user="65534", chown="65534:65534",
+    ),
+    AllowedTarget(
         key="nodegoat", label="OWASP NodeGoat",
         urls=("https://github.com/OWASP/NodeGoat",),
         path=REPO_ROOT / "workdir" / "nodegoat", workdir="/home/node/app",
@@ -76,4 +88,5 @@ def image_ready(t: AllowedTarget) -> bool:
 
 def ready(t: AllowedTarget) -> bool:
     """Prepared on this server: the source is there and its image is built."""
-    return (t.path / "package.json").is_file() and image_ready(t)
+    manifest = any((t.path / name).is_file() for name in ("package.json", "requirements.txt", "pyproject.toml"))
+    return manifest and image_ready(t)

@@ -176,3 +176,11 @@ def test_a_failed_deploy_clears_the_drain_flag():
     cleanup = next(s for s in steps if "drain flag" in str(s.get("name", "")).lower() and "failed" in str(s.get("name", "")).lower())
     assert cleanup.get("if") == "failure()"
     assert "rm -f /root/.draining" in cleanup["run"]
+
+
+def test_deploy_health_check_expects_the_python_prepared_targets():
+    from proofpatch import targets
+    d, _ = load_workflow("deploy-worker.yml")
+    run = next(str(s.get("run", "")) for s in d["jobs"]["update"]["steps"] if "full_sources" in str(s.get("run", "")))
+    for t in targets.ALLOWED:
+        assert t.key.lower() in run.lower(), t.key  # NodeGoat is spelled from its repo URL

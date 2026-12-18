@@ -161,3 +161,23 @@ def test_run_exploits_python_only_uses_the_python_spec(tmp_path, monkeypatch):
                "exploitable": True, "parsed": True, "score": 9, "vuln_type": "sql"}
     pipeline.run_exploits([finding], ing, object(), tmp_path / "run", top=1)
     assert seen["spec"].lang == "python" and seen["spec"].port == 8000
+
+
+# --- demo targets and prepared-target entries ------------------------------------------------
+
+from pathlib import Path as _Path  # noqa: E402
+
+ROOT = _Path(__file__).resolve().parents[2]
+
+
+def test_demo_python_targets_are_detected_and_prepared():
+    from proofpatch import targets
+    t = targets.match("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-fastapi")
+    assert t is not None and t.key == "vuln-fastapi"
+    assert t.prebuilt() == {"image": "proofpatch/cache:vuln-fastapi", "workdir": "/app",
+                            "user": "65534", "chown": "65534:65534"}
+    assert targets.match("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-flask").key == "vuln-flask"
+    fa = detect_spec(ROOT / "targets" / "vuln-fastapi", lang="python")
+    assert (fa.lang, fa.port, fa.label) == ("python", 8000, "vuln-fastapi")
+    fl = detect_spec(ROOT / "targets" / "vuln-flask", lang="python")
+    assert (fl.lang, fl.port, fl.label) == ("python", 5000, "vuln-flask")
