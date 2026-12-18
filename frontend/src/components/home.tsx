@@ -103,8 +103,9 @@ export function Home() {
         ? "bg-exploit"
         : "bg-foreground";
 
+  // overflow-clip, not overflow-hidden: hidden makes a scroll container and breaks the sticky trace panel
   return (
-    <div className="relative overflow-hidden">
+    <div className="relative overflow-clip">
       {!runId && <div aria-hidden className="grid-bg pointer-events-none absolute inset-x-0 top-0 h-[760px]" />}
       <div className="relative mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
         <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 border-b border-border py-6">
