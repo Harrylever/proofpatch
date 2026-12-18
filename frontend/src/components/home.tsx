@@ -12,6 +12,7 @@ import { RunForm } from "@/components/run-form";
 import { SectionLabel } from "@/components/section-label";
 import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
 import { StepRail } from "@/components/step-rail";
+import { SupportedStacks } from "@/components/supported-stacks";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TracePanel } from "@/components/trace-panel";
 import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
@@ -157,6 +158,9 @@ export function Home() {
               </Reveal>
               <Reveal delay={120} className="space-y-8">
                 <Gallery onOpen={open} />
+              </Reveal>
+              <Reveal delay={180}>
+                <SupportedStacks />
               </Reveal>
             </>
           ) : (
