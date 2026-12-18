@@ -27,4 +27,4 @@
 - [ ] No secrets or `.env` files committed (the Fireworks API key stays out of commits, logs and output)
 - [ ] Sandbox rules unchanged — or, if this PR touches them, the change and why are explained above
 - [ ] If this PR touches patch logic: patches still apply to source files only, never `Dockerfile` or `package.json`
-- [ ] README updated for user-visible changes (Build log line if appropriate)
+- [ ] README or BUILD_LOG.md updated for user-visible changes
