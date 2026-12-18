@@ -236,6 +236,172 @@
   50% { opacity: 1; }
 }
 
+/* ── Example proof: the split verdict ──────────────────────
+   Plays once when scrolled into view (ExampleProof arms and triggers it).
+   Everything fades; nothing moves. Timeline, from data-play:
+     0.00s  the same request fades in on both sides
+     0.50s  response dividers draw
+     0.60s  the original answers 200 and leaks admin
+     0.55s  the patched app shows it is still working
+     0.90s  the leaked admin marks are highlighted
+     1.35s  the patched app answers 401
+     1.60s  the leaked admin is struck out, held, then released
+     1.70s  verdict badges fade in
+     1.95s  the explanation lines fade in
+   Final state matches the static card. Without [data-armed] none of the
+   initial states apply, so server HTML, no-JS and reduced motion all show
+   the static card. */
+
+.ep-resp {
+  position: relative;
+}
+.ep-resp::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  border-top: 1px dashed var(--border);
+}
+.ep-wait {
+  display: none;
+  position: absolute;
+  top: 1rem;
+  left: 0;
+  right: 0;
+}
+.ep-leak {
+  position: relative;
+  display: inline-block;
+}
+.ep-leak::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1.5px;
+  background: currentColor;
+  transform-origin: left;
+  transform: scaleX(0);
+}
+
+/* Armed: hidden until the card is in view. */
+.ep-root[data-armed] .ep-req-fade,
+.ep-root[data-armed] .ep-answer,
+.ep-root[data-armed] .ep-badge,
+.ep-root[data-armed] .ep-note {
+  opacity: 0;
+}
+.ep-root[data-armed] .ep-resp::before {
+  clip-path: inset(0 100% 0 0);
+}
+.ep-root[data-armed] .ep-leak {
+  background-color: transparent;
+  background-image: linear-gradient(var(--no-surface), var(--no-surface));
+  background-repeat: no-repeat;
+  background-size: 0% 100%;
+}
+
+/* Playing. */
+.ep-root[data-play] .ep-req-fade {
+  animation: ep-in 400ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+.ep-root[data-play] .ep-resp::before {
+  animation: ep-draw 280ms cubic-bezier(0.2, 0, 0, 1) 500ms both;
+}
+.ep-root[data-play] .ep-answer {
+  animation: ep-in 360ms cubic-bezier(0.2, 0, 0, 1) 600ms both;
+}
+.ep-root[data-play] .ep-answer-late {
+  animation-delay: 1350ms;
+}
+.ep-root[data-play] .ep-wait {
+  display: flex;
+  animation: ep-wait 800ms linear 550ms both;
+}
+.ep-root[data-play] .ep-wait > div {
+  animation: shimmer 0.9s ease-in-out infinite;
+}
+.ep-root[data-play] .ep-wait > div:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.ep-root[data-play] .ep-wait > div:nth-child(3) {
+  animation-delay: 0.3s;
+}
+.ep-root[data-play] .ep-leak {
+  animation:
+    ep-sweep 320ms cubic-bezier(0.2, 0, 0, 1) 900ms both,
+    ep-gone 1300ms linear 1600ms both;
+}
+.ep-root[data-play] .ep-leak::after {
+  animation: ep-strike 1300ms linear 1600ms both;
+}
+.ep-root[data-play] .ep-badge {
+  animation: ep-in 360ms cubic-bezier(0.2, 0, 0, 1) 1700ms both;
+}
+.ep-root[data-play] .ep-note {
+  animation: ep-in 360ms cubic-bezier(0.2, 0, 0, 1) 1950ms both;
+}
+
+@keyframes ep-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes ep-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes ep-wait {
+  0% {
+    opacity: 0;
+  }
+  20%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+@keyframes ep-sweep {
+  from {
+    background-size: 0% 100%;
+  }
+  to {
+    background-size: 100% 100%;
+  }
+}
+@keyframes ep-gone {
+  0%,
+  100% {
+    color: var(--exploit);
+  }
+  20%,
+  80% {
+    color: var(--muted-foreground);
+  }
+}
+@keyframes ep-strike {
+  0% {
+    transform: scaleX(0);
+  }
+  14%,
+  84% {
+    transform: scaleX(1);
+  }
+  100% {
+    transform: scaleX(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
