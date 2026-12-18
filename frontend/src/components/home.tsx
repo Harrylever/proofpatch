@@ -10,6 +10,7 @@ import { Reveal } from "@/components/motion/reveal";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
+import { SiteFooter } from "@/components/site-footer";
 import { SectionLabel } from "@/components/section-label";
 import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
 import { StepRail } from "@/components/step-rail";
@@ -107,7 +108,7 @@ export function Home() {
   return (
     <div className="relative overflow-clip">
       {!runId && <div aria-hidden className="grid-bg pointer-events-none absolute inset-x-0 top-0 h-[760px]" />}
-      <div className="relative mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
+      <div className="relative mx-auto max-w-[1200px] px-4 pb-6 sm:px-6 lg:px-8">
         <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 border-b border-border py-6">
           <button
             type="button"
@@ -387,6 +388,8 @@ export function Home() {
             </aside>
           </div>
         )}
+
+        <SiteFooter />
       </div>
     </div>
   );
