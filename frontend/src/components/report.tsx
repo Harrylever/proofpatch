@@ -1,10 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Download04Icon } from "@hugeicons/core-free-icons";
+import { Download04Icon, Pdf02Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
 import type { Plan } from "@/lib/api";
 import { requestText } from "@/lib/format";
+import { downloadReportPdf } from "@/lib/report-pdf";
 import { SectionLabel } from "./section-label";
 
 const SECTIONS: [string, string][] = [
@@ -18,6 +20,38 @@ function download(markdown: string, runId: string) {
   const a = Object.assign(document.createElement("a"), { href: url, download: `proofpatch-${runId}.md` });
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/** Markdown and PDF download buttons for a report. */
+export function ReportDownloads({ runId, markdown }: { runId: string; markdown: string }) {
+  const [state, setState] = useState<"idle" | "busy" | "error">("idle");
+
+  async function pdf() {
+    if (state === "busy") return;
+    setState("busy");
+    try {
+      await downloadReportPdf(markdown, runId);
+      setState("idle");
+    } catch {
+      setState("error");
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="outline" onClick={() => download(markdown, runId)}>
+        <HugeiconsIcon icon={Download04Icon} size={16} /> Markdown
+      </Button>
+      <Button variant="outline" onClick={pdf} disabled={state === "busy"} aria-busy={state === "busy"}>
+        <HugeiconsIcon icon={Pdf02Icon} size={16} /> {state === "busy" ? "Preparing PDF…" : "PDF"}
+      </Button>
+      {state === "error" && (
+        <span role="alert" className="text-xs text-exploit">
+          Could not make the PDF. Try again.
+        </span>
+      )}
+    </div>
+  );
 }
 
 export function Report({
@@ -41,9 +75,7 @@ export function Report({
           </h2>
           {prose?.summary && <p className="mt-2 font-heading text-[1.35rem] leading-snug tracking-[-0.02em]">{prose.summary}</p>}
         </div>
-        <Button variant="outline" onClick={() => download(markdown, runId)}>
-          <HugeiconsIcon icon={Download04Icon} size={16} /> Download report
-        </Button>
+        <ReportDownloads runId={runId} markdown={markdown} />
       </div>
       {prose && (
         <dl className="mt-5 grid gap-6 border-t border-border pt-5 md:grid-cols-3 md:divide-x md:divide-border md:gap-0">
