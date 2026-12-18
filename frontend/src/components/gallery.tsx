@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { listRuns, type RunSummary } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
+import { StackIcon, frameworkName } from "@/components/stack-badge";
 import { cn } from "@/lib/utils";
 
 function outcome(r: RunSummary): { text: string; variant: "yes" | "no" | "secondary" } {
@@ -86,7 +87,20 @@ function RunList({
                 onClick={() => onOpen(r.run_id)}
                 className="grid w-full gap-x-6 gap-y-1.5 px-6 py-5 text-left transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.6fr)_auto_20px] sm:items-center"
               >
-                <span className="truncate font-mono text-sm">{shortSource(r.source)}</span>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  {r.stack?.apps.slice(0, 3).map((a) => (
+                    <span
+                      key={`${a.path}:${a.framework}`}
+                      role="img"
+                      aria-label={frameworkName(a)}
+                      title={frameworkName(a)}
+                      className="inline-flex shrink-0 text-muted-foreground"
+                    >
+                      <StackIcon app={a} size={18} />
+                    </span>
+                  ))}
+                  <span className="truncate font-mono text-sm">{shortSource(r.source)}</span>
+                </span>
                 <span className="min-w-0 text-[15px]">
                   <span className="block truncate">
                     {r.proven ? `${r.proven.tags?.title ?? r.proven.vuln_type} on ${r.proven.route}` : r.summary ?? `${r.findings} path${r.findings === 1 ? "" : "s"} scored`}

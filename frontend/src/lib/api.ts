@@ -1,4 +1,5 @@
 // Types and calls for the FastAPI worker (backend/proofpatch/server.py, events from pipeline.py).
+import type { StackApp } from "./useRun";
 
 // Inlined at build time (NEXT_PUBLIC_*); set it before `bun run build` for a deployed page.
 export const WORKER_URL = (process.env.NEXT_PUBLIC_WORKER_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -111,6 +112,7 @@ export interface RunSummary {
   error: string | null;
   benchmark?: string | null; // e.g. "2 of 2 in-scope OWASP NodeGoat flaws proven in the sandbox ..."
   unsupported?: string | null; // the stack was not supported, so the run stopped early
+  stack?: { apps: StackApp[]; supported: boolean; message: string } | null; // absent on older saved runs
 }
 
 export interface Health {
