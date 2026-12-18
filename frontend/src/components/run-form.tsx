@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { GithubIcon, Loading03Icon, SourceCodeIcon } from "@hugeicons/core-free-icons";
+import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -56,88 +56,90 @@ export function RunForm({
 
   return (
     <form onSubmit={submit}>
-      <Tabs value={tab} onValueChange={(v) => setTab(v as "repo" | "paste")}>
-        <TabsList className="w-full">
-          <TabsTrigger value="repo">
-            <HugeiconsIcon icon={GithubIcon} size={15} /> GitHub repo
-          </TabsTrigger>
-          <TabsTrigger value="paste">
-            <HugeiconsIcon icon={SourceCodeIcon} size={15} /> Paste code
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="repo" className="pt-4">
-          <label htmlFor="repo-url" className="sr-only">
-            Public GitHub repo URL
-          </label>
-          <Input
-            id="repo-url"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://github.com/owner/repo"
-            className="h-14 px-0.5 font-mono text-[15px]"
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-            Try:
-            {EXAMPLES.map((ex) => (
-              <button
-                key={ex.label}
-                type="button"
-                onClick={() => setUrl(ex.url)}
-                className="rounded-[2px] font-mono text-[12px] text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-              >
-                {ex.label}
-              </button>
-            ))}
-          </p>
-        </TabsContent>
-        <TabsContent value="paste" className="pt-4">
-          <label htmlFor="paste-code" className="sr-only">
-            JavaScript or Express code
-          </label>
-          <Textarea
-            id="paste-code"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            placeholder={"app.get('/files', (req, res) => {\n  res.sendFile(req.query.name);\n});"}
-            className="min-h-40 font-mono text-[13px]"
-            spellCheck={false}
-          />
-          <p className="mt-3 text-sm text-muted-foreground">
-            A snippet is not a runnable app, so pasted code is read and reasoned about but never run. Its findings stay
-            &ldquo;found, not yet proven&rdquo;.
-          </p>
-        </TabsContent>
-      </Tabs>
+      <Tabs value={tab} onValueChange={(v) => setTab(v as "repo" | "paste")} className="gap-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-4">
+          <h2 className="font-heading text-4xl font-black tracking-[-0.03em]">Run a proof</h2>
+          <TabsList>
+            <TabsTrigger value="repo">GitHub repo</TabsTrigger>
+            <TabsTrigger value="paste">Paste code</TabsTrigger>
+          </TabsList>
+        </div>
 
-      <div className="mt-5 flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-        <p className="font-mono text-[11.5px] leading-relaxed text-muted-foreground">
-          {health === null
-            ? "Connecting to the worker…"
-            : mode === "full"
-              ? health.public && !prepared
-                ? "Runs in a fresh sandbox that is destroyed afterwards: builds the repo, attacks it, patches it, re-fires the same attack."
-                : "Runs in a Docker sandbox with no internet access, then patches and re-fires the same attack."
-              : health.public
-                ? health.sandbox
-                  ? "Only the example repos run in the sandbox here. Any other repo is read and reasoned about, never run."
-                  : "This public version never runs code: it finds and reasons, but proves nothing."
-                : tab === "repo"
-                  ? "Docker isn't running, so this run can find and reason but not prove."
-                  : "Reasoning only: nothing is run."}
-        </p>
-        <Button type="submit" size="lg" disabled={sending || busy || health === null} className="shrink-0">
-          {(sending || busy) && <HugeiconsIcon icon={Loading03Icon} size={16} className="motion-safe:animate-spin" />}
-          {busy ? "Run in progress" : mode === "full" ? "Find, prove and fix" : "Find and reason"}
-          <span aria-hidden className="ml-1 font-normal">↗</span>
-        </Button>
-      </div>
-      {error && (
-        <p role="alert" className="mt-3 text-sm text-exploit">
-          {error}
-        </p>
-      )}
+        <div className="flex flex-col gap-5 bg-card p-6 shadow-popover shadow-panel">
+          <TabsContent value="repo" className="flex flex-col gap-5">
+            <label htmlFor="repo-url" className="flex flex-col gap-2">
+              <span className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+                Public GitHub repo URL
+              </span>
+              <Input
+                id="repo-url"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://github.com/owner/repo"
+                className="h-12 px-0 font-mono text-lg"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="flex flex-wrap items-center gap-2 font-mono text-[13px] text-muted-foreground">
+              Try
+              {EXAMPLES.map((ex) => (
+                <button
+                  key={ex.label}
+                  type="button"
+                  onClick={() => setUrl(ex.url)}
+                  className="px-2.5 py-1 text-foreground shadow-popover transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  {ex.label}
+                </button>
+              ))}
+            </p>
+          </TabsContent>
+          <TabsContent value="paste">
+            <label htmlFor="paste-code" className="flex flex-col gap-2">
+              <span className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+                Code snippet
+              </span>
+              <Textarea
+                id="paste-code"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder={"app.get('/files', (req, res) => {\n  res.sendFile(req.query.name);\n});"}
+                className="min-h-40 font-mono text-sm leading-[1.7]"
+                spellCheck={false}
+              />
+            </label>
+          </TabsContent>
+
+          <div className="flex flex-col gap-4 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
+            <p className="flex-1 text-sm leading-relaxed text-muted-foreground sm:basis-80">
+              {health === null
+                ? "Connecting to the worker…"
+                : tab === "paste"
+                  ? "A snippet is not a runnable app, so pasted code is read and reasoned about but never run. Its findings stay found, not yet proven."
+                  : mode === "full"
+                    ? health.public && !prepared
+                      ? "Runs in a fresh sandbox that is destroyed afterwards: builds the repo, attacks it, patches it, re-fires the same attack."
+                      : "Runs in a Docker sandbox with no internet access, then patches and re-fires the same attack."
+                    : health.public
+                      ? health.sandbox
+                        ? "Only the example repos run in the sandbox here. Any other repo is read and reasoned about, never run."
+                        : "This public version never runs code: it finds and reasons, but proves nothing."
+                      : "Docker isn't running, so this run can find and reason but not prove."}
+            </p>
+            <Button type="submit" size="lg" disabled={sending || busy || health === null} className="shrink-0">
+              {(sending || busy) && <HugeiconsIcon icon={Loading03Icon} size={16} className="motion-safe:animate-spin" />}
+              {busy ? "Run in progress" : mode === "full" ? "Find, prove and fix" : "Find and reason"}
+              <span aria-hidden className="ml-1 font-normal">↗</span>
+            </Button>
+          </div>
+          {error && (
+            <p role="alert" className="text-sm text-exploit">
+              {error}
+            </p>
+          )}
+        </div>
+      </Tabs>
     </form>
   );
 }

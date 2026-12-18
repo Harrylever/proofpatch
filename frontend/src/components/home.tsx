@@ -1,18 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
+import { Coverage } from "@/components/coverage";
+import { ExampleProof } from "@/components/example-proof";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
 import { Mark } from "@/components/logo";
 import { Reveal } from "@/components/motion/reveal";
-import { Typewriter } from "@/components/motion/typewriter";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
 import { SectionLabel } from "@/components/section-label";
 import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
 import { StepRail } from "@/components/step-rail";
-import { SupportedStacks } from "@/components/supported-stacks";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TracePanel } from "@/components/trace-panel";
 import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
@@ -103,72 +103,90 @@ export function Home() {
         ? "bg-exploit"
         : "bg-foreground";
 
+  // overflow-clip, not overflow-hidden: hidden makes a scroll container and breaks the sticky trace panel
   return (
-    <div className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
-      <header className="flex items-center justify-between gap-4 border-b border-border py-4">
-        <button
-          type="button"
-          onClick={() => open(null)}
-          className="inline-flex items-center gap-2 rounded-[2px] font-heading text-[17px] font-semibold tracking-[-0.02em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        >
-          <Mark />
-          proofpatch
-        </button>
-        <div className="flex items-center gap-3">
-          <ThemeToggle />
-          <p className="flex items-center gap-2 text-right font-mono text-[11.5px] text-muted-foreground" aria-live="polite">
-            <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
-            {workerDown
-              ? "Worker offline: start it with uv run uvicorn proofpatch.server:app"
-              : health
-                ? health.public
-                  ? health.remote_sandbox
-                    ? "Public version: any public repo runs in a throwaway sandbox"
+    <div className="relative overflow-clip">
+      {!runId && <div aria-hidden className="grid-bg pointer-events-none absolute inset-x-0 top-0 h-[760px]" />}
+      <div className="relative mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
+        <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 border-b border-border py-6">
+          <button
+            type="button"
+            onClick={() => open(null)}
+            className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.02em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <Mark className="size-5" />
+            proofpatch
+          </button>
+          {!runId && (
+            <nav className="hidden gap-8 text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground md:flex">
+              <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
+              <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
+              <a href="#coverage" className="transition-colors hover:text-foreground">Coverage</a>
+            </nav>
+          )}
+          <div className="flex items-center gap-3">
+            <ThemeToggle />
+            <p className="flex items-center gap-2 text-right font-mono text-[11.5px] text-muted-foreground" aria-live="polite">
+              <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
+              {workerDown
+                ? "Worker offline: start it with uv run uvicorn proofpatch.server:app"
+                : health
+                  ? health.public
+                    ? health.remote_sandbox
+                      ? "Public version: any public repo runs in a throwaway sandbox"
+                      : health.sandbox
+                        ? "Public version: the examples run in the sandbox"
+                        : "Public version: finds and reasons, never runs code"
                     : health.sandbox
-                      ? "Public version: the examples run in the sandbox"
-                      : "Public version: finds and reasons, never runs code"
-                  : health.sandbox
-                    ? "Sandbox ready"
-                    : "Docker is off: runs can find but not prove"
-                : ""}
-          </p>
-        </div>
-      </header>
+                      ? "Sandbox ready"
+                      : "Docker is off: runs can find but not prove"
+                  : ""}
+            </p>
+          </div>
+        </header>
 
-      {!runId && (
-        <section className="max-w-4xl pb-10 pt-10 sm:pt-16">
-          <SectionLabel index="01">Run a proof</SectionLabel>
-          <h1 className="mt-4 font-heading text-balance text-[clamp(2.4rem,5.6vw,4.25rem)] font-medium leading-[1.0] tracking-[-0.045em]">
-            <Typewriter text="Find a flaw, prove it, fix it, and prove the fix." />
-          </h1>
-          <p className="mt-5 max-w-[56ch] text-[15.5px] leading-relaxed text-muted-foreground">
-            Paste a public GitHub repo. proofpatch only reports what it has exploited in a sandbox, and only calls a
-            fix good when the same attack fails against the patched app.
-          </p>
-          <Reveal variant="draw" className="mt-10 h-px w-full bg-border" />
-        </section>
-      )}
+        {!runId ? (
+          <>
+            <section className="flex flex-col items-center gap-7 pt-20 pb-14 text-center sm:pt-24">
+              <p className="font-mono text-xs uppercase tracking-[0.1em] text-primary">
+                No exploit, no finding. No failed re-attack, no fix.
+              </p>
+              <h1 className="font-heading text-[clamp(2.25rem,8vw,7rem)] leading-[0.92] font-black tracking-[-0.045em] text-balance">
+                Same attack.
+                <br />
+                Different <span className="text-fixed">ending</span>.
+              </h1>
+              <p className="max-w-[620px] text-lg leading-[1.55] text-muted-foreground">
+                proofpatch finds a flaw in a public GitHub repo, proves it by exploiting it in a sandbox, patches it,
+                then fires the same attack at the fixed app.
+              </p>
+            </section>
 
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <main className="min-w-0 space-y-8">
-          {!runId ? (
-            <>
-              <Reveal delay={60}>
+            <Reveal>
+              <ExampleProof />
+            </Reveal>
+
+            <Reveal delay={60}>
+              <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
                 <RunForm health={workerDown ? null : health} busy={!!health?.busy} onStarted={open} />
-              </Reveal>
-              <Reveal delay={120} className="space-y-8">
-                <Gallery onOpen={open} />
-              </Reveal>
-              <Reveal delay={180}>
-                <SupportedStacks />
-              </Reveal>
-            </>
-          ) : (
-            <>
-              <header className="space-y-4 border-b border-border pb-5 pt-2">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              </div>
+            </Reveal>
+
+            <Reveal delay={120}>
+              <Gallery onOpen={open} />
+            </Reveal>
+
+            <Reveal delay={180}>
+              <Coverage />
+            </Reveal>
+          </>
+        ) : (
+          <div className="grid gap-8 pt-10 lg:grid-cols-[minmax(0,1fr)_320px]">
+            <main className="min-w-0 space-y-8">
+              <header className="space-y-5 border-b border-border pb-8">
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                  <div className="flex min-w-0 flex-col gap-3.5">
+                    <p className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-[0.1em] text-primary">
                       {run.source?.startsWith("https://github.com/") && (
                         <HugeiconsIcon icon={GithubIcon} size={15} aria-hidden />
                       )}
@@ -178,8 +196,17 @@ export function Home() {
                           ? "Reasoning only, nothing run"
                           : "Full run in the sandbox"}
                     </p>
-                    <h1 className="mt-1 truncate font-mono text-[20px] font-medium tracking-[-0.02em]">
-                      {shortSource(run.source) || runId}
+                    <h1 className="font-heading text-[clamp(2.5rem,5vw,4.5rem)] leading-[0.95] font-black tracking-[-0.04em] break-words">
+                      {(shortSource(run.source) || runId).split("/").map((part, i) => (
+                        <Fragment key={i}>
+                          {i > 0 && (
+                            <>
+                              /<wbr />
+                            </>
+                          )}
+                          {part}
+                        </Fragment>
+                      ))}
                     </h1>
                   </div>
                   <Button variant="outline" size="sm" onClick={() => open(null)}>
@@ -196,12 +223,12 @@ export function Home() {
                   </div>
                 )}
 
-                <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                <dl className="flex flex-wrap gap-x-7 gap-y-1 text-sm">
                   {run.files !== undefined && (
                     <div className="flex gap-1.5">
                       <dt className="sr-only">Files read</dt>
                       <dd>
-                        <span className="tabular-nums font-medium">{run.files}</span>{" "}
+                        <span className="font-mono font-bold tabular-nums">{run.files}</span>{" "}
                         <span className="text-muted-foreground">
                           {run.files === 1 ? "file" : "files"} read{run.truncated && ", the scan limit"}
                         </span>
@@ -212,7 +239,7 @@ export function Home() {
                     <div className="flex gap-1.5">
                       <dt className="sr-only">Candidate paths</dt>
                       <dd>
-                        <span className="tabular-nums font-medium">{run.candidates}</span>{" "}
+                        <span className="font-mono font-bold tabular-nums">{run.candidates}</span>{" "}
                         <span className="text-muted-foreground">candidate path{run.candidates === 1 ? "" : "s"}</span>
                       </dd>
                     </div>
@@ -221,7 +248,7 @@ export function Home() {
                     <div className="flex gap-1.5">
                       <dt className="sr-only">Model calls</dt>
                       <dd>
-                        <span className="tabular-nums font-medium">{run.models.length}</span>{" "}
+                        <span className="font-mono font-bold tabular-nums">{run.models.length}</span>{" "}
                         <span className="text-muted-foreground">model {run.models.length === 1 ? "call" : "calls"}</span>
                       </dd>
                     </div>
@@ -261,7 +288,7 @@ export function Home() {
                       <div className="mt-3">
                         <ReportDownloads runId={runId} markdown={cliReport.markdown ?? ""} prompt={cliReport.prompt} />
                       </div>
-                      <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-none border border-transparent dark:border-border bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]">{cliReport.markdown}</pre>
+                      <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words border border-transparent bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4] dark:border-border">{cliReport.markdown}</pre>
                     </>
                   ) : (
                     <p className="mt-2 text-sm">No report was saved for this run.</p>
@@ -283,7 +310,7 @@ export function Home() {
                 </Reveal>
               )}
               {unsupported && run.stack && (
-                <section aria-labelledby="unsupported-title" className="border border-border bg-card px-5 py-6 sm:px-7">
+                <section aria-labelledby="unsupported-title" className="bg-card px-5 py-6 shadow-card sm:px-7">
                   <h2 id="unsupported-title" className="font-heading text-xl font-semibold tracking-[-0.02em]">
                     {run.stack.apps.length
                       ? `proofpatch can't scan ${frameworkName(run.stack.apps[0])} code yet`
@@ -353,13 +380,13 @@ export function Home() {
               <Reveal delay={120}>
                 <Findings findings={run.findings} provenId={run.proof?.findingId ?? null} mode={run.mode} />
               </Reveal>
-            </>
-          )}
-        </main>
+            </main>
 
-        <aside className="lg:sticky lg:top-6 lg:self-start">
-          <TracePanel calls={run.models} live={live} finished={run.finished} />
-        </aside>
+            <aside className="lg:sticky lg:top-6 lg:self-start">
+              <TracePanel calls={run.models} live={live} finished={run.finished} />
+            </aside>
+          </div>
+        )}
       </div>
     </div>
   );

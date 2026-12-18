@@ -72,7 +72,7 @@ export function ThemeToggle() {
       }}
       aria-label={label}
       title={label}
-      className="grid size-7 shrink-0 place-items-center rounded-[2px] border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="grid size-7 shrink-0 place-items-center rounded-none border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
       <HugeiconsIcon icon={ICON[mode]} size={15} aria-hidden />
     </button>
