@@ -154,7 +154,8 @@ def summarize(result: dict) -> dict:
             "findings": len(result["findings"]), "leads": sum(f["exploitable"] for f in result["findings"]),
             "proven": proven_card, "proof": pr and pr["proof"], "fixed": bool(pt.get("fixed")),
             "summary": (rp.get("prose") or {}).get("summary"), "error": ex.get("error"),
-            "benchmark": (result.get("benchmark") or {}).get("summary")}
+            "benchmark": (result.get("benchmark") or {}).get("summary"),
+            "unsupported": result.get("unsupported")}
 
 
 def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_available=docker_ok,

@@ -6,7 +6,7 @@ import { CALL_LABEL } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** Fireworks Nexus Auto picks a model per call; this lists each call and the model that served it. */
-export function TracePanel({ calls, live }: { calls: ModelCall[]; live: boolean }) {
+export function TracePanel({ calls, live, finished = false }: { calls: ModelCall[]; live: boolean; finished?: boolean }) {
   const end = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -44,7 +44,9 @@ export function TracePanel({ calls, live }: { calls: ModelCall[]; live: boolean 
       </header>
       <div ref={list} className="min-h-24 flex-1 overflow-y-auto px-2 py-2" aria-live="polite">
         {calls.length === 0 ? (
-          <p className="px-2 py-6 text-center text-sm text-muted-foreground">Model calls appear here as the run goes.</p>
+          <p className="px-2 py-6 text-center text-sm text-muted-foreground">
+            {finished ? "No model calls: the run stopped before ranking the risks." : "Model calls appear here as the run goes."}
+          </p>
         ) : (
           <ol className="divide-y divide-border">
             {calls.map((c) => (

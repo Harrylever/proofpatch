@@ -20,6 +20,7 @@ function cells(meta: RunMeta | null): Cell[] {
   if (!meta || meta.verdict === "fixed") return [before, after]
   if (meta.verdict === "proven") return [before, { label: "AFTER THE PATCH", text: "No fix has held yet", tone: "muted" }]
   if (meta.verdict === "leads") return [{ label: "IN THE SANDBOX", text: "Leads only, nothing proven", tone: "muted" }]
+  if (meta.verdict === "unsupported") return [{ label: "STACK", text: "Not supported yet", tone: "muted" }]
   return [{ label: "MAPPED", text: "No reachable risky call", tone: "muted" }]
 }
 
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest) {
   const [semibold, medium, mono] = await fonts
 
   const eyebrow = meta
-    ? { fixed: "PROVEN AND PATCHED", proven: "PROVEN IN THE SANDBOX", leads: "AUDIT", none: "AUDIT" }[meta.verdict]
+    ? { fixed: "PROVEN AND PATCHED", proven: "PROVEN IN THE SANDBOX", leads: "AUDIT", none: "AUDIT", unsupported: "NOT SUPPORTED YET" }[meta.verdict]
     : "SECURITY AUDITS WITH PROOF"
   const headline = meta?.finding ?? (meta ? meta.title : SITE_TAGLINE)
   const sub = meta ? meta.repo : "Paste a GitHub repo. Only exploited flaws are reported."
