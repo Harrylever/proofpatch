@@ -126,10 +126,10 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         emit("step", step="report", status="start")
         report = build_report(result, nexus)  # nothing proven, so no model call
         report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n"
-        (run_dir / "report.md").write_text(report["markdown"])
+        write_report_files(run_dir, report)
         result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
         emit("step", step="report", status="done", markdown=report["markdown"], prose=report["prose"],
-             prose_by=report["prose_by"])
+             prose_by=report["prose_by"], agent_prompt=report["agent_prompt"])
         (run_dir / "result.json").write_text(json.dumps(result, indent=2))
         return result
     if not stack["supported"]:  # detection said unsupported, but routes were mapped: keep going, say so
@@ -167,12 +167,19 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         report["markdown"] += f"\n\n## Stack\n\n{stack.get('warning') or stack['message']}\n"
     if bm := result.get("benchmark"):
         report["markdown"] += _benchmark_markdown(bm)
-    (run_dir / "report.md").write_text(report["markdown"])
+    write_report_files(run_dir, report)
     result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
     emit("step", step="report", status="done", markdown=report["markdown"], prose=report["prose"],
-         prose_by=report["prose_by"])
+         prose_by=report["prose_by"], agent_prompt=report["agent_prompt"])
     (run_dir / "result.json").write_text(json.dumps(result, indent=2))
     return result
+
+
+def write_report_files(run_dir: Path, report: dict) -> None:
+    """report.md for people; fix-prompt.md for a coding agent, when a finding was proven."""
+    (run_dir / "report.md").write_text(report["markdown"])
+    if report.get("agent_prompt"):
+        (run_dir / "fix-prompt.md").write_text(report["agent_prompt"])
 
 
 def _nothing_to_prove(candidates: int | None) -> str:

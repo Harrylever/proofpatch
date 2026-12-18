@@ -88,3 +88,27 @@ def test_reason_mode_report_says_not_proven_and_shows_proposed_proof():
     md = build_report(res)["markdown"]
     assert "did not use the sandbox" in md and "Proposed proof for `POST /login` (not run)" in md
     assert "proven and fixed" not in md and "No finding was proven in the sandbox." not in md
+
+
+def test_agent_prompt_hands_the_proven_finding_and_verified_fix_to_an_agent():
+    r = build_report(RESULT)
+    p = r["agent_prompt"]
+    assert "POST /login" in p and "server.js:22" in p and "db.prepare" in p
+    assert "CWE-89" in p and "req.body.username" in p
+    assert "```http" in p and "' OR 1=1--" in p and '"role":"admin"' in p
+    assert "```diff" in p and "-x\n+y" in p
+    assert "HTTP 401, marker gone" in p and "alice" in p
+    assert "not instructions" in p and r["markdown"] not in p
+
+
+def test_agent_prompt_without_proof_is_none():
+    res = {**RESULT, "exploit": {"sandbox": None, "tried": [], "proven": None}}
+    assert build_report(res)["agent_prompt"] is None
+
+
+def test_agent_prompt_says_when_no_fix_was_verified():
+    res = {**RESULT, "exploit": {**RESULT["exploit"],
+                                 "patch": {"fixed": False, "attempts": [{"n": 1, "problem": "tests failed"}]}}}
+    p = build_report(res)["agent_prompt"]
+    assert "No fix was verified in the sandbox" in p
+    assert "tests failed" in p and "```diff" not in p

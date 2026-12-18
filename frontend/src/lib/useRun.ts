@@ -64,7 +64,7 @@ export interface RunState {
   fix: Fix | null;
   fixed: boolean | null;
   proposed: { findingId: string; plan: Plan } | null;
-  report: { markdown: string; prose: Record<string, string> | null; proseBy: string | null } | null;
+  report: { markdown: string; prose: Record<string, string> | null; proseBy: string | null; agentPrompt: string | null } | null;
   finished: boolean;
   error: string | null;
   connection: "idle" | "open" | "lost";
@@ -116,7 +116,12 @@ function reduce(s: RunState, a: Action): RunState {
       if (step === "triage" && d.status === "done") next.findings = d.findings;
       if (step === "patch" && d.status === "done") next.fixed = d.fixed;
       if (step === "report" && d.status === "done")
-        next.report = { markdown: d.markdown, prose: d.prose ?? null, proseBy: d.prose_by ?? null };
+        next.report = {
+          markdown: d.markdown,
+          prose: d.prose ?? null,
+          proseBy: d.prose_by ?? null,
+          agentPrompt: typeof d.agent_prompt === "string" ? d.agent_prompt : null,
+        };
       return next;
     }
     case "model":
