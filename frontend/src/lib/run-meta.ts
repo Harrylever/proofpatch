@@ -4,7 +4,7 @@
 import { WORKER_URL, type RunSummary } from "./api"
 import { shortSource } from "./format"
 
-export type Verdict = "fixed" | "proven" | "leads" | "none"
+export type Verdict = "fixed" | "proven" | "leads" | "none" | "unsupported"
 
 export interface RunMeta {
   title: string
@@ -62,6 +62,14 @@ export function describeRun(s: RunSummary): RunMeta {
           description: clip(`${finding} of ${repo}: exploited in a sandbox. No fix has held yet.`, 200),
         }
   }
+  if (s.unsupported)
+    return {
+      verdict: "unsupported",
+      finding: null,
+      repo,
+      title: clip(`${repo}: not supported yet`, 110),
+      description: clip(s.unsupported, 200),
+    }
   if (s.leads > 0)
     return {
       verdict: "leads",

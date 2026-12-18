@@ -16,6 +16,13 @@ import {
 
 export const STEPS: StepName[] = ["ingest", "map", "triage", "exploit", "verify", "patch", "report"];
 
+export interface StackApp {
+  path: string;
+  language: string;
+  framework: string;
+  support: "full" | "map" | "none" | string;
+}
+
 export interface StepState {
   status: StepStatus;
   note?: string;
@@ -47,7 +54,7 @@ export interface RunState {
   steps: Record<StepName, StepState>;
   files?: number;
   truncated?: boolean;
-  stack?: { apps: { path: string; language: string; framework: string; support: string }[]; supported: boolean; message: string };
+  stack?: { apps: StackApp[]; supported: boolean; message: string };
   stackWarning?: string;
   candidates?: number;
   findings: FindingCard[];
