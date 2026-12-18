@@ -210,3 +210,15 @@ def test_same_named_constants_resolve_from_the_imported_module():
                          b"@router.get('/run')\ndef run(cmd: str):\n    os.system(cmd)\n",
     }
     assert [p.route for p in map_python(files)] == ["/api/run"]
+
+
+def test_python_routes_lists_every_decorated_route_including_safe_ones():
+    from proofpatch.pymapper import python_routes
+    files = {"main.py": b"from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/health')\ndef h():\n    return {}\n\n"
+                          b"@app.post('/login')\ndef l():\n    return {}\n"}
+    assert sorted((r.method, r.full_path) for r in python_routes(files)) == [("GET", "/health"), ("POST", "/login")]
+    files = {"app/main.py": b"from fastapi import FastAPI\nfrom app.routers import items\napp = FastAPI()\n"
+                            b"app.include_router(items.router, prefix='/api')\n",
+             "app/routers/items.py": b"from fastapi import APIRouter\nrouter = APIRouter(prefix='/items')\n"
+                                     b"@router.get('/{x}')\ndef g(x: str):\n    return x\n"}
+    assert [(r.method, r.full_path) for r in python_routes(files)] == [("GET", "/api/items/{x}")]
