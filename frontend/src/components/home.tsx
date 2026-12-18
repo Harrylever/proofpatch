@@ -14,7 +14,7 @@ import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/st
 import { StepRail } from "@/components/step-rail";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TracePanel } from "@/components/trace-panel";
-import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode } from "@/lib/api";
+import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { useRun } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
@@ -41,7 +41,7 @@ export function Home() {
   const runId = useSyncExternalStore(subscribeUrl, readRunParam, noRunOnServer);
   const [health, setHealth] = useState<Health | null>(null);
   const [workerDown, setWorkerDown] = useState(false);
-  const [cliReport, setCliReport] = useState<string | null>(null);
+  const [cliReport, setCliReport] = useState<RunReportText | null>(null);
   const run = useRun(runId);
 
   const open = useCallback((id: string | null) => {
@@ -69,7 +69,9 @@ export function Home() {
   // runs started from the command line have no event record; show their report instead
   useEffect(() => {
     if (runId && run.connection === "lost" && !run.source) {
-      getReport(runId).then(setCliReport).catch(() => setCliReport(null));
+      getReport(runId)
+        .then((r) => setCliReport(r.markdown ? r : null))
+        .catch(() => setCliReport(null));
     }
   }, [runId, run.connection, run.source]);
 
@@ -253,9 +255,9 @@ export function Home() {
                   {cliReport ? (
                     <>
                       <div className="mt-3">
-                        <ReportDownloads runId={runId} markdown={cliReport} />
+                        <ReportDownloads runId={runId} markdown={cliReport.markdown ?? ""} prompt={cliReport.prompt} />
                       </div>
-                      <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-none border border-transparent dark:border-border bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]">{cliReport}</pre>
+                      <pre className="mt-3 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-none border border-transparent dark:border-border bg-code px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#f1f2f4]">{cliReport.markdown}</pre>
                     </>
                   ) : (
                     <p className="mt-2 text-sm">No report was saved for this run.</p>
@@ -341,7 +343,7 @@ export function Home() {
               )}
               {run.report && runId && !unsupported && (
                 <Reveal delay={80}>
-                  <Report runId={runId} markdown={run.report.markdown} prose={run.report.prose} proseBy={run.report.proseBy} />
+                  <Report runId={runId} markdown={run.report.markdown} prose={run.report.prose} proseBy={run.report.proseBy} prompt={run.report.agentPrompt} />
                 </Reveal>
               )}
               <Reveal delay={120}>

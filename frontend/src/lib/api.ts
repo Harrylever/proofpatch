@@ -160,9 +160,17 @@ export async function listRuns(): Promise<RunSummary[]> {
   return json(await fetch(`${WORKER_URL}/runs?limit=24`, { cache: "no-store" }));
 }
 
-export async function getReport(runId: string): Promise<string | null> {
-  const r = await json<{ report_markdown: string | null }>(await fetch(`${WORKER_URL}/runs/${runId}`));
-  return r.report_markdown;
+export interface RunReportText {
+  markdown: string | null;
+  prompt: string | null;
+}
+
+export async function getReport(runId: string): Promise<RunReportText> {
+  const r = await json<{
+    report_markdown: string | null;
+    result?: { report?: { agent_prompt?: string | null } };
+  }>(await fetch(`${WORKER_URL}/runs/${runId}`));
+  return { markdown: r.report_markdown, prompt: r.result?.report?.agent_prompt ?? null };
 }
 
 export function eventsUrl(runId: string) {

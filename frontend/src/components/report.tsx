@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Download04Icon, Pdf02Icon } from "@hugeicons/core-free-icons";
+import { Copy01Icon, Download04Icon, Pdf02Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
 import type { Plan } from "@/lib/api";
 import { requestText } from "@/lib/format";
@@ -22,9 +22,23 @@ function download(markdown: string, runId: string) {
   URL.revokeObjectURL(url);
 }
 
-/** Markdown and PDF download buttons for a report. */
-export function ReportDownloads({ runId, markdown }: { runId: string; markdown: string }) {
+/** Copy-fix-prompt and Markdown/PDF download buttons for a report. */
+export function ReportDownloads({
+  runId,
+  markdown,
+  prompt,
+}: {
+  runId: string;
+  markdown: string;
+  prompt?: string | null;
+}) {
   const [state, setState] = useState<"idle" | "busy" | "error">("idle");
+  const [copy, setCopy] = useState<"idle" | "copied" | "error">("idle");
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+  }, []);
 
   async function pdf() {
     if (state === "busy") return;
@@ -37,8 +51,30 @@ export function ReportDownloads({ runId, markdown }: { runId: string; markdown: 
     }
   }
 
+  async function copyPrompt() {
+    if (!prompt) return;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopy("copied");
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopy("idle"), 2000);
+    } catch {
+      setCopy("error");
+    }
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-2">
+      {prompt && (
+        <Button
+          onClick={copyPrompt}
+          title="Paste into Claude Code, Codex, Cursor, or any AI coding agent"
+          aria-label="Copy the fix prompt for your AI coding agent"
+        >
+          <HugeiconsIcon icon={copy === "copied" ? Tick02Icon : Copy01Icon} size={16} />
+          {copy === "copied" ? "Copied" : "Copy AI fix prompt"}
+        </Button>
+      )}
       <Button variant="outline" onClick={() => download(markdown, runId)}>
         <HugeiconsIcon icon={Download04Icon} size={16} /> Markdown
       </Button>
@@ -50,6 +86,11 @@ export function ReportDownloads({ runId, markdown }: { runId: string; markdown: 
           Could not make the PDF. Try again.
         </span>
       )}
+      {copy === "error" && (
+        <span role="alert" className="text-xs text-exploit">
+          Could not copy the prompt. Your browser blocked the clipboard.
+        </span>
+      )}
     </div>
   );
 }
@@ -59,11 +100,13 @@ export function Report({
   markdown,
   prose,
   proseBy,
+  prompt,
 }: {
   runId: string;
   markdown: string;
   prose: Record<string, string> | null;
   proseBy: string | null;
+  prompt: string | null;
 }) {
   return (
     <section aria-labelledby="report-title" className="border-t border-border pt-6">
@@ -75,7 +118,7 @@ export function Report({
           </h2>
           {prose?.summary && <p className="mt-2 font-heading text-[1.35rem] leading-snug tracking-[-0.02em]">{prose.summary}</p>}
         </div>
-        <ReportDownloads runId={runId} markdown={markdown} />
+        <ReportDownloads runId={runId} markdown={markdown} prompt={prompt} />
       </div>
       {prose && (
         <dl className="mt-5 grid gap-6 border-t border-border pt-5 md:grid-cols-3 md:divide-x md:divide-border md:gap-0">
