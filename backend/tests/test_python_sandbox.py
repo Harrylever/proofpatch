@@ -250,3 +250,49 @@ def test_run_exploits_uses_the_mapped_candidate_language_not_the_triaged_subset(
     ing = IngestResult(root=tmp_path, files=[], truncated=False)
     out = pipeline.run_exploits([py], ing, object(), tmp_path / "r", top=1, python_only=False)
     assert "tried" not in seen and "Python findings" in out["error"]
+
+
+# --- CodeRabbit review on PR #30 ---------------------------------------------------------------
+
+def test_entry_outside_the_manifest_dir_uses_the_entrys_own_directory(tmp_path):
+    # root main.py defines the app; docs/requirements.txt is unrelated to where the code lives
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "requirements.txt").write_text("fastapi\nuvicorn\n")
+    assert python_app_dir(tmp_path) == tmp_path
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+    df = default_dockerfile(tmp_path, lang="python")
+    assert "WORKDIR /app\n" in df
+    assert "RUN pip install --no-cache-dir -r docs/requirements.txt\n" in df
+    assert 'CMD ["python", "-m", "uvicorn", "main:app"' in df
+
+
+def test_package_manifest_keeps_the_package_importable(tmp_path):
+    # app/__init__.py is the package itself: the import base is the parent, even with app/requirements.txt
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "__init__.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+    (tmp_path / "app" / "requirements.txt").write_text("fastapi\nuvicorn\n")
+    assert python_app_dir(tmp_path) == tmp_path
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+    df = default_dockerfile(tmp_path, lang="python")
+    assert "WORKDIR /app\n" in df
+    assert "RUN pip install --no-cache-dir -r app/requirements.txt\n" in df
+    assert 'CMD ["python", "-m", "uvicorn", "app:app"' in df
+
+
+def test_uvicorn_behind_an_environment_marker_is_not_counted(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "requirements.txt").write_text('fastapi\nuvicorn>=0.30; sys_platform == "win32"\n')
+    df = default_dockerfile(tmp_path, lang="python")
+    assert "RUN pip install --no-cache-dir -r requirements.txt uvicorn" in df
+
+
+def test_pyproject_fastapi_app_gets_uvicorn_installed(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo-api"\ndependencies = ["fastapi>=0.115"]\n')
+    df = default_dockerfile(tmp_path, lang="python")
+    assert "RUN pip install --no-cache-dir . uvicorn" in df
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo-api"\ndependencies = ["fastapi", "uvicorn[standard]"]\n')
+    df = default_dockerfile(tmp_path, lang="python")
+    assert "RUN pip install --no-cache-dir .\n" in df and "RUN pip install --no-cache-dir . uvicorn" not in df

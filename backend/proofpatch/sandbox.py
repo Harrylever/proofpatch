@@ -8,6 +8,7 @@ checkout, is what gets built, so the patch step can edit it freely.
 """
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -282,17 +283,21 @@ def _py_entry_file(root: Path, framework: str) -> Path | None:
 
 
 def python_app_dir(root: Path) -> Path:
-    """Where the app's manifest and imports live: the shallowest dir with a FastAPI/Flask manifest,
-    else the entry file's package dir, else the repo root."""
-    if (d := _manifest_app_dir(root)) is not None:
-        return d
+    """The import base (the image's WORKDIR) the entry module is importable from: the manifest dir
+    when the entry lives inside it, else the entry's own package dir (its parent, or the parent's
+    parent for an `__init__.py` package), else the repo root. Kept apart from the manifest dir so a
+    stray requirements.txt (docs/, say) never moves WORKDIR away from the code."""
+    manifest = _manifest_app_dir(root)
     for fw in ("fastapi", "flask"):
         f = _py_entry_file(root, fw)
-        if f is not None:
-            if f.name == "__init__.py" and f.parent != root:
-                return f.parent.parent
-            return f.parent
-    return root
+        if f is None:
+            continue
+        if f.name == "__init__.py":
+            return f.parent.parent if f.parent != root else root
+        if manifest is not None and f.is_relative_to(manifest):
+            return manifest
+        return f.parent
+    return manifest or root
 
 
 def python_entry(root: Path, framework: str) -> tuple[str, str] | None:
@@ -338,12 +343,22 @@ def python_spec(root: Path) -> TargetSpec:
 
 
 def _requires(text: str, name: str) -> bool:
-    """True when a requirements file lists `name` as a requirement (comments and options ignored)."""
+    """True when a requirements file lists `name` as an unconditional requirement. Comments and
+    options are ignored, and so is anything behind an environment marker (`; sys_platform ==
+    "win32"`): it may not apply in the Linux image, and installing the runner again is harmless."""
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip().lower()
-        if re.match(rf"^{re.escape(name)}\s*(\[[^\]]*\])?\s*([=<>!~;]|$)", line):
+        if ";" in line:
+            continue
+        if re.match(rf"^{re.escape(name)}\s*(\[[^\]]*\])?\s*([=<>!~]|$)", line):
             return True
     return False
+
+
+def _pyproject_requires(text: str, name: str) -> bool:
+    """True when a pyproject.toml names `name` as a dependency string (`"uvicorn[standard]"`)."""
+    body = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    return bool(re.search(rf"['\"]{re.escape(name)}(\s*\[[^\]]*\])?\s*([=<>!~;]|['\"])", body, re.I))
 
 
 def _python_dockerfile(root: Path, framework: str) -> str:
@@ -351,20 +366,29 @@ def _python_dockerfile(root: Path, framework: str) -> str:
     if entry is None:
         example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
         raise SandboxError(f"could not find a {PY_FRAMEWORK_NAMES[framework]} app instance (for example `{example}`) in this repo to start")
-    app_dir = python_app_dir(root)
+    app_dir = python_app_dir(root)  # import base -> WORKDIR
+    dep_dir = _manifest_app_dir(root) or app_dir  # where requirements.txt / pyproject.toml live
     rel = app_dir.relative_to(root).as_posix()
     prefix = f"{rel}/" if rel not in ("", ".") else ""
+    workdir_rel = rel if prefix else "."
+
+    def in_workdir(path: Path) -> str:  # a repo path as seen from WORKDIR
+        return posixpath.relpath(path.relative_to(root).as_posix(), workdir_rel)
+
     port = _guess_python_port(root, framework)
     module, var = entry
     lines = ["FROM python:3.12-slim", "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp",
              f"WORKDIR /app{('/' + rel) if prefix else ''}"]
-    req = app_dir / "requirements.txt"
+    req = dep_dir / "requirements.txt"
     if req.is_file():
         extra = " uvicorn" if framework == "fastapi" and not _requires(_read(req), "uvicorn") else ""
         # the whole repo first: requirements files often reference others (-r requirements/base.txt, -e .)
-        lines += ["COPY . /app", f"RUN pip install --no-cache-dir -r requirements.txt{extra}"]
-    elif (app_dir / "pyproject.toml").is_file():
-        lines += ["COPY . /app", "RUN pip install --no-cache-dir ."]
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir -r {in_workdir(req)}{extra}"]
+    elif (dep_dir / "pyproject.toml").is_file():
+        py = _read(dep_dir / "pyproject.toml")
+        extra = " uvicorn" if framework == "fastapi" and not _pyproject_requires(py, "uvicorn") else ""
+        pkg = "." if dep_dir == app_dir else in_workdir(dep_dir)
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir {pkg}{extra}"]
     else:
         pkgs = "fastapi uvicorn" if framework == "fastapi" else "flask"
         lines += [f"RUN pip install --no-cache-dir {pkgs}", "COPY . /app"]
