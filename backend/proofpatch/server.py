@@ -33,6 +33,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from . import pipeline, remote, targets
 from .config import Settings
+from .report import agent_prompt, build_facts
 
 PUBLIC = os.environ.get("PUBLIC_MODE", "") == "1"
 ORIGINS = [o.strip() for o in os.environ.get("FRONTEND_ORIGIN", "http://localhost:3000").split(",") if o.strip()]
@@ -139,6 +140,14 @@ def docker_ok() -> bool:
                               timeout=10).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def saved_agent_prompt(result: dict) -> str | None:
+    """The fix prompt for a run saved before prompts were stored; None if its record is incomplete."""
+    try:
+        return agent_prompt(build_facts(result))
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def summarize(result: dict) -> dict:
@@ -280,7 +289,16 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             start_at = 0
 
         def saved() -> list[dict]:  # finished runs from an earlier worker process
-            return [json.loads(line) for line in (d / "events.jsonl").read_text().splitlines() if line.strip()]
+            evs = [json.loads(line) for line in (d / "events.jsonl").read_text().splitlines() if line.strip()]
+            # runs saved before fix prompts existed: build one from result.json for the report step
+            for e in evs:
+                if (e.get("event") == "step" and e["data"].get("step") == "report" and e["data"].get("status") == "done"
+                        and "agent_prompt" not in e["data"] and (d / "result.json").exists()):
+                    try:
+                        e["data"]["agent_prompt"] = saved_agent_prompt(json.loads((d / "result.json").read_text()))
+                    except (OSError, ValueError):
+                        pass
+            return evs
 
         async def stream():
             i = start_at
@@ -311,6 +329,8 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         result.pop("run_dir", None)  # paths on the worker's machine
         if isinstance(result.get("report"), dict):
             result["report"].pop("path", None)
+            if "agent_prompt" not in result["report"]:  # runs saved before fix prompts existed
+                result["report"]["agent_prompt"] = saved_agent_prompt(result)
         return {"run_id": run_id, "summary": summarize(result), "result": result, "report_markdown": report}
 
     @app.get("/runs")
