@@ -348,6 +348,10 @@ class Sandbox:
         self.down()
 
     # use ---------------------------------------------------------------------------------------
+    def fresh(self) -> "Sandbox":
+        """A new sandbox of the same target, for a baseline check: no state the attack left behind."""
+        return Sandbox(self.src, self.spec)
+
     def fire(self, steps: list[dict]) -> list[dict]:
         return self._probe({"base": self.spec.base_url, "steps": steps})
 
