@@ -151,7 +151,9 @@ export function Home() {
               <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border pb-4">
                 <div className="min-w-0">
                   <p className="font-mono text-[11.5px] text-muted-foreground">
-                    {run.mode === "reason" ? "Reasoning only, nothing run" : "Full run in the sandbox"}
+                    {unsupported
+                      ? "Stopped early: not supported yet"
+                      : run.mode === "reason" ? "Reasoning only, nothing run" : "Full run in the sandbox"}
                     {run.files !== undefined && `, ${run.files} file${run.files === 1 ? "" : "s"}`}
                     {run.truncated && ` (scan limit reached — only the first ${run.files} were read)`}
                     {run.candidates !== undefined && `, ${run.candidates} candidate path${run.candidates === 1 ? "" : "s"}`}

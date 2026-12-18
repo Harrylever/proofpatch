@@ -11,8 +11,20 @@ const STATUS_WORD: Record<StepState["status"], string> = {
   error: "failed",
 };
 
+/** One short phrase for a skipped step; the full reason is in the summary, once. */
+function shortSkipNote(note: string): string {
+  if (/not supported yet/.test(note)) return "Not supported yet";
+  if (/no candidate path/.test(note)) return "Nothing to prove";
+  if (/sandbox build failed/.test(note)) return "Sandbox build failed";
+  if (/Python apps|no sandbox in this mode/.test(note)) return "No sandbox here";
+  if (/nothing was proven/.test(note)) return "Nothing was proven";
+  if (/not requested/.test(note)) return "Not requested";
+  return note.split("\n")[0].slice(0, 90);
+}
+
 /** The seven steps are a real sequence, so they are numbered 01–07. */
 export function StepRail({ steps }: { steps: Record<StepName, StepState> }) {
+  const shown = new Set<string>();  // the same skip reason is not repeated down the rail
   return (
     <ol className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4 lg:grid-cols-7 lg:gap-x-3" aria-label="Run progress">
       {STEPS.map((name, i) => {
@@ -38,7 +50,12 @@ export function StepRail({ steps }: { steps: Record<StepName, StepState> }) {
               </span>
               <span className={cn(s.status === "pending" && "text-muted-foreground")}>{STEP_LABEL[name]}</span>
             </div>
-            {s.status === "skipped" && s.note && <p className="mt-1 text-[11px] text-muted-foreground">Skipped: {s.note}</p>}
+            {s.status === "skipped" && s.note && (() => {
+              const key = s.note;
+              if (shown.has(key)) return null;
+              shown.add(key);
+              return <p className="mt-1 text-[11px] text-muted-foreground">Skipped: {shortSkipNote(s.note)}</p>;
+            })()}
             {s.status === "error" && s.note && <p className="mt-1 text-[11px] text-exploit">{s.note}</p>}
           </li>
         );
