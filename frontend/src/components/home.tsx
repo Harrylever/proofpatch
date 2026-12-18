@@ -14,7 +14,7 @@ import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/st
 import { StepRail } from "@/components/step-rail";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TracePanel } from "@/components/trace-panel";
-import { getHealth, getReport, startRun, type Health } from "@/lib/api";
+import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { useRun } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
@@ -79,6 +79,11 @@ export function Home() {
   const unsupported = !!run.stack && !run.stack.supported && run.steps.map.status === "skipped";
   const noCandidates = run.finished && run.candidates === 0 && !run.error && !unsupported;
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
+  // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
+  const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));
+  const demoMode: Mode =
+    health?.sandbox && (health.public ? demoPrepared || !!health.remote_sandbox : true) ? "full" : "reason";
+  const [demoError, setDemoError] = useState<string | null>(null);
   const patching = run.steps.patch.status === "start";
   const patchFailed =
     run.steps.patch.status === "done" && !run.fixed
@@ -210,10 +215,8 @@ export function Home() {
                     <div className="flex gap-1.5">
                       <dt className="sr-only">Model calls</dt>
                       <dd>
-                        <span className="tabular-nums font-medium">{run.models.filter((m) => m.model).length}</span>{" "}
-                        <span className="text-muted-foreground">
-                          model {run.models.filter((m) => m.model).length === 1 ? "call" : "calls"}
-                        </span>
+                        <span className="tabular-nums font-medium">{run.models.length}</span>{" "}
+                        <span className="text-muted-foreground">model {run.models.length === 1 ? "call" : "calls"}</span>
                       </dd>
                     </div>
                   )}
@@ -292,11 +295,12 @@ export function Home() {
                   </ul>
                   <div className="mt-6 flex flex-wrap gap-3">
                     <Button
-                      onClick={() =>
-                        startRun({ source: DEMO_URL }, "full")
+                      onClick={() => {
+                        setDemoError(null);
+                        startRun({ source: DEMO_URL }, demoMode)
                           .then((r) => open(r.run_id))
-                          .catch(() => open(null))
-                      }
+                          .catch((e) => setDemoError(e instanceof Error ? e.message : "The worker did not answer."));
+                      }}
                     >
                       Run the NestJS demo
                     </Button>
@@ -304,6 +308,11 @@ export function Home() {
                       Scan another repo
                     </Button>
                   </div>
+                  {demoError && (
+                    <p role="alert" className="mt-3 text-sm text-exploit">
+                      {demoError}
+                    </p>
+                  )}
                 </section>
               )}
               {noCandidates && (
