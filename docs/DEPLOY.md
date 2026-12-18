@@ -33,8 +33,8 @@ A visitor's repo would run its own build steps (`npm install` scripts, its Docke
    FIREWORKS_API_KEY=...            # never commit this file
    PUBLIC_MODE=1
    FRONTEND_ORIGIN=https://<your page's address>
-   RUNS_PER_HOUR=5
-   FULL_RUNS_PER_HOUR=2
+   RUNS_PER_HOUR=5                  # all runs, per visitor
+   FULL_RUNS_PER_HOUR=2             # sandbox runs, per visitor
    FULL_RUNS_PER_DAY=30             # caps Nexus spend across all visitors
    RUN_TIMEOUT_S=1200
    ```
@@ -85,7 +85,7 @@ The standard sandbox has 1 GB of RAM, which is enough for NodeGoat and Mongo. To
 
 `ci.yml` runs on every pull request too, and `main` is protected on GitHub: the `backend`, `frontend` and `template` checks must pass and the branch must be up to date before a pull request can merge. The frontend is a Railway service that deploys on push to `main` on its own; its "Wait for CI" setting (`source.checkSuites`) is on, so Railway holds the frontend deploy until the checks on the commit pass — including the `Deploy worker` run, so the page and the worker go live together.
 
-It needs one repository secret, `RAILWAY_TOKEN`: a Railway token for the proofpatch project and production environment that may run commands in its sandbox. Optional repository variables: `RAILWAY_SANDBOX_ID` (defaults to the worker's sandbox) and `WORKER_URL` (defaults to the worker's public URL). To update the worker by hand inside the sandbox instead, run `bash /root/proofpatch/scripts/worker_update.sh`.
+It needs one repository secret, `RAILWAY_TOKEN`: a Railway token for the proofpatch project and production environment that may run commands in its sandbox. Optional repository variables: `RAILWAY_SANDBOX_ID` (defaults to the worker's sandbox) and `WORKER_URL` (defaults to the worker's public URL), and the run limits `RUNS_PER_HOUR` (default 5), `FULL_RUNS_PER_HOUR` (default 2) and `FULL_RUNS_PER_DAY` (default 30), which the deploy exports into the worker; `/health` shows the limits the worker is actually using under `limits`. Changing a variable takes effect on the next deploy (push or run the Deploy worker workflow). To update the worker by hand inside the sandbox instead, run `bash /root/proofpatch/scripts/worker_update.sh`.
 
 ## Throwaway sandboxes for any public repo (REMOTE_SANDBOX=1)
 

@@ -39,9 +39,12 @@ jobs:
       WORKER_URL: ${{ vars.WORKER_URL || 'https://worker-0619237deb5d8e22.up.railway.app' }}
       PROJECT: abb66e76-5e9d-41cf-9e3a-fe6d38ecaf9a
       ENVIRONMENT: 49eacac8-1254-4abb-b9e6-2f16157f39fa
-      # Sandbox-run limits live in repo variables so they can be tuned without a code change
-      # (the worker defaults are 2 an hour per visitor, 30 a day in total).
+      # Run limits live in repo variables so they can be tuned without a code change
+      # (the worker defaults: 5 runs an hour per visitor, 2 sandbox runs an hour per visitor,
+      # 30 sandbox runs a day in total).
+      RUNS_PER_HOUR: ${{ vars.RUNS_PER_HOUR || '5' }}
       FULL_RUNS_PER_HOUR: ${{ vars.FULL_RUNS_PER_HOUR || '2' }}
+      FULL_RUNS_PER_DAY: ${{ vars.FULL_RUNS_PER_DAY || '30' }}
     steps:
       - name: Check the Railway token and the run limit
         run: |
@@ -50,8 +53,11 @@ jobs:
             exit 1
           fi
           # Validate before the worker is drained: an invalid value must not leave it refusing runs
-          case "$FULL_RUNS_PER_HOUR" in ''|*[!0-9]*)
-            echo "::error::the FULL_RUNS_PER_HOUR repository variable must be a whole number"; exit 1 ;; esac
+          for name in RUNS_PER_HOUR FULL_RUNS_PER_HOUR FULL_RUNS_PER_DAY; do
+            eval "value=\$$name"
+            case "$value" in ''|*[!0-9]*)
+              echo "::error::the $name repository variable must be a whole number"; exit 1 ;; esac
+          done
 
       - name: Install the Railway CLI
         run: npm install --global @railway/cli@5
@@ -105,9 +111,9 @@ jobs:
           # the exec timeout below (which must exceed this wait plus the prepare and restart time).
           export WAIT_FOR_IDLE_S=300
           bash scripts/worker_update.sh'
-          # Substitute the limit on the runner (validated before the drain): inside the sandbox the
-          # variable is unset, so a remote ${FULL_RUNS_PER_HOUR:-2} would silently fall back to 2.
-          CMD="export FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR; $CMD"
+          # Substitute the limits on the runner (validated before the drain): inside the sandbox the
+          # variables are unset, so a remote ${FULL_RUNS_PER_HOUR:-2} would silently fall back to 2.
+          CMD="export RUNS_PER_HOUR=$RUNS_PER_HOUR FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR FULL_RUNS_PER_DAY=$FULL_RUNS_PER_DAY; $CMD"
           for attempt in 1 2 3; do  # a run that keeps the worker busy gets more than one try
             if railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
                  --id "$RAILWAY_SANDBOX_ID" --timeout 1800 -- "$CMD"; then

@@ -11,7 +11,7 @@ export function SectionLabel({
   className?: string;
 }) {
   return (
-    <p className={cn("font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground", className)}>
+    <p className={cn("text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground", className)}>
       {index && <span className="tabular-nums">{index} — </span>}
       {children}
     </p>

@@ -147,15 +147,27 @@ def test_deploy_only_triggers_on_worker_relevant_paths():
     assert ".github/workflows/deploy-worker.yml" in paths  # its own changes redeploy it
 
 
-def test_full_run_limits_can_be_tuned_by_a_repo_variable():
+def test_run_limits_can_be_tuned_by_repo_variables():
     d, _ = load_workflow("deploy-worker.yml")
     job = d["jobs"]["update"]
+    assert job["env"]["RUNS_PER_HOUR"] == "${{ vars.RUNS_PER_HOUR || '5' }}"
     assert job["env"]["FULL_RUNS_PER_HOUR"] == "${{ vars.FULL_RUNS_PER_HOUR || '2' }}"
+    assert job["env"]["FULL_RUNS_PER_DAY"] == "${{ vars.FULL_RUNS_PER_DAY || '30' }}"
     run = next(str(s.get("run", "")) for s in job["steps"] if "worker_update.sh" in str(s.get("run", "")))
-    # the value must be substituted on the runner and baked into the sandbox command: inside the
-    # sandbox FULL_RUNS_PER_HOUR is unset, so a remote `${FULL_RUNS_PER_HOUR:-2}` silently gave 2
-    assert 'CMD="export FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR; $CMD"' in run
+    # the values must be substituted on the runner and baked into the sandbox command: inside the
+    # sandbox they are unset, so a remote `${RUNS_PER_HOUR:-5}` silently gave the default
+    assert ('CMD="export RUNS_PER_HOUR=$RUNS_PER_HOUR FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR '
+            'FULL_RUNS_PER_DAY=$FULL_RUNS_PER_DAY; $CMD"') in run
+    assert 'export RUNS_PER_HOUR="${RUNS_PER_HOUR:-5}"' not in run
     assert 'export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"' not in run
+
+
+def test_every_limit_variable_is_validated_before_the_worker_is_drained():
+    d, _ = load_workflow("deploy-worker.yml")
+    steps = d["jobs"]["update"]["steps"]
+    validate = next(str(s.get("run", "")) for s in steps if "*[!0-9]*" in str(s.get("run", "")))
+    for name in ("RUNS_PER_HOUR", "FULL_RUNS_PER_HOUR", "FULL_RUNS_PER_DAY"):
+        assert name in validate, name
 
 
 def test_invalid_limit_is_rejected_before_the_worker_is_drained():

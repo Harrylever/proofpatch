@@ -228,7 +228,9 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         box = sandbox_available()
         full = [{"label": t.label, "url": t.urls[0]} for t in prepared()] if public and box else None
         return {"ok": True, "public": public, "sandbox": (box and (not public or bool(full))) or remote_on,
-                "full_sources": full, "remote_sandbox": remote_on, "busy": st.active, "draining": _draining()}
+                "full_sources": full, "remote_sandbox": remote_on, "busy": st.active, "draining": _draining(),
+                "limits": {"runs_per_hour": RUNS_PER_HOUR, "full_runs_per_hour": FULL_RUNS_PER_HOUR,
+                           "full_runs_per_day": FULL_RUNS_PER_DAY}}
 
     @app.post("/runs", status_code=202)
     def start(req: RunRequest, request: Request) -> dict:

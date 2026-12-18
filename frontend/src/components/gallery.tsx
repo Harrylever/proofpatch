@@ -3,15 +3,15 @@
 import { useEffect, useState } from "react";
 import { listRuns, type RunSummary } from "@/lib/api";
 import { shortSource } from "@/lib/format";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { SectionLabel } from "./section-label";
 
-function outcome(r: RunSummary): { text: string; className: string } {
-  if (r.proven && r.fixed) return { text: "Proven and fixed", className: "text-fixed" };
-  if (r.proven) return { text: r.proof === "judged" ? "Proven (judged)" : "Proven", className: "text-exploit" };
-  if (r.mode === "reason") return { text: `${r.leads} found, not yet proven`, className: "text-muted-foreground" };
-  if (r.error) return { text: "Stopped early", className: "text-muted-foreground" };
-  return { text: "Nothing proven", className: "text-muted-foreground" };
+function outcome(r: RunSummary): { text: string; variant: "yes" | "no" | "secondary" } {
+  if (r.proven && r.fixed) return { text: "Proven and fixed", variant: "yes" };
+  if (r.proven) return { text: r.proof === "judged" ? "Proven (judged)" : "Proven", variant: "no" };
+  if (r.mode === "reason") return { text: `${r.leads} found, not yet proven`, variant: "secondary" };
+  if (r.error) return { text: "Stopped early", variant: "secondary" };
+  return { text: "Nothing proven", variant: "secondary" };
 }
 
 /** Saved runs from the laptop, with full sandbox proof, so the public page still shows the whole story. */
@@ -34,59 +34,67 @@ export function Gallery({ onOpen }: { onOpen: (runId: string) => void }) {
   return (
     <>
       <RunList
-        id="gallery-demo"
-        index="02"
+        id="saved"
         title="Saved runs"
-        note="Full runs in the Docker sandbox, recorded on a laptop. Open one to replay every step."
+        note="Full runs in the Docker sandbox. Open one to replay every step."
         runs={featured}
         onOpen={onOpen}
       />
-      <RunList id="gallery-local" title="Your earlier runs" runs={local} onOpen={onOpen} />
+      <RunList id="gallery-local" title="Your earlier runs" runs={local} onOpen={onOpen} small />
     </>
   );
 }
 
 function RunList({
   id,
-  index,
   title,
   note,
   runs,
   onOpen,
+  small = false,
 }: {
   id: string;
-  index?: string;
   title: string;
   note?: string;
   runs: RunSummary[];
   onOpen: (runId: string) => void;
+  small?: boolean;
 }) {
   if (runs.length === 0) return null;
   return (
-    <section aria-labelledby={id}>
-      <SectionLabel index={index}>{title} ({runs.length})</SectionLabel>  {/* the count, not a section number */}
-      <h2 id={id} className="sr-only">
-        {title}
-      </h2>
-      {note && <p className="mt-1.5 max-w-[60ch] text-sm text-muted-foreground">{note}</p>}
-      <ul className="mt-4 divide-y divide-border border-y border-border">
+    <section id={id} aria-labelledby={`${id}-title`} className={cn("flex flex-col gap-5", small ? "mt-14" : "mt-24")}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+        <h2
+          id={`${id}-title`}
+          className={cn(
+            "font-heading tracking-[-0.03em]",
+            small ? "text-2xl font-bold" : "text-4xl font-black",
+          )}
+        >
+          {title}
+          <span className="ml-3 font-mono text-sm font-normal tracking-normal text-muted-foreground">{runs.length}</span>
+        </h2>
+        {note && <p className="max-w-[60ch] text-sm text-muted-foreground">{note}</p>}
+      </div>
+      <ul className="list-none bg-card p-0 shadow-card">
         {runs.map((r) => {
           const o = outcome(r);
           return (
-            <li key={r.run_id}>
+            <li key={r.run_id} className="border-t border-border first:border-t-0">
               <button
                 type="button"
                 onClick={() => onOpen(r.run_id)}
-                className="grid w-full gap-x-4 gap-y-0.5 px-3 py-3.5 text-left transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid-cols-[1fr_auto]"
+                className="grid w-full gap-x-6 gap-y-1.5 px-6 py-5 text-left transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.6fr)_auto_20px] sm:items-center"
               >
-                <span className="min-w-0">
-                  <span className="block truncate font-mono text-[13px]">{shortSource(r.source)}</span>
-                  <span className="block truncate text-sm text-muted-foreground">
+                <span className="truncate font-mono text-sm">{shortSource(r.source)}</span>
+                <span className="min-w-0 text-[15px]">
+                  <span className="block truncate">
                     {r.proven ? `${r.proven.tags?.title ?? r.proven.vuln_type} on ${r.proven.route}` : r.summary ?? `${r.findings} path${r.findings === 1 ? "" : "s"} scored`}
                   </span>
-                  {r.benchmark && <span className="block text-sm">{r.benchmark.split(";")[0]}</span>}
+                  {r.benchmark && <span className="block truncate text-sm text-muted-foreground">{r.benchmark.split(";")[0]}</span>}
                 </span>
-                <span className={cn("text-sm sm:text-right", o.className)}>{o.text}</span>
+                <Badge variant={o.variant}>{o.text}</Badge>
+                <span aria-hidden className="hidden text-muted-foreground sm:block">→</span>
               </button>
             </li>
           );

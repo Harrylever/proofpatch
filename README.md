@@ -119,7 +119,7 @@ One run at a time. GitHub URLs may point at a folder: `https://github.com/<owner
 
 - **Full sandbox runs only for prepared targets:** the demo app, the NestJS app, the FastAPI app, the Flask app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`. `scripts/public_prepare.sh` builds each target's image once on the server at a pinned commit. A public run starts from that image and only copies the source in, original or patched, with no network and no step of the repo's Dockerfile.
 - **Any other public repo, with `REMOTE_SANDBOX=1`:** proven on a throwaway Railway sandbox created for the run and destroyed when it ends. The repo's own build steps run there, never on the worker. Without it, other repos are `reason` mode, like all pasted code: no visitor's code is ever built or run.
-- **Limits on sandbox runs:** `FULL_RUNS_PER_HOUR` per visitor (default 2) and `FULL_RUNS_PER_DAY` across all visitors (default 30) cap Nexus spend. Every run stops after `RUN_TIMEOUT_S` (default 1200).
+- **Limits on runs:** `RUNS_PER_HOUR` per visitor (default 5) for every run, plus `FULL_RUNS_PER_HOUR` per visitor (default 2) and `FULL_RUNS_PER_DAY` across all visitors (default 30) on sandbox runs to cap Nexus spend. On the Railway worker these three are repository variables applied by the deploy, and `/health` reports the active values under `limits`. Every run stops after `RUN_TIMEOUT_S` (default 1200).
 - **Patches touch source only:** they may only edit source files, never the Dockerfile or `package.json`.
 
 `FRONTEND_ORIGIN` sets the allowed page origin (default `http://localhost:3000`). From the command line, `--mode reason` reasons only, and `-` reads pasted code from stdin.
