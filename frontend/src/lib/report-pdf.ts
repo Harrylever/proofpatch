@@ -156,6 +156,9 @@ class ReportRenderer {
   private doc: jsPDF;
   private y = M.top;
   private afterTitle = false;
+  /** Left offset for block content nested in list items and blockquotes. */
+  private indent = 0;
+  private inQuote = false;
 
   constructor(doc: jsPDF) {
     this.doc = doc;
@@ -163,6 +166,18 @@ class ReportRenderer {
 
   private bottom() {
     return PAGE_H - M.bottom;
+  }
+
+  private left() {
+    return M.left + this.indent;
+  }
+
+  private width() {
+    return CONTENT_W - this.indent;
+  }
+
+  private page() {
+    return this.doc.getCurrentPageInfo().pageNumber;
   }
 
   private newPage() {
@@ -300,6 +315,8 @@ class ReportRenderer {
       }
       if (word.run.link) {
         doc.setTextColor(...ROUTE);
+        // adjacent links to different destinations each get their own annotation
+        if (linkX !== null && word.run.link !== linkUrl) flushLink();
         if (linkX === null) {
           linkX = cx;
           linkW = word.w;
@@ -334,8 +351,8 @@ class ReportRenderer {
       after?: number;
     },
   ) {
-    const x = o.x ?? M.left;
-    const maxW = o.maxW ?? CONTENT_W;
+    const x = o.x ?? this.left();
+    const maxW = o.maxW ?? this.width();
     this.y += o.before ?? 0;
     const lines = this.layout(runs, maxW, o.size);
     for (const line of lines) {
@@ -350,7 +367,7 @@ class ReportRenderer {
   private rule(color: RGB = BORDER, weight = 0.6) {
     this.doc.setDrawColor(...color);
     this.doc.setLineWidth(weight);
-    this.doc.line(M.left, this.y, PAGE_W - M.right, this.y);
+    this.doc.line(this.left(), this.y, PAGE_W - M.right, this.y);
   }
 
   /* ---------------------------------------------------------------- blocks */
@@ -397,48 +414,53 @@ class ReportRenderer {
     });
   }
 
-  private paragraph(token: Tokens.Paragraph) {
-    const color = this.afterTitle ? MUTED : INK;
+  private paragraph(tokens: Token[] | undefined) {
+    const color = this.afterTitle || this.inQuote ? MUTED : INK;
     this.afterTitle = false;
-    this.writeRuns(runsFrom(token.tokens), { size: 10, lineH: 15.6, color, after: 9 });
+    const runs = runsFrom(tokens).map((r) => (this.inQuote ? { ...r, italic: true } : r));
+    this.writeRuns(runs, { size: 10, lineH: 15.6, color, after: 9 });
   }
 
-  private list(token: Tokens.List, depth = 0) {
+  private list(token: Tokens.List) {
     const size = 10;
     const lineH = 15.6;
     const ordered = token.ordered;
     const start = typeof token.start === "number" ? token.start : 1;
-    const indent = depth * 16;
     const bulletW = ordered ? 18 : 12;
-    const x0 = M.left + indent;
-    const textX = x0 + bulletW;
-    const maxW = CONTENT_W - indent - bulletW;
+    const x0 = this.left();
 
     token.items.forEach((item, index) => {
-      const nested: Token[] = [];
-      const inline: Token[] = [];
-      for (const t of item.tokens) {
-        if (t.type === "list") nested.push(t);
-        else if (t.type === "paragraph" || t.type === "text" || t.type === "space") inline.push(t);
-      }
-      const runs = runsFrom(inline.flatMap((t) => (t.type === "space" ? [] : ((t as Tokens.Generic).tokens ?? [t]))));
-      const lines = this.layout(runs, maxW, size);
+      const blocks = item.tokens.filter((t) => t.type !== "space");
+      // the item's first paragraph sits beside the bullet; code, tables, quotes and nested lists follow, indented
+      const first = blocks[0]?.type === "text" || blocks[0]?.type === "paragraph" ? blocks.shift() : undefined;
       const bullet = ordered ? `${start + index}.` : "\u2022";
+      const drawBullet = (baseline: number) => {
+        this.doc.setFont(ordered ? MONO : SANS, ordered ? "normal" : "bold");
+        this.doc.setFontSize(ordered ? 9 : size);
+        this.doc.setTextColor(...MUTED);
+        this.doc.text(bullet, x0, baseline);
+      };
 
-      lines.forEach((line, li) => {
+      if (first) {
+        const lines = this.layout(runsFrom((first as Tokens.Generic).tokens ?? [first]), this.width() - bulletW, size);
+        lines.forEach((line, li) => {
+          if (this.y + lineH > this.bottom()) this.newPage();
+          const baseline = this.y + (lineH - size) / 2 + size * 0.78;
+          if (li === 0) drawBullet(baseline);
+          this.drawLine(line, x0 + bulletW, baseline, size, this.inQuote ? MUTED : INK);
+          this.y += lineH;
+        });
+        this.y += 4;
+      } else {
         if (this.y + lineH > this.bottom()) this.newPage();
-        const baseline = this.y + (lineH - size) / 2 + size * 0.78;
-        if (li === 0) {
-          this.doc.setFont(ordered ? MONO : SANS, ordered ? "normal" : "bold");
-          this.doc.setFontSize(ordered ? 9 : size);
-          this.doc.setTextColor(...MUTED);
-          this.doc.text(bullet, x0, baseline);
-        }
-        this.drawLine(line, textX, baseline, size);
-        this.y += lineH;
-      });
-      this.y += 4;
-      for (const n of nested) this.list(n as Tokens.List, depth + 1);
+        drawBullet(this.y + 6 + (lineH - size) / 2 + size * 0.78);
+      }
+
+      if (blocks.length) {
+        this.indent += bulletW;
+        this.renderBlocks(blocks);
+        this.indent -= bulletW;
+      }
     });
     this.y += 4;
   }
@@ -452,19 +474,21 @@ class ReportRenderer {
     const padX = 11;
     const padY = 8;
     const accent = 2;
+    const x0 = this.left();
+    const w = this.width();
 
     this.y += 6;
     this.ensure(16);
     doc.setFont(MONO, "bold");
     doc.setFontSize(6.6);
     doc.setTextColor(...MUTED);
-    doc.text(label.split("").join(" "), M.left + 1, this.y + 5);
+    doc.text(label.split("").join(" "), x0 + 1, this.y + 5);
     this.y += 12;
 
     doc.setFont(MONO, "normal");
     doc.setFontSize(size);
     const charW = doc.getTextWidth("M");
-    const maxW = CONTENT_W - padX * 2 - accent;
+    const maxW = w - padX * 2 - accent;
     const maxChars = Math.max(8, Math.floor(maxW / charW));
 
     const rows: { text: string; color: RGB }[] = [];
@@ -497,9 +521,9 @@ class ReportRenderer {
       const h = chunk.length * lineH + padY * 2;
 
       doc.setFillColor(...CODE_BG);
-      doc.rect(M.left, this.y, CONTENT_W, h, "F");
+      doc.rect(x0, this.y, w, h, "F");
       doc.setFillColor(...BORDER);
-      doc.rect(M.left, this.y, accent, h, "F");
+      doc.rect(x0, this.y, accent, h, "F");
 
       doc.setFont(MONO, "normal");
       doc.setFontSize(size);
@@ -507,7 +531,7 @@ class ReportRenderer {
       for (const row of chunk) {
         if (row.text) {
           doc.setTextColor(...row.color);
-          doc.text(row.text, M.left + padX, ry + (lineH - size) / 2 + size * 0.78);
+          doc.text(row.text, x0 + padX, ry + (lineH - size) / 2 + size * 0.78);
         }
         ry += lineH;
       }
@@ -523,6 +547,8 @@ class ReportRenderer {
     const lineH = 11.3;
     const padX = 6;
     const padY = 6;
+    const x0 = this.left();
+    const maxTableW = this.width();
 
     const header = token.header.map((c) => runsFrom(c.tokens).map((r) => ({ ...r, bold: true })));
     const body = token.rows.map((row) => row.map((c) => runsFrom(c.tokens)));
@@ -536,11 +562,12 @@ class ReportRenderer {
       row.forEach((runs, c) => (natural[c] = Math.max(natural[c], measureCell(runs) + padX * 2))),
     );
 
-    let widths = natural.slice();
+    const minW = 44;
+    const floored = natural.map((w) => Math.max(w, minW));
+    let widths = floored;
     const total = widths.reduce((a, b) => a + b, 0);
-    if (total > CONTENT_W) {
-      const minW = 44;
-      const remaining = Math.max(0, CONTENT_W - minW * cols);
+    if (total > maxTableW) {
+      const remaining = Math.max(0, maxTableW - minW * cols);
       const extra = natural.map((w) => Math.max(0, w - minW));
       const extraTotal = extra.reduce((a, b) => a + b, 0) || 1;
       widths = extra.map((w) => minW + (w / extraTotal) * remaining);
@@ -555,9 +582,9 @@ class ReportRenderer {
       const top = this.y;
       if (headerRow) {
         doc.setFillColor(...SOFT);
-        doc.rect(M.left, top, tableW, rowH, "F");
+        doc.rect(x0, top, tableW, rowH, "F");
       }
-      let cx = M.left;
+      let cx = x0;
       lines.forEach((cellLines, c) => {
         const w = widths[c];
         cellLines.forEach((line, li) => {
@@ -568,7 +595,7 @@ class ReportRenderer {
       });
       doc.setDrawColor(...(headerRow ? INK : BORDER));
       doc.setLineWidth(headerRow ? 0.8 : 0.5);
-      doc.line(M.left, top + rowH, M.left + tableW, top + rowH);
+      doc.line(x0, top + rowH, x0 + tableW, top + rowH);
       this.y = top + rowH;
     };
 
@@ -584,31 +611,59 @@ class ReportRenderer {
     }
     drawRow(headerLines, headerH, true);
 
-    body.forEach((row, ri) => {
-      const h = rowHeights[ri];
-      if (this.y + h > this.bottom()) {
+    const linesThatFit = (top: number) => Math.floor((this.bottom() - top - padY * 2) / lineH);
+    const freshPageLines = linesThatFit(M.top + headerH);
+
+    body.forEach((row) => {
+      let pending = layoutRow(row);
+      let fresh = false;
+      for (;;) {
+        const need = Math.max(1, ...pending.map((cell) => cell.length));
+        let fit = linesThatFit(this.y);
+        // move the whole row when it fits on a fresh page but not here; split it only when it never fits
+        if (!fresh && fit < need && (need <= freshPageLines || fit < 1)) {
+          this.newPage();
+          drawRow(headerLines, headerH, true);
+          fresh = true;
+          continue;
+        }
+        fit = Math.max(1, fit);
+        const fragment = pending.map((cell) => cell.slice(0, fit));
+        pending = pending.map((cell) => cell.slice(fit));
+        drawRow(fragment, Math.max(1, ...fragment.map((cell) => cell.length)) * lineH + padY * 2, false);
+        if (!pending.some((cell) => cell.length)) break;
         this.newPage();
         drawRow(headerLines, headerH, true);
+        fresh = true;
       }
-      drawRow(layoutRow(row), h, false);
     });
     this.y += 12;
   }
 
   private blockquote(token: Tokens.Blockquote) {
-    const size = 10;
-    const lineH = 15.6;
-    const x = M.left + 14;
-    const maxW = CONTENT_W - 14;
+    const bar = 14;
+    const x = this.left();
+    const startPage = this.page();
     const startY = this.y;
-    const runs = runsFrom(token.tokens.flatMap((t) => (t as Tokens.Generic).tokens ?? [t])).map((r) => ({
-      ...r,
-      italic: true,
-    }));
-    this.writeRuns(runs, { size, lineH, x, maxW, color: MUTED, after: 8 });
+    const wasInQuote = this.inQuote;
+    this.indent += bar;
+    this.inQuote = true;
+    this.renderBlocks(token.tokens);
+    this.inQuote = wasInQuote;
+    this.indent -= bar;
+
+    // one border segment per page the quote spans
+    const endPage = this.page();
+    const endY = this.y - 8;
     this.doc.setDrawColor(...BORDER);
     this.doc.setLineWidth(2);
-    this.doc.line(M.left, startY + 2, M.left, this.y - 8);
+    for (let p = startPage; p <= endPage; p++) {
+      this.doc.setPage(p);
+      const top = p === startPage ? startY + 2 : M.top;
+      const bottom = p === endPage ? endY : this.bottom();
+      if (bottom > top) this.doc.line(x, top, x, bottom);
+    }
+    this.doc.setPage(endPage);
   }
 
   private hr() {
@@ -618,16 +673,21 @@ class ReportRenderer {
     this.y += 12;
   }
 
-  render(markdown: string) {
-    const tokens = marked.lexer(markdown, { gfm: true });
+  private renderBlocks(tokens: Token[]) {
     for (const token of tokens) {
       switch (token.type) {
         case "heading":
           this.heading(token as Tokens.Heading);
           break;
         case "paragraph":
-          this.paragraph(token as Tokens.Paragraph);
+          this.paragraph((token as Tokens.Paragraph).tokens);
           break;
+        case "text": {
+          // block-level text, as in tight list items
+          const t = token as Tokens.Text;
+          this.paragraph(t.tokens ?? [t]);
+          break;
+        }
         case "list":
           this.list(token as Tokens.List);
           break;
@@ -652,6 +712,10 @@ class ReportRenderer {
           break;
       }
     }
+  }
+
+  render(markdown: string) {
+    this.renderBlocks(marked.lexer(markdown, { gfm: true }));
   }
 }
 
