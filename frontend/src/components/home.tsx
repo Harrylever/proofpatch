@@ -10,13 +10,19 @@ import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report } from "@/components/report";
 import { RunForm } from "@/components/run-form";
 import { SectionLabel } from "@/components/section-label";
+import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
 import { StepRail } from "@/components/step-rail";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TracePanel } from "@/components/trace-panel";
-import { getHealth, getReport, type Health } from "@/lib/api";
+import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { useRun } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { GithubIcon } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/ui/button";
+
+const DEMO_URL = "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest";
 
 // The open run lives in the URL (?run=<id>), so a refresh or a shared link replays it.
 const NAVIGATE = "proofpatch:navigate";
@@ -73,6 +79,11 @@ export function Home() {
   const unsupported = !!run.stack && !run.stack.supported && run.steps.map.status === "skipped";
   const noCandidates = run.finished && run.candidates === 0 && !run.error && !unsupported;
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
+  // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
+  const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));
+  const demoMode: Mode =
+    health?.sandbox && (health.public ? demoPrepared || !!health.remote_sandbox : true) ? "full" : "reason";
+  const [demoError, setDemoError] = useState<string | null>(null);
   const patching = run.steps.patch.status === "start";
   const patchFailed =
     run.steps.patch.status === "done" && !run.fixed
@@ -148,29 +159,69 @@ export function Home() {
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border pb-4">
-                <div className="min-w-0">
-                  <p className="font-mono text-[11.5px] text-muted-foreground">
-                    {unsupported
-                      ? "Stopped early: not supported yet"
-                      : run.mode === "reason" ? "Reasoning only, nothing run" : "Full run in the sandbox"}
-                    {run.files !== undefined && `, ${run.files} file${run.files === 1 ? "" : "s"}`}
-                    {run.truncated && ` (scan limit reached — only the first ${run.files} were read)`}
-                    {run.candidates !== undefined && `, ${run.candidates} candidate path${run.candidates === 1 ? "" : "s"}`}
-                  </p>
-                  <h1 className="mt-1 truncate font-mono text-[20px] font-medium tracking-[-0.02em]">{shortSource(run.source) || runId}</h1>
-                  {run.stack && run.stack.apps.length > 0 && run.stack.supported && (
-                    <p className="mt-1 text-xs text-muted-foreground">{run.stackWarning ?? run.stack.message}</p>
-                  )}
+              <header className="space-y-4 border-b border-border pb-5 pt-2">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                      {run.source?.startsWith("https://github.com/") && (
+                        <HugeiconsIcon icon={GithubIcon} size={15} aria-hidden />
+                      )}
+                      {unsupported
+                        ? "Stopped early"
+                        : run.mode === "reason"
+                          ? "Reasoning only, nothing run"
+                          : "Full run in the sandbox"}
+                    </p>
+                    <h1 className="mt-1 truncate font-mono text-[20px] font-medium tracking-[-0.02em]">
+                      {shortSource(run.source) || runId}
+                    </h1>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => open(null)}>
+                    New run
+                  </Button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => open(null)}
-                  className="rounded-[2px] font-mono text-[12px] underline decoration-border underline-offset-4 hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  New run
-                </button>
-              </div>
+
+                {run.stack && run.stack.apps.length > 0 && (
+                  <div className="space-y-1.5">
+                    {run.stack.apps.map((a) => (
+                      <StackBadge key={`${a.path}:${a.framework}`} app={a} />
+                    ))}
+                    {run.stackWarning && <p className="text-sm text-exploit">{run.stackWarning}</p>}
+                  </div>
+                )}
+
+                <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                  {run.files !== undefined && (
+                    <div className="flex gap-1.5">
+                      <dt className="sr-only">Files read</dt>
+                      <dd>
+                        <span className="tabular-nums font-medium">{run.files}</span>{" "}
+                        <span className="text-muted-foreground">
+                          {run.files === 1 ? "file" : "files"} read{run.truncated && ", the scan limit"}
+                        </span>
+                      </dd>
+                    </div>
+                  )}
+                  {run.candidates !== undefined && (
+                    <div className="flex gap-1.5">
+                      <dt className="sr-only">Candidate paths</dt>
+                      <dd>
+                        <span className="tabular-nums font-medium">{run.candidates}</span>{" "}
+                        <span className="text-muted-foreground">candidate path{run.candidates === 1 ? "" : "s"}</span>
+                      </dd>
+                    </div>
+                  )}
+                  {(run.finished || run.models.length > 0) && (
+                    <div className="flex gap-1.5">
+                      <dt className="sr-only">Model calls</dt>
+                      <dd>
+                        <span className="tabular-nums font-medium">{run.models.length}</span>{" "}
+                        <span className="text-muted-foreground">model {run.models.length === 1 ? "call" : "calls"}</span>
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              </header>
 
               <StepRail steps={run.steps} />
 
@@ -221,7 +272,48 @@ export function Home() {
                 </Reveal>
               )}
               {unsupported && run.stack && (
-                <p className="border-y border-border py-5 text-sm">{run.stack.message}</p>
+                <section aria-labelledby="unsupported-title" className="border border-border bg-card px-5 py-6 sm:px-7">
+                  <h2 id="unsupported-title" className="font-heading text-xl font-semibold tracking-[-0.02em]">
+                    {run.stack.apps.length
+                      ? `proofpatch can't scan ${frameworkName(run.stack.apps[0])} code yet`
+                      : "proofpatch found no code it can scan here"}
+                  </h2>
+                  <p className="mt-2 max-w-[62ch] text-[15px] leading-relaxed text-muted-foreground">
+                    It reads server code for routes where user input reaches a risky call, then proves and fixes what it
+                    finds. These are the frameworks it scans today:
+                  </p>
+                  <ul className="mt-5 grid gap-3 sm:grid-cols-2">
+                    {SUPPORTED.map((a) => (
+                      <li key={a.framework} className="flex items-center gap-3">
+                        <StackIcon app={a} size={20} />
+                        <span className="text-[15px] font-medium">{a.framework}</span>
+                        <span className={cn("text-sm", a.support === "full" ? "text-fixed" : "text-muted-foreground")}>
+                          {a.support === "full" ? "proven and fixed" : "found, not yet proven"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="mt-6 flex flex-wrap gap-3">
+                    <Button
+                      onClick={() => {
+                        setDemoError(null);
+                        startRun({ source: DEMO_URL }, demoMode)
+                          .then((r) => open(r.run_id))
+                          .catch((e) => setDemoError(e instanceof Error ? e.message : "The worker did not answer."));
+                      }}
+                    >
+                      Run the NestJS demo
+                    </Button>
+                    <Button variant="outline" onClick={() => open(null)}>
+                      Scan another repo
+                    </Button>
+                  </div>
+                  {demoError && (
+                    <p role="alert" className="mt-3 text-sm text-exploit">
+                      {demoError}
+                    </p>
+                  )}
+                </section>
               )}
               {noCandidates && (
                 <p className="border-y border-border py-5 text-sm">
@@ -242,7 +334,7 @@ export function Home() {
                   </p>
                 )
               )}
-              {run.report && runId && (
+              {run.report && runId && !unsupported && (
                 <Reveal delay={80}>
                   <Report runId={runId} markdown={run.report.markdown} prose={run.report.prose} proseBy={run.report.proseBy} />
                 </Reveal>
@@ -255,7 +347,7 @@ export function Home() {
         </main>
 
         <aside className="lg:sticky lg:top-6 lg:self-start">
-          <TracePanel calls={run.models} live={live} />
+          <TracePanel calls={run.models} live={live} finished={run.finished} />
         </aside>
       </div>
     </div>

@@ -1,3 +1,5 @@
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Cancel01Icon, Loading03Icon, MinusSignIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import type { StepName } from "@/lib/api";
 import { STEP_LABEL } from "@/lib/format";
 import { STEPS, type StepState } from "@/lib/useRun";
@@ -48,7 +50,13 @@ export function StepRail({ steps }: { steps: Record<StepName, StepState> }) {
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
                 {String(i + 1).padStart(2, "0")}
               </span>
-              <span className={cn(s.status === "pending" && "text-muted-foreground")}>{STEP_LABEL[name]}</span>
+              <span className={cn("min-w-0", s.status === "pending" || s.status === "skipped" ? "text-muted-foreground" : "")}>
+                {STEP_LABEL[name]}
+              </span>
+              {s.status === "done" && <HugeiconsIcon icon={Tick02Icon} size={13} className="ml-auto shrink-0 self-center text-foreground" aria-hidden />}
+              {s.status === "skipped" && <HugeiconsIcon icon={MinusSignIcon} size={13} className="ml-auto shrink-0 self-center text-muted-foreground" aria-hidden />}
+              {s.status === "error" && <HugeiconsIcon icon={Cancel01Icon} size={13} className="ml-auto shrink-0 self-center text-exploit" aria-hidden />}
+              {running && <HugeiconsIcon icon={Loading03Icon} size={13} className="ml-auto shrink-0 self-center motion-safe:animate-spin" aria-hidden />}
             </div>
             {s.status === "skipped" && s.note && (() => {
               const key = s.note;

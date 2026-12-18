@@ -110,3 +110,15 @@ def test_tooling_only_root_manifest_is_dropped_when_apps_are_found(tmp_path):
     d = detect(tmp_path)
     assert [a["path"] for a in d["apps"]] == ["server"]
     assert d["message"] == "Detected NestJS (TypeScript) in server: fully supported"
+
+
+def test_run_summary_carries_the_unsupported_message(tmp_path):
+    from proofpatch import pipeline
+    from proofpatch.config import Settings
+    from proofpatch.server import summarize
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/x\n")
+    res = pipeline.audit(str(repo), Settings("k", "https://x", "auto", 200, tmp_path), nexus=NoNexus(),
+                         run_dir=tmp_path / "run")
+    assert "not supported yet" in summarize(res)["unsupported"]
