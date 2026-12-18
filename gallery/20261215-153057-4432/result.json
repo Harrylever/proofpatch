@@ -44,6 +44,18 @@
    "retried": false
   }
  ],
+ "stack": {
+  "apps": [
+   {
+    "path": ".",
+    "language": "JavaScript",
+    "framework": "Express",
+    "support": "full"
+   }
+  ],
+  "supported": true,
+  "message": "Detected Express (JavaScript): fully supported"
+ },
  "exploit": {
   "mode": "full",
   "sandbox": {

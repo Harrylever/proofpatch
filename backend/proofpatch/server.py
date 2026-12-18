@@ -164,7 +164,7 @@ def summarize(result: dict) -> dict:
             "proven": proven_card, "proof": pr and pr["proof"], "fixed": bool(pt.get("fixed")),
             "summary": (rp.get("prose") or {}).get("summary"), "error": ex.get("error"),
             "benchmark": (result.get("benchmark") or {}).get("summary"),
-            "unsupported": result.get("unsupported")}
+            "unsupported": result.get("unsupported"), "stack": result.get("stack")}
 
 
 def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_available=docker_ok,

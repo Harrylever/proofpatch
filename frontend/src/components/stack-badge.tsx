@@ -89,6 +89,14 @@ export function frameworkName(app: Pick<StackApp, "framework"> & Partial<Pick<St
   return app.framework.replace(/ \(frontend\)$/, "");
 }
 
+/** Accessible name for a StackIcon: whatever mark it draws (framework, else language, else initial). */
+export function stackIconLabel(app: Pick<StackApp, "framework" | "language">): string {
+  const name = frameworkName(app);
+  if (FRAMEWORK[name]) return name;
+  if (LANGUAGE[app.language]) return app.language;
+  return name.slice(0, 1);
+}
+
 export function StackIcon({ app, size = 18, className }: { app: Pick<StackApp, "framework" | "language">; size?: number; className?: string }) {
   const icon = FRAMEWORK[frameworkName(app)] ?? LANGUAGE[app.language];
   if (!icon) {
