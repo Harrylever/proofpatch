@@ -56,11 +56,11 @@ def _install_cmd(root: Path, dev: bool) -> str:
     return f"npm ci{flags} || {install}" if (root / "package-lock.json").exists() else install
 
 
-def default_dockerfile(root: Path) -> str:
-    """The generic image for a repo without its own Dockerfile: Python when its manifests or imports
-    say FastAPI/Flask, otherwise Node."""
-    if (framework := _py_framework(root)) is not None:
-        return _python_dockerfile(root, framework)
+def default_dockerfile(root: Path, lang: str = "js") -> str:
+    """The generic image for a repo without its own Dockerfile, for the language the pipeline chose
+    (never guessed from a stray import: a mixed repo's JS run must build the Node image)."""
+    if lang == "python":
+        return _python_dockerfile(root, _py_framework(root) or "fastapi")
     scripts = _pkg(root).get("scripts") or {}
     dev = bool(scripts.get("build"))
     template = BUILD_DOCKERFILE if dev else DEFAULT_DOCKERFILE
@@ -337,6 +337,15 @@ def python_spec(root: Path) -> TargetSpec:
                       notes=f"The app is a Python {name} app.", lang="python")
 
 
+def _requires(text: str, name: str) -> bool:
+    """True when a requirements file lists `name` as a requirement (comments and options ignored)."""
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip().lower()
+        if re.match(rf"^{re.escape(name)}\s*(\[[^\]]*\])?\s*([=<>!~;]|$)", line):
+            return True
+    return False
+
+
 def _python_dockerfile(root: Path, framework: str) -> str:
     entry = python_entry(root, framework)
     if entry is None:
@@ -351,9 +360,9 @@ def _python_dockerfile(root: Path, framework: str) -> str:
              f"WORKDIR /app{('/' + rel) if prefix else ''}"]
     req = app_dir / "requirements.txt"
     if req.is_file():
-        extra = " uvicorn" if framework == "fastapi" and "uvicorn" not in _read(req).lower() else ""
-        lines += [f"COPY {prefix}requirements.txt ./",
-                  f"RUN pip install --no-cache-dir -r requirements.txt{extra}", "COPY . /app"]
+        extra = " uvicorn" if framework == "fastapi" and not _requires(_read(req), "uvicorn") else ""
+        # the whole repo first: requirements files often reference others (-r requirements/base.txt, -e .)
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir -r requirements.txt{extra}"]
     elif (app_dir / "pyproject.toml").is_file():
         lines += ["COPY . /app", "RUN pip install --no-cache-dir ."]
     else:
@@ -483,7 +492,7 @@ class Sandbox:
         else:
             df_path = self.src / "Dockerfile"
             if not df_path.exists():
-                df_path.write_text(default_dockerfile(self.src))
+                df_path.write_text(default_dockerfile(self.src, self.spec.lang))
             # Fail fast, before docker: a folder URL inside a monorepo often has a Dockerfile that
             # copies files from the repository root (workspace lockfiles, packages/), which cannot
             # exist in a build context made of this folder alone.

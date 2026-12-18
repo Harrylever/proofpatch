@@ -22,6 +22,7 @@ from .nexus import Nexus
 from .sandbox import Sandbox, SandboxError
 
 SOURCE_EXTS = JS_EXTS | {".py"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
+NOT_EDITABLE = {"setup.py", "conftest.py", "sitecustomize.py"}  # Python files that run at build or import time
 PATCH_TOKENS = 8000
 MAX_EDITS = 6
 LINE_PREFIX = re.compile(r"^\s*\d+  ", re.M)  # the "  42  " prefix our context excerpts carry
@@ -83,7 +84,7 @@ def _safe(root: Path, rel: str) -> Path:
     p = (root / rel).resolve()
     if not p.is_relative_to(root.resolve()) or not p.is_file():
         raise PatchError(f"edit names a file that is not in the repo: {rel}")
-    if p.suffix not in SOURCE_EXTS:  # a fix edits source code, never the Dockerfile, package.json or build files
+    if p.suffix not in SOURCE_EXTS or p.name in NOT_EDITABLE:  # source code only, never build files
         raise PatchError(f"edits may only change source files, not {rel}")
     return p
 

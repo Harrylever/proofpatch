@@ -83,7 +83,7 @@ from proofpatch.sandbox import default_dockerfile  # noqa: E402
 def test_python_dockerfile_requirements_and_uvicorn_added_when_missing(tmp_path):
     (tmp_path / "main.py").write_text(FASTAPI_MAIN)
     (tmp_path / "requirements.txt").write_text("fastapi==0.115\n")
-    df = default_dockerfile(tmp_path)
+    df = default_dockerfile(tmp_path, lang="python")
     assert df.startswith("FROM python:3.12-slim")
     assert "RUN pip install --no-cache-dir -r requirements.txt uvicorn" in df
     assert 'CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]' in df
@@ -93,7 +93,7 @@ def test_python_dockerfile_requirements_and_uvicorn_added_when_missing(tmp_path)
 def test_python_dockerfile_does_not_duplicate_uvicorn(tmp_path):
     (tmp_path / "main.py").write_text(FASTAPI_MAIN)
     (tmp_path / "requirements.txt").write_text("fastapi\nuvicorn[standard]==0.30\n")
-    df = default_dockerfile(tmp_path)
+    df = default_dockerfile(tmp_path, lang="python")
     assert "-r requirements.txt\n" in df and "requirements.txt uvicorn" not in df
 
 
@@ -101,21 +101,21 @@ def test_python_dockerfile_flask_and_subdirectory(tmp_path):
     (tmp_path / "backend" / "app").mkdir(parents=True)
     (tmp_path / "backend" / "requirements.txt").write_text("flask\n")
     (tmp_path / "backend" / "app" / "main.py").write_text(FLASK_APP)
-    df = default_dockerfile(tmp_path)
-    assert "WORKDIR /app/backend" in df and "COPY backend/requirements.txt ./" in df
+    df = default_dockerfile(tmp_path, lang="python")
+    assert "WORKDIR /app/backend" in df and "RUN pip install --no-cache-dir -r requirements.txt" in df
     assert "COPY . /app" in df
     assert 'CMD ["python", "-m", "flask", "--app", "app.main:app", "run", "--host", "0.0.0.0", "--port", "5000"]' in df
 
 
 def test_python_dockerfile_without_manifest_installs_the_framework(tmp_path):
     (tmp_path / "main.py").write_text(FASTAPI_MAIN)
-    assert "RUN pip install --no-cache-dir fastapi uvicorn" in default_dockerfile(tmp_path)
+    assert "RUN pip install --no-cache-dir fastapi uvicorn" in default_dockerfile(tmp_path, lang="python")
 
 
 def test_python_dockerfile_pyproject_installs_the_app(tmp_path):
     (tmp_path / "main.py").write_text(FASTAPI_MAIN)
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo-api"\n')
-    df = default_dockerfile(tmp_path)
+    df = default_dockerfile(tmp_path, lang="python")
     assert df.index("COPY . /app") < df.index("RUN pip install --no-cache-dir .")
     assert detect_spec(tmp_path, lang="python").label == "demo-api"
 
@@ -181,3 +181,72 @@ def test_demo_python_targets_are_detected_and_prepared():
     assert (fa.lang, fa.port, fa.label) == ("python", 8000, "vuln-fastapi")
     fl = detect_spec(ROOT / "targets" / "vuln-flask", lang="python")
     assert (fl.lang, fl.port, fl.label) == ("python", 5000, "vuln-flask")
+
+
+# --- final review fixes ----------------------------------------------------------------------
+
+def test_default_dockerfile_follows_the_chosen_language_not_repo_contents(tmp_path):
+    # C1: a mixed repo without a Dockerfile must build the Node image when the pipeline chose JS
+    (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
+    (tmp_path / "server.js").write_text("app.listen(3000)")
+    (tmp_path / "ml").mkdir()
+    (tmp_path / "ml" / "requirements.txt").write_text("fastapi\nuvicorn\n")
+    (tmp_path / "ml" / "main.py").write_text(FASTAPI_MAIN)
+    assert default_dockerfile(tmp_path).startswith("FROM node:22-slim")
+    assert default_dockerfile(tmp_path, lang="python").startswith("FROM python:3.12-slim")
+    # a stray import in a JS repo must not turn its build into a Python one (or raise)
+    (tmp_path / "ml").rename(tmp_path / "tools")
+    (tmp_path / "tools" / "requirements.txt").unlink()
+    (tmp_path / "tools" / "main.py").write_text("import flask\n")
+    assert default_dockerfile(tmp_path).startswith("FROM node:22-slim")
+
+
+def test_sandbox_build_writes_the_dockerfile_for_the_spec_language(tmp_path, monkeypatch):
+    from proofpatch import sandbox
+    from proofpatch.sandbox import Sandbox, TargetSpec
+    monkeypatch.setattr(sandbox, "_docker", lambda *a, **k:
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
+    (src / "ml").mkdir()
+    (src / "ml" / "requirements.txt").write_text("fastapi\nuvicorn\n")
+    (src / "ml" / "main.py").write_text(FASTAPI_MAIN)
+    Sandbox(src, TargetSpec("x", 3000, lang="js"), tag="l1").build()
+    assert (src / "Dockerfile").read_text().startswith("FROM node:22-slim")
+
+
+def test_python_dockerfile_ignores_comments_when_checking_for_uvicorn(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "requirements.txt").write_text("fastapi\n# served with uvicorn in prod\n")
+    df = default_dockerfile(tmp_path, lang="python")
+    assert "RUN pip install --no-cache-dir -r requirements.txt uvicorn" in df
+
+
+def test_python_dockerfile_copies_the_repo_before_installing_requirements(tmp_path):
+    # `-r requirements/base.txt` and `-e .` need the rest of the repo present when pip runs
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "requirements").mkdir()
+    (tmp_path / "requirements" / "base.txt").write_text("fastapi\nuvicorn\n")
+    (tmp_path / "requirements.txt").write_text("-r requirements/base.txt\n")
+    df = default_dockerfile(tmp_path, lang="python")
+    assert df.index("COPY . /app") < df.index("RUN pip install --no-cache-dir -r requirements.txt")
+
+
+def test_run_exploits_uses_the_mapped_candidate_language_not_the_triaged_subset(tmp_path, monkeypatch):
+    from proofpatch import pipeline
+    from proofpatch.ingest import IngestResult
+    seen = {}
+
+    class FakeSandbox:
+        def __init__(self, *a, **k): raise AssertionError("no sandbox should start for the triaged-only Python subset")
+
+    monkeypatch.setattr(pipeline, "Sandbox", FakeSandbox)
+    monkeypatch.setattr(pipeline, "copy_source", lambda root, dest: root)
+    monkeypatch.setattr(pipeline, "prove", lambda f, *a, **k: seen.setdefault("tried", []).append(f["path"]["id"]) or {})
+    py = {"path": {"id": "PY", "lang": "python", "method": "POST", "route": "/login", "file": "ml/main.py",
+                   "sink": {"kind": "sql", "call": "db.execute", "line": 3, "file": ""}},
+          "exploitable": True, "parsed": True, "score": 9, "vuln_type": "sql"}
+    ing = IngestResult(root=tmp_path, files=[], truncated=False)
+    out = pipeline.run_exploits([py], ing, object(), tmp_path / "r", top=1, python_only=False)
+    assert "tried" not in seen and "Python findings" in out["error"]

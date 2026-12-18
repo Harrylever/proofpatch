@@ -148,7 +148,8 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     if exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
                                          settings.runs_dir / "remote_sandboxes.json", candidates=len(paths),
-                                         all_findings=all_findings)
+                                         all_findings=all_findings,
+                                         python_only=bool(paths) and all(p.lang == "python" for p in paths))
     elif exploit:
         result["exploit"] = plan_leads(ranked, ing, nexus, emit, candidates=len(paths))
     else:
@@ -216,14 +217,16 @@ def _on(spec, docker_env: dict | None):
 def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: Path, top: int,
                  patch: bool = False, emit=_quiet, prebuilt: dict | None = None, remote: bool = False,
                  ledger_path: Path | None = None, candidates: int | None = None,
-                 all_findings: bool = False) -> dict:
+                 all_findings: bool = False, python_only: bool | None = None) -> dict:
     """Try the top `top` exploitable findings in one sandbox; stop at the first one proven. With
     `all_findings` (a benchmark count), try every exploitable finding and record each proof in
     `proven_all`. With `patch`, fix the first proof while the original app is still up (its
     normal-use check is validated there)."""
     # a repo whose mapped candidates are all Python runs in the Python sandbox; in a mixed repo the
-    # JavaScript app runs and Python leads stay "found, not yet proven"
-    py_only = bool(ranked) and all(f["path"].get("lang") == "python" for f in ranked)
+    # JavaScript app runs and Python leads stay "found, not yet proven". `audit` passes the answer
+    # from ALL mapped candidates (the triaged subset may be all Python in a mixed repo).
+    py_only = python_only if python_only is not None else (
+        bool(ranked) and all(f["path"].get("lang") == "python" for f in ranked))
     exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]
                    and (py_only or f["path"].get("lang") != "python")]
     targets = exploitable if all_findings else exploitable[:top]

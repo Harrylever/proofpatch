@@ -179,3 +179,9 @@ def test_patch_prompt_is_python_aware():
     from proofpatch.patch import PYTHON_NOTE, SYSTEM, system
     assert system("js") == SYSTEM and system("python") == SYSTEM + " " + PYTHON_NOTE
     assert "placeholder" in system("python").lower() and "Python" in system("python")
+
+
+def test_setup_py_is_not_editable_even_though_it_is_python(tmp_path):
+    (tmp_path / "setup.py").write_text("from setuptools import setup\nsetup(name='x')\n")
+    with pytest.raises(PatchError, match="only change source files"):
+        apply_edits(tmp_path, [{"file": "setup.py", "find": "name='x'", "replace": "name='y'"}])
