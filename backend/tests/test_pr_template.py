@@ -35,7 +35,7 @@ Fixes the login check.
 - [x] No secrets or `.env` files committed (the Fireworks API key stays out of commits, logs and output)
 - [x] Sandbox rules unchanged — or, if this PR touches them, the change and why are explained above
 - [x] If this PR touches patch logic: patches still apply to source files only, never `Dockerfile` or `package.json`
-- [x] README updated for user-visible changes (Build log line if appropriate)
+- [x] README or BUILD_LOG.md updated for user-visible changes
 """
 
 
@@ -65,11 +65,11 @@ def test_section_with_only_the_template_comment_fails():
 
 
 def test_unchecked_checkbox_is_accepted_but_a_removed_item_is_not():
-    unchecked = GOOD.replace("- [x] README updated", "- [ ] README updated")
+    unchecked = GOOD.replace("- [x] README or BUILD_LOG.md", "- [ ] README or BUILD_LOG.md")
     assert pr.check(unchecked, TEMPLATE) == []
-    removed = GOOD.replace("- [x] README updated for user-visible changes (Build log line if appropriate)\n", "")
+    removed = GOOD.replace("- [x] README or BUILD_LOG.md updated for user-visible changes\n", "")
     problems = pr.check(removed, TEMPLATE)
-    assert any("README updated" in p and "checklist" in p.lower() for p in problems)
+    assert any("BUILD_LOG.md updated" in p and "checklist" in p.lower() for p in problems)
 
 
 def test_template_itself_does_not_pass():
