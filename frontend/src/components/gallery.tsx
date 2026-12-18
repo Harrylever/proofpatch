@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { listRuns, type RunSummary } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
-import { StackIcon, frameworkName } from "@/components/stack-badge";
+import { StackIcon, stackIconLabel } from "@/components/stack-badge";
 import { cn } from "@/lib/utils";
 
 function outcome(r: RunSummary): { text: string; variant: "yes" | "no" | "secondary" } {
@@ -92,8 +92,8 @@ function RunList({
                     <span
                       key={`${a.path}:${a.framework}`}
                       role="img"
-                      aria-label={frameworkName(a)}
-                      title={frameworkName(a)}
+                      aria-label={stackIconLabel(a)}
+                      title={stackIconLabel(a)}
                       className="inline-flex shrink-0 text-muted-foreground"
                     >
                       <StackIcon app={a} size={18} />
