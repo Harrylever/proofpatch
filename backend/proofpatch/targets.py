@@ -21,6 +21,7 @@ class AllowedTarget:
     path: Path             # the prepared copy on the server
     workdir: str           # where the image keeps the app's source
     user: str = "node"     # who the app runs as
+    chown: str = ""        # user:group for COPY --chown (defaults to user:user)
     commit: str = ""       # pinned commit, for targets cloned by the prepare script
 
     @property
@@ -28,7 +29,10 @@ class AllowedTarget:
         return f"proofpatch/cache:{self.key}"
 
     def prebuilt(self) -> dict:
-        return {"image": self.image, "workdir": self.workdir, "user": self.user}
+        out = {"image": self.image, "workdir": self.workdir, "user": self.user}
+        if self.chown:
+            out["chown"] = self.chown
+        return out
 
 
 ALLOWED: tuple[AllowedTarget, ...] = (
@@ -41,6 +45,18 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         key="vuln-nest", label="NestJS app",
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest",),
         path=REPO_ROOT / "targets" / "vuln-nest", workdir="/app",
+    ),
+    AllowedTarget(
+        key="vuln-fastapi", label="FastAPI app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-fastapi",),
+        path=REPO_ROOT / "targets" / "vuln-fastapi", workdir="/app",
+        user="65534", chown="65534:65534",
+    ),
+    AllowedTarget(
+        key="vuln-flask", label="Flask app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-flask",),
+        path=REPO_ROOT / "targets" / "vuln-flask", workdir="/app",
+        user="65534", chown="65534:65534",
     ),
     AllowedTarget(
         key="nodegoat", label="OWASP NodeGoat",
@@ -72,4 +88,5 @@ def image_ready(t: AllowedTarget) -> bool:
 
 def ready(t: AllowedTarget) -> bool:
     """Prepared on this server: the source is there and its image is built."""
-    return (t.path / "package.json").is_file() and image_ready(t)
+    manifest = any((t.path / name).is_file() for name in ("package.json", "requirements.txt", "pyproject.toml"))
+    return manifest and image_ready(t)

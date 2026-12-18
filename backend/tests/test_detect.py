@@ -21,15 +21,19 @@ def test_express_and_nestjs_targets_are_fully_supported():
     assert [(a["framework"], a["language"], a["support"]) for a in nest["apps"]] == [("NestJS", "TypeScript", "full")]
 
 
-def test_fastapi_is_map_only(tmp_path):
+def test_fastapi_and_flask_are_fully_supported(tmp_path):
     (tmp_path / "requirements.txt").write_text("fastapi==0.115\nuvicorn\n")
     d = detect(tmp_path)
-    assert d["supported"] and [(a["framework"], a["support"]) for a in d["apps"]] == [("FastAPI", "map")]
+    assert d["supported"] and [(a["framework"], a["support"]) for a in d["apps"]] == [("FastAPI", "full")]
+    fl = tmp_path / "fl"
+    fl.mkdir()
+    (fl / "requirements.txt").write_text("flask>=3\n")
+    assert [(a["framework"], a["support"]) for a in detect(fl)["apps"]] == [("Flask", "full")]
 
 
 def test_source_imports_are_a_fallback_without_a_manifest():
     d = detect(REPO / "py_flask")
-    assert [(a["framework"], a["support"]) for a in d["apps"]] == [("Flask", "map")]
+    assert [(a["framework"], a["support"]) for a in d["apps"]] == [("Flask", "full")]
 
 
 def test_unsupported_stacks_say_so(tmp_path):

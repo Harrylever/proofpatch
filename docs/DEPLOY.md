@@ -3,7 +3,7 @@
 The public link is the page plus a worker with `PUBLIC_MODE=1` on a server that has Docker.
 
 - **Any public GitHub repo or pasted code:** read and reasoned about (map, triage, a proposed exploit). Never built, never run.
-- **The prepared targets** (the demo app, the NestJS app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`): the full run, live in the sandbox. Exploit, patch, and re-fire the same exploit.
+- **The prepared targets** (the demo app, the NestJS app, the FastAPI app, the Flask app and OWASP NodeGoat, listed in `backend/proofpatch/targets.py`): the full run, live in the sandbox. Exploit, patch, and re-fire the same exploit.
 
 ## Why only prepared targets run
 
@@ -11,7 +11,7 @@ A visitor's repo would run its own build steps (`npm install` scripts, its Docke
 
 - `scripts/public_prepare.sh` builds each target's image once, on the server, at a pinned commit.
 - A public run starts `FROM` that image and only `COPY`s the source in, original or patched. No `RUN` step executes, and the build has no network.
-- Patches may only edit source files, never the Dockerfile or `package.json`.
+- Patches may only edit source files, never the Dockerfile, `package.json`, `requirements.txt` or `pyproject.toml`.
 - The running app has no internet (internal Docker network), a read-only filesystem, no capabilities, and memory and process limits.
 
 ## What you need
@@ -43,7 +43,7 @@ A visitor's repo would run its own build steps (`npm install` scripts, its Docke
    ```bash
    ./scripts/public_prepare.sh
    ```
-   It ends with `vuln-express: builds offline`, `nodegoat: builds offline`, `Ready.` Keep the `proofpatch/cache:*` images.
+   It ends with `vuln-express: builds offline`, `vuln-nest: builds offline`, `vuln-fastapi: builds offline`, `vuln-flask: builds offline`, `nodegoat: builds offline`, `Ready.` Keep the `proofpatch/cache:*` images.
 5. Start the worker. It binds `127.0.0.1`, so only Caddy can reach it:
    ```bash
    cd backend && uv run uvicorn proofpatch.server:app --host 127.0.0.1 --port 8000
