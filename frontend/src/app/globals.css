@@ -3,14 +3,15 @@
 @import "shadcn/tailwind.css";
 
 /*
-  proofpatch: Swiss Instrument.
-  White, monochrome, hairline rules, Geist display type.
-  Color carries meaning only:
-    exploit  #C0262D  the attack worked (before the patch) — also failure states
-    fixed    #1E7A4C  the same attack fails (after the patch)
-    route    #3949AB  Fireworks Nexus routing: which model served a call
-  Dark code panes are the deliberate dark moments on a white page.
-  The .dark block below inverts the surfaces for the dark theme; the
+  proofpatch: Split verdict (SakzPredict design system).
+  White, warm-taupe neutrals, hairline ring elevation, square corners.
+  Geist display and body, IBM Plex Mono for code, labels and figures.
+  Indigo is the only accent: primary actions, eyebrows, Nexus routing.
+  Colour still carries meaning only:
+    exploit  the attack worked (before the patch) — also failure states
+    fixed    the same attack fails (after the patch)
+    route    Fireworks Nexus routing: which model served a call
+  The .dark block below swaps the surfaces for the dark theme; the
   semantic meanings and colour discipline stay identical.
 */
 
@@ -44,7 +45,16 @@
   --color-fixed-soft: var(--fixed-soft);
   --color-route: var(--route);
   --color-route-soft: var(--route-soft);
+  --color-yes: var(--yes);
+  --color-yes-foreground: var(--yes-foreground);
+  --color-yes-surface: var(--yes-surface);
+  --color-no: var(--no);
+  --color-no-foreground: var(--no-foreground);
+  --color-no-surface: var(--no-surface);
   --color-code: var(--code);
+  --shadow-card: var(--ring-card);
+  --shadow-popover: var(--ring-popover);
+  --shadow-panel: 0 20px 80px -50px rgb(0 0 0 / 0.35);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -52,63 +62,87 @@
 }
 
 :root {
-  --background: #ffffff;      /* canvas */
-  --foreground: #101114;      /* ink */
-  --card: #ffffff;
-  --card-foreground: #101114;
-  --popover: #ffffff;
-  --popover-foreground: #101114;
-  --primary: #101114;
-  --primary-foreground: #ffffff;
-  --secondary: #f6f6f7;
-  --secondary-foreground: #101114;
-  --muted: #f6f6f7;
-  --muted-foreground: #6b6f78;
-  --accent: #f6f6f7;
-  --accent-foreground: #101114;
-  --destructive: #c0262d;
-  --border: #e3e4e8;          /* hairlines */
-  --input: #c6cdd8;
-  --ring: #3949ab;
-  --exploit: #c0262d;
-  --exploit-soft: #fbeceb;
-  --fixed: #1e7a4c;
-  --fixed-soft: #e8f3ed;
-  --route: #3949ab;
-  --route-soft: #eceefa;
-  --code: #101114;            /* request and response panes */
-  --radius: 0.125rem;         /* 2px: square by default */
+  --background: oklch(1 0 0);                     /* canvas */
+  --foreground: oklch(0.147 0.004 49.3);          /* warm ink */
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.147 0.004 49.3);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.147 0.004 49.3);
+  --primary: oklch(0.488 0.243 264.376);          /* indigo */
+  --primary-foreground: oklch(0.97 0.014 254.604);
+  --secondary: oklch(0.967 0.001 286.375);
+  --secondary-foreground: oklch(0.21 0.006 285.885);
+  --muted: oklch(0.96 0.002 17.2);
+  --muted-foreground: oklch(0.547 0.021 43.1);
+  --accent: oklch(0.96 0.002 17.2);
+  --accent-foreground: oklch(0.214 0.009 43.1);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0.005 34.3);              /* hairlines */
+  --input: oklch(0.922 0.005 34.3);
+  --ring: oklch(0.714 0.014 41.2);
+
+  /* Market-style YES/NO semantics: YES is fixed green, NO is the destructive red. */
+  --yes: oklch(0.62 0.17 158);
+  --yes-foreground: oklch(0.98 0.01 158);
+  --yes-surface: oklch(0.96 0.03 158);
+  --no: var(--destructive);
+  --no-foreground: oklch(0.98 0.01 27);
+  --no-surface: oklch(0.96 0.02 27);
+
+  /* proofpatch semantics, mapped onto the system. */
+  --exploit: var(--no);
+  --exploit-soft: var(--no-surface);
+  --fixed: oklch(0.45 0.13 158);                  /* text green: 4.5:1 on light surfaces */
+  --fixed-soft: var(--yes-surface);
+  --route: var(--primary);
+  --route-soft: color-mix(in oklch, var(--primary) 10%, transparent);
+  --code: oklch(0.147 0.004 49.3);                /* raw logs only: the one dark pane */
+  --radius: 0rem;                                 /* square by default */
   color-scheme: light;
 }
 
-/* Dark theme: the same Swiss Instrument system on inverted surfaces. */
+/* Dark theme: SakzPredict's dark surfaces, with the accent brightened so text stays legible. */
 .dark {
-  --background: #0d0e11;
-  --foreground: #f1f2f4;
-  --card: #0d0e11;
-  --card-foreground: #f1f2f4;
-  --popover: #0d0e11;
-  --popover-foreground: #f1f2f4;
-  --primary: #f1f2f4;
-  --primary-foreground: #0d0e11;
-  --secondary: #16181d;
-  --secondary-foreground: #f1f2f4;
-  --muted: #16181d;
-  --muted-foreground: #9aa0ab;
-  --accent: #16181d;
-  --accent-foreground: #f1f2f4;
-  --destructive: #f2555c;
-  --border: #24272d;
-  --input: #3a3f49;
-  --ring: #8b9bff;
-  --exploit: #f2555c;
-  --exploit-soft: #2a1416;
-  --fixed: #3fbf85;
-  --fixed-soft: #0f2419;
-  --route: #8b9bff;
-  --route-soft: #171a2e;
-  --code: #171a20;
+  --background: oklch(0.147 0.004 49.3);
+  --foreground: oklch(0.986 0.002 67.8);
+  --card: oklch(0.214 0.009 43.1);
+  --card-foreground: oklch(0.986 0.002 67.8);
+  --popover: oklch(0.214 0.009 43.1);
+  --popover-foreground: oklch(0.986 0.002 67.8);
+  --primary: oklch(0.66 0.19 265.5);
+  --primary-foreground: oklch(0.15 0.02 265);
+  --secondary: oklch(0.274 0.006 286.033);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.268 0.011 36.5);
+  --muted-foreground: oklch(0.714 0.014 41.2);
+  --accent: oklch(0.268 0.011 36.5);
+  --accent-foreground: oklch(0.986 0.002 67.8);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.547 0.021 43.1);
+
+  --yes: oklch(0.72 0.15 158);
+  --yes-foreground: oklch(0.2 0.03 158);
+  --yes-surface: color-mix(in oklch, var(--yes) 14%, transparent);
+  --no: var(--destructive);
+  --no-foreground: oklch(0.15 0.01 27);
+  --no-surface: color-mix(in oklch, var(--no) 14%, transparent);
+
+  --exploit: var(--no);
+  --exploit-soft: var(--no-surface);
+  --fixed: oklch(0.74 0.15 158);
+  --fixed-soft: var(--yes-surface);
+  --route: var(--primary);
+  --route-soft: color-mix(in oklch, var(--primary) 16%, transparent);
+  --code: oklch(0.11 0.004 49.3);
   color-scheme: dark;
+}
+
+/* Hairline-ring elevation: cards are defined by a 1px ring, never a border. */
+:root {
+  --ring-card: 0 0 0 1px color-mix(in oklch, var(--foreground) 5%, transparent);
+  --ring-popover: 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent);
 }
 
 @layer base {
@@ -129,9 +163,21 @@
     color: inherit;
   }
   ::selection {
-    background: var(--foreground);
-    color: var(--background);
+    background: var(--primary);
+    color: var(--primary-foreground);
   }
+}
+
+/* ── Surface details ────────────────────────────────────── */
+
+/* Fine 24px grid behind the hero, fading out towards the edges. */
+.grid-bg {
+  background-image:
+    linear-gradient(to right, color-mix(in oklch, var(--foreground) 6%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in oklch, var(--foreground) 6%, transparent) 1px, transparent 1px);
+  background-size: 24px 24px;
+  -webkit-mask-image: radial-gradient(ellipse 80% 80% at 50% 0%, #000, transparent);
+  mask-image: radial-gradient(ellipse 80% 80% at 50% 0%, #000, transparent);
 }
 
 /* ── Motion ─────────────────────────────────────────────── */
@@ -172,30 +218,22 @@
   animation: type-blink 1.1s steps(1) infinite;
 }
 
-.mark-sweep {
-  background-color: transparent;
-  background-image: linear-gradient(90deg, var(--exploit), var(--exploit));
-  background-repeat: no-repeat;
-  background-size: 0% 100%;
-  animation: mark-sweep 0.42s cubic-bezier(0.2, 0, 0, 1) 0.22s forwards;
-}
-
 @keyframes type-blink {
   50% { opacity: 0; }
 }
 @keyframes tw-in {
   to { opacity: 1; }
 }
-@keyframes mark-sweep {
-  from { background-size: 0% 100%; }
-  to { background-size: 100% 100%; }
-}
 @keyframes step-sweep {
   from { transform: translateX(-100%); }
-  to { transform: translateX(250%); }
+  to { transform: translateX(300%); }
 }
 @keyframes pulse-dot {
   50% { opacity: 0.35; }
+}
+@keyframes shimmer {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -214,9 +252,5 @@
   }
   .tw-caret {
     animation: none;
-  }
-  .mark-sweep {
-    background-size: 100% 100% !important;
-    animation: none !important;
   }
 }

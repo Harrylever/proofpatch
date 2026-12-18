@@ -109,28 +109,28 @@ export function Report({
   prompt: string | null;
 }) {
   return (
-    <section aria-labelledby="report-title" className="border-t border-border pt-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="max-w-prose">
-          <SectionLabel>Report</SectionLabel>
-          <h2 id="report-title" className="sr-only">
-            Report
-          </h2>
-          {prose?.summary && <p className="mt-2 font-heading text-[1.35rem] leading-snug tracking-[-0.02em]">{prose.summary}</p>}
-        </div>
-        <ReportDownloads runId={runId} markdown={markdown} prompt={prompt} />
-      </div>
+    <section aria-labelledby="report-title" className="flex flex-col gap-5 border-t border-border pt-8">
+      <SectionLabel>Report</SectionLabel>
+      <h2 id="report-title" className="sr-only">
+        Report
+      </h2>
+      {prose?.summary && (
+        <p className="max-w-prose font-heading text-[28px] leading-[1.3] font-semibold tracking-[-0.01em]">
+          {prose.summary}
+        </p>
+      )}
+      <ReportDownloads runId={runId} markdown={markdown} prompt={prompt} />
       {prose && (
-        <dl className="mt-5 grid gap-6 border-t border-border pt-5 md:grid-cols-3 md:divide-x md:divide-border md:gap-0">
+        <dl className="grid gap-6 border-t border-border md:grid-cols-3 md:divide-x md:divide-border md:gap-0">
           {SECTIONS.map(([key, label]) => (
-            <div key={key} className="md:px-5 md:first:pl-0 md:last:pr-0">
-              <dt className="font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">{label}</dt>
-              <dd className="mt-1.5 text-sm leading-relaxed">{prose[key]}</dd>
+            <div key={key} className="flex flex-col gap-2.5 pt-5 md:px-5 md:first:pl-0 md:last:pr-0">
+              <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{label}</dt>
+              <dd className="text-sm leading-[1.6]">{prose[key]}</dd>
             </div>
           ))}
         </dl>
       )}
-      <p className="mt-4 text-xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         Facts, tags and code come from the run record.{" "}
         {proseBy === "model" ? "Nexus wrote only the wording above." : proseBy === "template" ? "The wording above is built from the same facts." : ""}
       </p>
@@ -141,7 +141,7 @@ export function Report({
 /** Reason-only runs: the exploit Nexus would fire, shown but never run. */
 export function ProposedProof({ route, plan }: { route: string | undefined; plan: Plan }) {
   return (
-    <section aria-labelledby="proposed-title" className="border-y border-dashed border-border py-6">
+    <section aria-labelledby="proposed-title" className="border border-dashed border-border p-6">
       <SectionLabel>Proposed proof</SectionLabel>
       <h2 id="proposed-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.03em]">
         Proposed proof for <code className="font-mono text-[0.86em] font-medium">{route}</code>, not run
@@ -149,7 +149,7 @@ export function ProposedProof({ route, plan }: { route: string | undefined; plan
       <p className="mt-1 max-w-prose text-sm text-muted-foreground">{plan.explanation}</p>
       <div className="mt-3 space-y-2">
         {plan.steps.map((s, i) => (
-          <pre key={i} className="overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-transparent dark:border-border bg-code px-3.5 py-3 font-mono text-[12.5px] text-[#f1f2f4]">
+          <pre key={i} className="overflow-x-auto whitespace-pre-wrap break-words bg-muted px-3.5 py-3 font-mono text-[12.5px] leading-relaxed">
             {requestText(s)}
           </pre>
         ))}
