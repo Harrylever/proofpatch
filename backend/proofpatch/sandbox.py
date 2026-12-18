@@ -8,6 +8,7 @@ checkout, is what gets built, so the patch step can edit it freely.
 """
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -22,7 +23,8 @@ PROBE_TIMEOUT_S = 60
 # Public mode builds only prepared targets: FROM the image scripts/public_prepare.sh built, then
 # COPY the source in. No RUN step executes and the build has no network.
 OFFLINE_BUILD = os.environ.get("PUBLIC_MODE") == "1" or os.environ.get("SANDBOX_OFFLINE_BUILD") == "1"
-COPY_SKIP = shutil.ignore_patterns("node_modules", ".git", ".next", "coverage", "dist")
+COPY_SKIP = shutil.ignore_patterns("node_modules", ".git", ".next", "coverage", "dist", "__pycache__",
+                                   ".venv", "venv", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", "*.pyc")
 
 DEFAULT_DOCKERFILE = """FROM node:22-slim
 WORKDIR /app
@@ -55,8 +57,11 @@ def _install_cmd(root: Path, dev: bool) -> str:
     return f"npm ci{flags} || {install}" if (root / "package-lock.json").exists() else install
 
 
-def default_dockerfile(root: Path) -> str:
-    """The generic image for a Node repo without its own Dockerfile."""
+def default_dockerfile(root: Path, lang: str = "js") -> str:
+    """The generic image for a repo without its own Dockerfile, for the language the pipeline chose
+    (never guessed from a stray import: a mixed repo's JS run must build the Node image)."""
+    if lang == "python":
+        return _python_dockerfile(root, _py_framework(root) or "fastapi")
     scripts = _pkg(root).get("scripts") or {}
     dev = bool(scripts.get("build"))
     template = BUILD_DOCKERFILE if dev else DEFAULT_DOCKERFILE
@@ -117,6 +122,7 @@ class TargetSpec:
     notes: str = ""
     prebuilt: dict | None = None  # {"image", "workdir", "user"}: copy the source onto a prepared image
     docker_env: dict | None = None  # Docker CLI settings for a remote host (a throwaway Railway sandbox)
+    lang: str = "js"  # js | python: which stack prompts and app discovery to use
 
     @property
     def base_url(self) -> str:
@@ -172,8 +178,233 @@ def _guess_port(root: Path) -> int:
     return 3000
 
 
-def detect_spec(root: Path) -> TargetSpec:
-    """Known benchmark targets get a profile; anything else gets a generic Node profile."""
+# --- Python apps -----------------------------------------------------------------------------
+PY_FRAMEWORK_NAMES = {"fastapi": "FastAPI", "flask": "Flask"}
+PY_SKIP_DIRS = {"tests", "test", "migrations", "__pycache__", ".venv", "venv", "node_modules", ".git",
+                "site-packages", "dist", "build", ".pytest_cache"}
+PY_MANIFESTS = ("requirements.txt", "pyproject.toml", "Pipfile", "setup.py")
+PY_ENTRY_NAMES = ("main.py", "app.py", "server.py", "api.py", "asgi.py", "wsgi.py",
+                  "app/main.py", "src/main.py", "src/app.py")
+PY_DEFAULT_PORT = {"fastapi": 8000, "flask": 5000}
+_PY_FW_RE = {fw: re.compile(rf"(^|[\s\"'\[,]){fw}([\s=<>~!\[;,\"']|$)", re.I) for fw in PY_FRAMEWORK_NAMES}
+_PY_ENTRY_RE = {
+    "fastapi": re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(?:fastapi\.)?FastAPI\s*\(", re.M),
+    "flask": re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(?:flask\.)?Flask\s*\(", re.M),
+}
+_PY_IMPORT_RE = {
+    "fastapi": re.compile(r"^\s*(?:from fastapi import|import fastapi)", re.M),
+    "flask": re.compile(r"^\s*(?:from flask import|import flask)", re.M),
+}
+_PY_RUN_PORT_RE = re.compile(r"(?:uvicorn\.run|app\.run|application\.run)\s*\([^)]*\bport\s*=\s*(\d{4,5})")
+_PY_ENV_PORT_RE = re.compile(r"(?:environ\.get|getenv)\s*\(\s*['\"]PORT['\"]\s*,\s*['\"]?(\d{4,5})")
+
+
+def _py_files(root: Path, limit: int = 500) -> list[Path]:
+    out: list[Path] = []
+
+    def walk(d: Path, depth: int) -> None:
+        if depth > 4 or len(out) >= limit:
+            return
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            return
+        for p in entries:
+            if p.is_dir():
+                if p.name not in PY_SKIP_DIRS and not p.name.startswith("."):
+                    walk(p, depth + 1)
+            elif p.suffix == ".py":
+                out.append(p)
+
+    walk(root, 0)
+    return out
+
+
+def _py_manifests(root: Path) -> list[tuple[Path, Path]]:
+    """(dir, manifest) within depth 3, shallowest first."""
+    found: list[tuple[int, str, Path, Path]] = []
+
+    def walk(d: Path, depth: int) -> None:
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            return
+        for p in entries:
+            if p.is_dir():
+                if depth < 3 and p.name not in PY_SKIP_DIRS and not p.name.startswith("."):
+                    walk(p, depth + 1)
+            elif p.name in PY_MANIFESTS:
+                found.append((depth, d.relative_to(root).as_posix(), d, p))
+
+    walk(root, 0)
+    found.sort(key=lambda t: (t[0], t[1]))
+    return [(d, m) for _, _, d, m in found]
+
+
+def _py_framework(root: Path) -> str | None:
+    """FastAPI or Flask from a manifest mentioning it, else from the imports; FastAPI wins."""
+    manifests = "\n".join(_read(m).lower() for _, m in _py_manifests(root))
+    for fw in ("fastapi", "flask"):
+        if _PY_FW_RE[fw].search(manifests):
+            return fw
+    files = _py_files(root)[:300]
+    for fw in ("fastapi", "flask"):
+        if any(_PY_IMPORT_RE[fw].search(_read(f)) for f in files):
+            return fw
+    return None
+
+
+def _manifest_app_dir(root: Path) -> Path | None:
+    for d, m in _py_manifests(root):
+        text = _read(m).lower()
+        if any(_PY_FW_RE[fw].search(text) for fw in PY_FRAMEWORK_NAMES):
+            return d
+    return None
+
+
+def _py_entry_file(root: Path, framework: str) -> Path | None:
+    app_dir = _manifest_app_dir(root) or root
+    pat = _PY_ENTRY_RE[framework]
+    hits = [f for f in _py_files(root) if pat.search(_read(f))]
+    if not hits:
+        return None
+
+    def rank(f: Path) -> tuple:
+        if f.is_relative_to(app_dir):
+            rel = f.relative_to(app_dir).as_posix()
+            if rel in PY_ENTRY_NAMES:
+                return (0, PY_ENTRY_NAMES.index(rel), 0, rel)
+        rel_root = f.relative_to(root).as_posix()
+        if rel_root in PY_ENTRY_NAMES:
+            return (1, PY_ENTRY_NAMES.index(rel_root), len(rel_root.split("/")), rel_root)
+        return (2, 0, len(f.relative_to(root).parts), rel_root)
+
+    return min(hits, key=rank)
+
+
+def python_app_dir(root: Path) -> Path:
+    """The import base (the image's WORKDIR) the entry module is importable from: the manifest dir
+    when the entry lives inside it, else the entry's own package dir (its parent, or the parent's
+    parent for an `__init__.py` package), else the repo root. Kept apart from the manifest dir so a
+    stray requirements.txt (docs/, say) never moves WORKDIR away from the code."""
+    manifest = _manifest_app_dir(root)
+    for fw in ("fastapi", "flask"):
+        f = _py_entry_file(root, fw)
+        if f is None:
+            continue
+        if f.name == "__init__.py":
+            return f.parent.parent if f.parent != root else root
+        if manifest is not None and f.is_relative_to(manifest):
+            return manifest
+        return f.parent
+    return manifest or root
+
+
+def python_entry(root: Path, framework: str) -> tuple[str, str] | None:
+    """(module, variable) to start: `app = FastAPI()` in app/main.py with app dir backend -> app.main, app."""
+    f = _py_entry_file(root, framework)
+    if f is None or (m := _PY_ENTRY_RE[framework].search(_read(f))) is None:
+        return None
+    app_dir = python_app_dir(root)
+    rel = f.relative_to(app_dir).as_posix() if f.is_relative_to(app_dir) else f.relative_to(root).as_posix()
+    parts = rel[:-3].split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1] or [app_dir.name]
+    return ".".join(parts), m.group(1)
+
+
+def _guess_python_port(root: Path, framework: str) -> int:
+    if (m := re.search(r"^EXPOSE\s+(\d+)", _read(root / "Dockerfile"), re.M)):
+        return int(m.group(1))
+    entry = _py_entry_file(root, framework)
+    files = ([entry] if entry else []) + [f for f in _py_files(root) if f != entry]
+    for f in files:
+        text = _read(f)
+        if (m := _PY_RUN_PORT_RE.search(text)) or (m := _PY_ENV_PORT_RE.search(text)):
+            return int(m.group(1))
+    return PY_DEFAULT_PORT.get(framework, 8000)
+
+
+def _py_label(root: Path) -> str | None:
+    m = re.search(r"(?ms)^\[project\][^\[]*?^name\s*=\s*['\"]([^'\"]+)['\"]", _read(root / "pyproject.toml"))
+    return m.group(1) if m else None
+
+
+def python_spec(root: Path) -> TargetSpec:
+    framework = _py_framework(root) or "fastapi"
+    name = PY_FRAMEWORK_NAMES[framework]
+    if python_entry(root, framework) is None:
+        example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
+        raise SandboxError(f"could not find a {name} app instance (for example `{example}`) in this repo to start")
+    port = _guess_python_port(root, framework)
+    return TargetSpec(label=_py_label(root) or root.name, port=port,
+                      env={"PORT": str(port), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "HOME": "/tmp"},
+                      notes=f"The app is a Python {name} app.", lang="python")
+
+
+def _requires(text: str, name: str) -> bool:
+    """True when a requirements file lists `name` as an unconditional requirement. Comments and
+    options are ignored, and so is anything behind an environment marker (`; sys_platform ==
+    "win32"`): it may not apply in the Linux image, and installing the runner again is harmless."""
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip().lower()
+        if ";" in line:
+            continue
+        if re.match(rf"^{re.escape(name)}\s*(\[[^\]]*\])?\s*([=<>!~]|$)", line):
+            return True
+    return False
+
+
+def _pyproject_requires(text: str, name: str) -> bool:
+    """True when a pyproject.toml names `name` as a dependency string (`"uvicorn[standard]"`)."""
+    body = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    return bool(re.search(rf"['\"]{re.escape(name)}(\s*\[[^\]]*\])?\s*([=<>!~;]|['\"])", body, re.I))
+
+
+def _python_dockerfile(root: Path, framework: str) -> str:
+    entry = python_entry(root, framework)
+    if entry is None:
+        example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
+        raise SandboxError(f"could not find a {PY_FRAMEWORK_NAMES[framework]} app instance (for example `{example}`) in this repo to start")
+    app_dir = python_app_dir(root)  # import base -> WORKDIR
+    dep_dir = _manifest_app_dir(root) or app_dir  # where requirements.txt / pyproject.toml live
+    rel = app_dir.relative_to(root).as_posix()
+    prefix = f"{rel}/" if rel not in ("", ".") else ""
+    workdir_rel = rel if prefix else "."
+
+    def in_workdir(path: Path) -> str:  # a repo path as seen from WORKDIR
+        return posixpath.relpath(path.relative_to(root).as_posix(), workdir_rel)
+
+    port = _guess_python_port(root, framework)
+    module, var = entry
+    lines = ["FROM python:3.12-slim", "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp",
+             f"WORKDIR /app{('/' + rel) if prefix else ''}"]
+    req = dep_dir / "requirements.txt"
+    if req.is_file():
+        extra = " uvicorn" if framework == "fastapi" and not _requires(_read(req), "uvicorn") else ""
+        # the whole repo first: requirements files often reference others (-r requirements/base.txt, -e .)
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir -r {in_workdir(req)}{extra}"]
+    elif (dep_dir / "pyproject.toml").is_file():
+        py = _read(dep_dir / "pyproject.toml")
+        extra = " uvicorn" if framework == "fastapi" and not _pyproject_requires(py, "uvicorn") else ""
+        pkg = "." if dep_dir == app_dir else in_workdir(dep_dir)
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir {pkg}{extra}"]
+    else:
+        pkgs = "fastapi uvicorn" if framework == "fastapi" else "flask"
+        lines += [f"RUN pip install --no-cache-dir {pkgs}", "COPY . /app"]
+    lines.append("USER 65534:65534")
+    runner = (["python", "-m", "uvicorn", f"{module}:{var}", "--host", "0.0.0.0", "--port", str(port)]
+              if framework == "fastapi" else
+              ["python", "-m", "flask", "--app", f"{module}:{var}", "run", "--host", "0.0.0.0", "--port", str(port)])
+    lines.append("CMD " + json.dumps(runner))
+    return "\n".join(lines) + "\n"
+
+
+def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
+    """Known benchmark targets get a profile; anything else gets a generic Node profile, or a Python
+    one when the pipeline found only Python candidates."""
+    if lang == "python":
+        return python_spec(root)
     pkg = _pkg(root)
     deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
     if pkg.get("name") == "owasp-nodejs-goat":
@@ -276,7 +507,8 @@ class Sandbox:
         pre = self.spec.prebuilt
         if pre:  # prepared target: no step of the repo's own Dockerfile runs
             df = self.src.parent / f"{self.src.name}.proofpatch.Dockerfile"
-            df.write_text(f"FROM {pre['image']}\nCOPY --chown={pre['user']}:{pre['user']} . {pre['workdir']}\n"
+            chown = pre.get("chown") or f"{pre['user']}:{pre['user']}"
+            df.write_text(f"FROM {pre['image']}\nCOPY --chown={chown} . {pre['workdir']}\n"
                           f"USER {pre['user']}\n")
             args = ["build", "-q", "--network", "none", "-f", str(df), "-t", self.image, str(self.src)]
         elif OFFLINE_BUILD and not self.env:  # a throwaway remote sandbox may build anything
@@ -284,7 +516,7 @@ class Sandbox:
         else:
             df_path = self.src / "Dockerfile"
             if not df_path.exists():
-                df_path.write_text(default_dockerfile(self.src))
+                df_path.write_text(default_dockerfile(self.src, self.spec.lang))
             # Fail fast, before docker: a folder URL inside a monorepo often has a Dockerfile that
             # copies files from the repository root (workspace lockfiles, packages/), which cannot
             # exist in a build context made of this folder alone.

@@ -24,7 +24,7 @@ const TIERS: {
     key: "full",
     label: "Proven and fixed",
     variant: "yes",
-    note: "Exploited in a sandbox, patched, and re-attacked.",
+    note: "JavaScript, TypeScript and Python. Exploited in a sandbox, patched, and re-attacked.",
     apps: SUPPORTED.filter((a) => a.support === "full"),
   },
   {
@@ -58,7 +58,8 @@ export function Coverage() {
       </div>
 
       <ul className="list-none bg-card p-0 shadow-card">
-        {TIERS.map((t) => (
+        {/* A tier with no frameworks (e.g. "found, not yet proven" once everything mapped is proven) is left out. */}
+        {TIERS.filter((t) => t.apps.length > 0).map((t) => (
           <li
             key={t.key}
             className="grid gap-x-8 gap-y-4 border-t border-border px-6 py-6 first:border-t-0 md:grid-cols-[240px_minmax(0,1fr)] md:items-center"
@@ -67,13 +68,18 @@ export function Coverage() {
               <Badge variant={t.variant}>{t.label}</Badge>
               <span className="text-[13px] leading-normal text-muted-foreground">{t.note}</span>
             </div>
-            <ul className="flex list-none flex-wrap gap-2 p-0">
+            <ul
+              className={cn(
+                "list-none gap-2 p-0",
+                t.muted ? "flex flex-wrap" : "grid grid-cols-2 lg:grid-cols-4",
+              )}
+            >
               {t.apps.map((a) => (
                 <li
                   key={a.framework}
                   className={cn(
-                    "flex items-center gap-3 px-4 shadow-popover",
-                    t.muted ? "h-11 text-muted-foreground" : "h-14 min-w-[200px] bg-background",
+                    "flex min-w-0 items-center gap-3 px-4 shadow-popover",
+                    t.muted ? "h-11 text-muted-foreground" : "h-14 bg-background",
                   )}
                 >
                   <StackIcon app={a} size={t.muted ? 18 : 22} />

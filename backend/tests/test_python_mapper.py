@@ -54,15 +54,21 @@ def test_python_findings_carry_their_language():
     assert {p.lang for p in mapped("py_fastapi")} == {"python"}
 
 
-def test_python_repo_is_triaged_but_never_sent_to_the_node_sandbox(tmp_path, monkeypatch):
+def test_python_only_repo_runs_in_the_python_sandbox(tmp_path, monkeypatch):
     import json as _json
 
     from proofpatch import pipeline
     from proofpatch.config import Settings
 
-    class FailSandbox:
-        def __init__(self, *a, **k):
-            raise AssertionError("a Python repo must not be built in the Node sandbox")
+    seen = {}
+
+    class FakeSandbox:
+        def __init__(self, src, spec, *a, **k):
+            seen["lang"] = spec.lang
+
+        def __enter__(self): return self
+
+        def __exit__(self, *a): ...
 
     class FakeNexus:
         on_call = None
@@ -75,14 +81,13 @@ def test_python_repo_is_triaged_but_never_sent_to_the_node_sandbox(tmp_path, mon
                                     "marker": "admin-row", "explanation": "or-true"})
             return "{}"
 
-    monkeypatch.setattr(pipeline, "Sandbox", FailSandbox)
-    events = []
+    monkeypatch.setattr(pipeline, "Sandbox", FakeSandbox)
+    monkeypatch.setattr(pipeline, "prove", lambda f, *a, **k: {
+        "finding_id": f["path"]["id"], "confirmed": False, "proof": None, "attempts": []})
     settings = Settings("k", "https://x.test/v1", "auto", 200, tmp_path)
     res = pipeline.audit(str(REPO / "py_fastapi"), settings, mode="full", exploit=True, patch=True,
-                         nexus=FakeNexus(), run_dir=tmp_path / "run", emit=lambda *a, **k: events.append(k))
-    assert res["exploit"]["mode"] == "reason" and res["exploit"]["planned"]
-    skipped = {e["step"]: e["reason"] for e in events if e.get("status") == "skipped"}
-    assert "Python" in skipped["verify"] and "Python" in skipped["patch"]
+                         nexus=FakeNexus(), run_dir=tmp_path / "run")
+    assert res["exploit"]["mode"] == "full" and seen["lang"] == "python"
 
 
 def test_prefix_from_a_settings_constant_resolves():
@@ -121,6 +126,30 @@ def test_mixed_repo_sends_only_js_findings_to_the_sandbox(tmp_path, monkeypatch)
     ing = IngestResult(root=tmp_path, files=[], truncated=False)
     pipeline.run_exploits([finding("PY", "python"), finding("JS", "js")], ing, object(), tmp_path / "r", top=1)
     assert tried == ["JS"]  # the Python lead is not counted against top and never reaches the Node sandbox
+
+
+def test_mixed_repo_with_only_python_leads_never_fires_them_at_the_js_sandbox(tmp_path, monkeypatch):
+    from proofpatch import pipeline
+    from proofpatch.ingest import IngestResult
+
+    def finding(fid, lang, exploitable):
+        return {"path": {"id": fid, "lang": lang, "method": "GET", "route": "/x", "file": "x",
+                         "sink": {"kind": "sql", "call": "c", "line": 1, "file": "x"}},
+                "exploitable": exploitable, "parsed": True, "score": 9, "vuln_type": "sql"}
+
+    class FakeSandbox:
+        def __init__(self, *a, **k): ...
+        def __enter__(self): return self
+        def __exit__(self, *a): ...
+
+    tried = []
+    monkeypatch.setattr(pipeline, "Sandbox", FakeSandbox)
+    monkeypatch.setattr(pipeline, "copy_source", lambda root, dest: root)
+    monkeypatch.setattr(pipeline, "prove", lambda f, *a, **k: tried.append(f["path"]["id"]) or {})
+    ing = IngestResult(root=tmp_path, files=[], truncated=False)
+    out = pipeline.run_exploits([finding("JS", "js", False), finding("PY", "python", True)], ing, object(),
+                                tmp_path / "r", top=1)
+    assert tried == [] and "Python findings" in out["error"]
 
 
 def test_python_only_report_says_found_not_yet_proven():
@@ -181,3 +210,15 @@ def test_same_named_constants_resolve_from_the_imported_module():
                          b"@router.get('/run')\ndef run(cmd: str):\n    os.system(cmd)\n",
     }
     assert [p.route for p in map_python(files)] == ["/api/run"]
+
+
+def test_python_routes_lists_every_decorated_route_including_safe_ones():
+    from proofpatch.pymapper import python_routes
+    files = {"main.py": b"from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/health')\ndef h():\n    return {}\n\n"
+                          b"@app.post('/login')\ndef l():\n    return {}\n"}
+    assert sorted((r.method, r.full_path) for r in python_routes(files)) == [("GET", "/health"), ("POST", "/login")]
+    files = {"app/main.py": b"from fastapi import FastAPI\nfrom app.routers import items\napp = FastAPI()\n"
+                            b"app.include_router(items.router, prefix='/api')\n",
+             "app/routers/items.py": b"from fastapi import APIRouter\nrouter = APIRouter(prefix='/items')\n"
+                                     b"@router.get('/{x}')\ndef g(x: str):\n    return x\n"}
+    assert [(r.method, r.full_path) for r in python_routes(files)] == [("GET", "/api/items/{x}")]

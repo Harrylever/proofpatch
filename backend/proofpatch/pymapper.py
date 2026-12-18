@@ -13,6 +13,7 @@ followed, because that is where `crud.get_user(db, x)` queries live. Python apps
 triaged; the sandbox only runs Node apps, so their findings stay "found, not yet proven".
 """
 import posixpath
+from typing import NamedTuple
 
 import tree_sitter_python as tspy
 from tree_sitter import Language, Node, Parser
@@ -451,11 +452,17 @@ def _sinks(fn: Node, rel: str, tainted: dict[str, str], req_objs: set[str]):
 
 # ---------- routes and paths ----------
 
-def map_python(sources: dict[str, bytes]) -> list:
-    from .mapper import Path_, Source
-    repo = _Repo(sources)
+class PyRoute(NamedTuple):
+    method: str
+    full_path: str
+    file: str
+    line: int
+
+
+def _iter_routes(repo: _Repo):
+    """Yield (rel, fn, kind, path, full_path, methods) for every decorated route on a known app,
+    router or blueprint (safe ones included: the exploit context lists them all)."""
     mounts = repo.mounts()
-    paths: list = []
     for rel, f in repo.files.items():
         for n in _walk(f.root):
             if n.type != "decorated_definition":
@@ -484,8 +491,22 @@ def map_python(sources: dict[str, bytes]) -> list:
                 else:
                     methods = [verb.upper()]
                 for prefix in repo.full_prefixes(obj, mounts):
-                    paths += _paths_for(repo, rel, fn, kind, path, _join(prefix, path), methods, Path_, Source)
+                    yield rel, fn, kind, path, _join(prefix, path), methods
+
+
+def map_python(sources: dict[str, bytes]) -> list:
+    from .mapper import Path_, Source
+    repo = _Repo(sources)
+    paths: list = []
+    for rel, fn, kind, path, full, methods in _iter_routes(repo):
+        paths += _paths_for(repo, rel, fn, kind, path, full, methods, Path_, Source)
     return paths
+
+
+def python_routes(sources: dict[str, bytes]) -> list[PyRoute]:
+    """Every route FastAPI/Flask decorators register, with its full path, for the exploit context."""
+    repo = _Repo(sources)
+    return [PyRoute(m, full, rel, _line(fn)) for rel, fn, _, _, full, methods in _iter_routes(repo) for m in methods]
 
 
 def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str, methods: list[str],

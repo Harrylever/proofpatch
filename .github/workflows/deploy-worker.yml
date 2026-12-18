@@ -141,7 +141,7 @@ jobs:
           import json, sys
           h = json.load(open("/tmp/health.json"))
           urls = [t["url"] for t in (h.get("full_sources") or [])]
-          missing = [name for name in ("vuln-express", "vuln-nest", "NodeGoat")
+          missing = [name for name in ("vuln-express", "vuln-nest", "vuln-fastapi", "vuln-flask", "NodeGoat")
                      if not any(u.endswith(name) or (name == "NodeGoat" and u.endswith("NodeGoat")) for u in urls)]
           if not (h.get("ok") and h.get("public") and h.get("sandbox")) or missing:
               print(f"worker not healthy: ok={h.get('ok')} public={h.get('public')} sandbox={h.get('sandbox')} "
