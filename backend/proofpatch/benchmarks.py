@@ -39,13 +39,16 @@ def score(result: dict, benchmark: dict = NODEGOAT) -> dict:
     """Match the run's findings to the benchmark's in-scope flaws by route and sink kind."""
     ex = result.get("exploit") or {}
     proven_ids = set(ex.get("proven_all") or ([ex["proven"]["finding_id"]] if ex.get("proven") else []))
+    # a marker proof is deterministic; a judged proof is the model reading the evidence: label them apart
+    proof_of = {t.get("finding_id"): t.get("proof") for t in ex.get("tried") or [] if t.get("confirmed")}
     in_scope = []
     for flaw in benchmark["in_scope"]:
         matches = [f for f in result.get("findings", [])
                    if f"{f['path']['method']} {f['path']['route']}" == flaw["route"]
                    and f["path"]["sink"]["kind"] == flaw["kind"]]
-        if any(f["path"]["id"] in proven_ids for f in matches):
-            status = "proven"
+        proven = [f["path"]["id"] for f in matches if f["path"]["id"] in proven_ids]
+        if proven:
+            status = "proven (marker)" if any(proof_of.get(i) == "marker" for i in proven) else "proven (judged)"
         elif any(f.get("exploitable") for f in matches):
             status = "found, not proven"
         elif matches:
@@ -53,11 +56,15 @@ def score(result: dict, benchmark: dict = NODEGOAT) -> dict:
         else:
             status = "missed"
         in_scope.append({**flaw, "status": status})
-    proven = sum(f["status"] == "proven" for f in in_scope)
+    proven = sum(f["status"].startswith("proven") for f in in_scope)
+    by_marker = sum(f["status"] == "proven (marker)" for f in in_scope)
+    judged = proven - by_marker
     found = sum(f["status"] != "missed" for f in in_scope)
     total = len(in_scope)
+    how = f"{by_marker} by marker, {judged} judged; " if judged else ("by marker; " if by_marker else "")
     return {"benchmark": benchmark["name"], "source": benchmark["source"], "in_scope": in_scope,
             "out_of_scope": benchmark["out_of_scope"], "proven": proven, "found": found, "total": total,
+            "proven_by_marker": by_marker, "proven_judged": judged,
             "summary": (f"{proven} of {total} in-scope {benchmark['name']} flaws proven in the sandbox "
-                        f"({found} of {total} found); {len(benchmark['out_of_scope'])} other documented "
+                        f"({how}{found} of {total} found); {len(benchmark['out_of_scope'])} other documented "
                         "flaws are outside what proofpatch maps")}

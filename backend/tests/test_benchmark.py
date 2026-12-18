@@ -36,15 +36,27 @@ def test_all_mode_keeps_trying_after_the_first_proof(tmp_path, monkeypatch):
 def test_nodegoat_score_counts_in_scope_flaws_and_lists_the_rest():
     result = {"findings": [_finding("E", "POST /contributions", "eval"),
                            _finding("N", "GET /allocations/:userId", "nosql")],
-              "exploit": {"proven_all": ["E"], "tried": [{"finding_id": "E"}, {"finding_id": "N"}]}}
+              "exploit": {"proven_all": ["E"], "tried": [{"finding_id": "E", "confirmed": True, "proof": "marker"},
+                                                          {"finding_id": "N"}]}}
     s = score(result)
     assert s["benchmark"] == "OWASP NodeGoat"
     by = {f["id"]: f["status"] for f in s["in_scope"]}
-    assert by == {"ssji-contributions": "proven", "nosql-allocations": "found, not proven"}
+    assert by == {"ssji-contributions": "proven (marker)", "nosql-allocations": "found, not proven"}
     assert (s["proven"], s["found"], s["total"]) == (1, 2, 2)
     assert len(s["out_of_scope"]) >= 8 and all("reason" in f for f in s["out_of_scope"])
     assert "1 of 2" in s["summary"]
     json.dumps(s)  # stored in result.json
+
+
+def test_judged_proofs_are_labelled_apart_from_marker_proofs():
+    result = {"findings": [_finding("E", "POST /contributions", "eval"), _finding("N", "GET /allocations/:userId", "nosql")],
+              "exploit": {"proven_all": ["E", "N"],
+                          "tried": [{"finding_id": "E", "confirmed": True, "proof": "marker"},
+                                    {"finding_id": "N", "confirmed": True, "proof": "judged"}]}}
+    s = score(result)
+    assert {f["id"]: f["status"] for f in s["in_scope"]} == {
+        "ssji-contributions": "proven (marker)", "nosql-allocations": "proven (judged)"}
+    assert s["proven"] == 2 and "1 by marker, 1 judged" in s["summary"]
 
 
 def test_known_list_names_its_source():
