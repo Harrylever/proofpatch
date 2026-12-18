@@ -140,6 +140,15 @@ def test_pipeline_error_becomes_error_event_and_frees_the_worker(make, tmp_path)
     assert c.get("/health").json()["busy"] is None
 
 
+def test_health_reports_the_active_run_limits(make, monkeypatch):
+    assert make().get("/health").json()["limits"] == {"runs_per_hour": 5, "full_runs_per_hour": 2, "full_runs_per_day": 30}
+    monkeypatch.setattr("proofpatch.server.RUNS_PER_HOUR", 10)
+    monkeypatch.setattr("proofpatch.server.FULL_RUNS_PER_HOUR", 10)
+    monkeypatch.setattr("proofpatch.server.FULL_RUNS_PER_DAY", 100)
+    h = make(public=True).get("/health").json()
+    assert h["limits"] == {"runs_per_hour": 10, "full_runs_per_hour": 10, "full_runs_per_day": 100}
+
+
 def test_full_mode_needs_docker(make, tmp_path):
     c = make(sandbox=False)
     assert c.post("/runs", json={"source": str(tmp_path)}).status_code == 503
