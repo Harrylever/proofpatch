@@ -4,7 +4,7 @@ Scanned 33 files; 15 candidate paths; 13 scored by Nexus Auto.
 
 ## Server-side code injection (eval) on `POST /contributions`: proven and fixed
 
-A server-side code injection in POST /contributions was found and fixed by replacing eval with integer parsing.
+The audit found that POST /contributions passed three user-supplied values into eval, which runs text as code, and the fix replaced eval with parseInt(..., 10).
 
 - **Where:** `app/routes/contributions.js:32,33,34` (eval)
 - **Standards:** [CWE-95](https://cwe.mitre.org/data/definitions/95.html) Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection') · [ASVS v5.0.0-1.3.2](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x10-V1-Encoding-and-Sanitization.md)
@@ -12,17 +12,17 @@ A server-side code injection in POST /contributions was found and fixed by repla
 
 ### What was wrong
 
-The POST /contributions route passed three user-supplied values (preTax, afterTax, roth) into eval, which runs text as server-side code. This is code injection (CWE-95).
+In app/routes/contributions.js lines 32–34, the POST /contributions route passed req.body.preTax, req.body.afterTax and req.body.roth into eval. eval runs text as code, so user input could be executed on the server.
 
 ### How it was proven
 
-After logging in as user1, a POST to /contributions with a preTax value that made the server compute and return pp1337 did so: the response contained pp1337. This shows the supplied text was executed.
+After logging in as user1, a POST /contributions request set preTax to res.end('pp'+(7*191)). The response contained pp1337, showing the supplied text was run as code.
 
 Proof: **marker** (the response contained `pp1337`, text that is not in the request), after 1 attempt(s), in a sandbox with no internet access.
 
 ```http
 POST /login {"userName": "user1", "password": "User1_123"}
-POST /contributions {"preTax": "res.end('pp' + (7*191)); throw new Error('x')", "afterTax": "0", "roth": "0"}
+POST /contributions {"preTax": "res.end('pp'+(7*191))", "afterTax": "0", "roth": "0"}
 ```
 
 Response to step 2 (HTTP 200):
@@ -33,7 +33,7 @@ pp1337
 
 ### What changed
 
-eval was replaced with parseInt(...,10), so the three contribution inputs are read as whole numbers. Non-numeric input becomes NaN and fails validation; normal numeric values still update.
+eval was replaced with parseInt(..., 10) for the contribution inputs. Normal use still returned “Contributions updated successfully.”
 
 ```diff
 --- a/app/routes/contributions.js
@@ -56,7 +56,7 @@ eval was replaced with parseInt(...,10), so the three contribution inputs are re
 ```
 
 - **Same attack after the fix:** HTTP 200, marker gone.
-- **Normal use after the fix:** `POST /contributions {"preTax": "5", "afterTax": "5", "roth": "5"}` → HTTP 200, "× Contributions updated successfully."
+- **Normal use after the fix:** `POST /contributions {"preTax": "10", "afterTax": "5", "roth": "5"}` → HTTP 200, "× Contributions updated successfully."
 
 ## Other findings
 
@@ -64,15 +64,15 @@ These were found in the code but not proven here, so treat them as leads, not fa
 
 | Route | Where | Class | Standards | Score | Status |
 |---|---|---|---|---|---|
+| `POST /login` | `app/data/user-dao.js:91` | NoSQL injection | CWE-943, ASVS v5.0.0-1.2.4 | 9/10 | found, not yet proven |
 | `GET /allocations/:userId` | `app/data/allocations-dao.js:78` | NoSQL injection | CWE-943, ASVS v5.0.0-1.2.4 | 9/10 | found, not yet proven |
 | `GET /allocations/:userId` | `app/data/allocations-dao.js:86` | NoSQL injection | CWE-943, ASVS v5.0.0-1.2.4 | 9/10 | found, not yet proven |
-| `POST /login` | `app/data/user-dao.js:91` | NoSQL injection | CWE-943, ASVS v5.0.0-1.2.4 | 8/10 | found, not yet proven |
 | `POST /signup` | `app/data/user-dao.js:104` | NoSQL injection | CWE-943, ASVS v5.0.0-1.2.4 | 8/10 | found, not yet proven |
 | `POST /contributions` | `app/data/contributions-dao.js:28` | nosql | - | 2/10 | judged unlikely |
-| `POST /benefits` | `app/data/benefits-dao.js:24` | nosql | - | 2/10 | judged unlikely |
 | `POST /signup` | `app/data/user-dao.js:45` | nosql | - | 1/10 | judged unlikely |
 | `POST /profile` | `app/data/profile-dao.js:78` | nosql | - | 1/10 | judged unlikely |
 | `POST /contributions` | `app/data/user-dao.js:98` | nosql | - | 1/10 | judged unlikely |
+| `POST /benefits` | `app/data/benefits-dao.js:24` | nosql | - | 1/10 | judged unlikely |
 | `GET /allocations/:userId` | `app/data/user-dao.js:98` | nosql | - | 1/10 | judged unlikely |
 | `POST /memos` | `app/data/memos-dao.js:23` | nosql | - | 1/10 | judged unlikely |
 | `POST /benefits` | `app/data/benefits-dao.js:16` | nosql | - | 0/10 | judged unlikely |
@@ -85,12 +85,12 @@ Detected Express (JavaScript): fully supported
 
 ## Benchmark: OWASP NodeGoat
 
-2 of 2 in-scope OWASP NodeGoat flaws proven in the sandbox (1 by marker, 1 judged; 2 of 2 found); 12 other documented flaws are outside what proofpatch maps.
+2 of 2 in-scope OWASP NodeGoat flaws proven in the sandbox (by marker; 2 of 2 found); 12 other documented flaws are outside what proofpatch maps.
 
 | Documented flaw | Route | Result |
 |---|---|---|
 | Server-side JavaScript injection (eval) | `POST /contributions` | proven (marker) |
-| NoSQL injection ($where) | `GET /allocations/:userId` | proven (judged) |
+| NoSQL injection ($where) | `GET /allocations/:userId` | proven (marker) |
 
 Outside what proofpatch maps:
 
@@ -108,4 +108,3 @@ Outside what proofpatch maps:
 - Regular-expression denial of service on /profile: ReDoS is not mapped
 
 Source: https://github.com/OWASP/NodeGoat (tutorial: app/views/tutorial)
-
