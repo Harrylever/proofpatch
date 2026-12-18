@@ -88,6 +88,18 @@
     }
   ],
   "run_dir": "/Users/mac/Desktop/kha1ide/projects/good-work-projects/hackathons/fireworks-Ultrafast-hackathon/proofpatch/runs/20261216-225830-8a55",
+  "stack": {
+    "apps": [
+      {
+        "path": ".",
+        "language": "TypeScript",
+        "framework": "NestJS",
+        "support": "full"
+      }
+    ],
+    "supported": true,
+    "message": "Detected NestJS (TypeScript): fully supported"
+  },
   "exploit": {
     "mode": "full",
     "sandbox": {
