@@ -136,6 +136,6 @@ export function StackBadge({ app }: { app: StackApp }) {
 export const SUPPORTED: StackApp[] = [
   { path: ".", framework: "Express", language: "JavaScript", support: "full" },
   { path: ".", framework: "NestJS", language: "TypeScript", support: "full" },
-  { path: ".", framework: "FastAPI", language: "Python", support: "map" },
-  { path: ".", framework: "Flask", language: "Python", support: "map" },
+  { path: ".", framework: "FastAPI", language: "Python", support: "full" },
+  { path: ".", framework: "Flask", language: "Python", support: "full" },
 ];
