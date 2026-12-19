@@ -86,6 +86,7 @@ def build_facts(result: dict) -> dict:
                  "kind": p["sink"]["kind"], "tags": tags_for(p["sink"]["kind"]), "score": f["score"],
                  "exploitable": f["exploitable"], "reason": f["reason"],
                  "confidence": _confidence(p), "unresolved": p.get("unresolved") or [],
+                 "partial_reasons": p.get("partial_reasons") or [],
                  "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or ""}
         if p["id"] == proven_id:
             continue
@@ -107,6 +108,7 @@ def build_facts(result: dict) -> dict:
             "evidence": _evidence(hit["responses"], hit.get("marker_found_in_steps") or []),
             "judge": (hit.get("judge") or {}).get("reason"), "patch": None,
             "confidence": _confidence(p), "unresolved": p.get("unresolved") or [],
+            "partial_reasons": p.get("partial_reasons") or [],
             "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or "",
         }
         pt = ex.get("patch")
@@ -279,6 +281,8 @@ def to_markdown(report: dict) -> str:
             out.append(_confidence_line(pf["confidence"]))
         if pf.get("unresolved"):
             out.append(f"- **Not shown to the analysis:** {', '.join(pf['unresolved'])}")
+        if pf.get("partial_reasons"):
+            out.append(f"- **Partially analysed:** {'; '.join(pf['partial_reasons'])}")
         out += ["", "### What was wrong", "", prose["what_was_wrong"], "",
                 "### How it was proven", "", prose["how_it_was_proven"], "",
                 f"Proof: **{pf['proof']}**"
@@ -318,7 +322,7 @@ def to_markdown(report: dict) -> str:
             cls = o["tags"]["title"] if o["tags"] else o["kind"]
             dims = o.get("confidence") or {}
             conf = ", ".join(f"{k.replace('_confidence', '')} {v}" for k, v in dims.items()) or "-"
-            unknown = "; ".join(o.get("unresolved") or []) or "-"
+            unknown = "; ".join(list(o.get("unresolved") or []) + list(o.get("partial_reasons") or [])) or "-"
             out.append(f"| `{o['route']}` | `{o['where']}` | {cls} | {tag} | {o['score']}/10 | {o['status']} "
                        f"| {conf} | {unknown} |")
         out.append("")
@@ -333,12 +337,16 @@ def to_markdown(report: dict) -> str:
             out.append(f"- Phases: {phases}")
         if mapper:
             out.append(f"- Mapper: {mapper.get('routes', 0)} routes, {mapper.get('handlers_analysed', 0)} handlers, "
-                       f"{mapper.get('hops_traversed', 0)} hops, {mapper.get('nodes_visited', 0)} nodes")
+                       f"{mapper.get('hops_traversed', 0)} hops, {mapper.get('nodes_visited', 0)} nodes, "
+                       f"{mapper.get('loop_iterations', 0)} loop iterations, {mapper.get('transfer_ops', 0)} transfer ops")
         if model:
             out.append(f"- Model: {model.get('calls', 0)} calls ({model.get('retries', 0)} retries), "
                        f"{model.get('total_tokens', 0)} tokens")
-        if budgets.get("file_cap") or budgets.get("hop_cap_hits"):
+        if budgets.get("file_cap") or budgets.get("hop_cap_hits") or budgets.get("analysis_partial"):
+            reasons = list(mapper.get("partial_reasons") or [])
             out.append(f"- Budgets reached: file cap {'hit' if budgets.get('file_cap') else 'not hit'}, "
-                       f"hop cap hits {budgets.get('hop_cap_hits', 0)}; analysis is partial")
+                       f"hop cap hits {budgets.get('hop_cap_hits', 0)}, partially analysed functions "
+                       f"{budgets.get('partial_functions', 0)}; analysis is partial"
+                       + (f" ({'; '.join(reasons)})" if reasons else ""))
         out.append("")
     return "\n".join(out)

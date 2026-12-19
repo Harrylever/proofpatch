@@ -1,6 +1,6 @@
-"""Labelled static-analysis fixtures (brief Task 1, Phase 1): every P0 defect reproduced in the
-baseline table, plus the §2.1/§2.3/§2.4/§6.1 regression cases for JS/TS and Python. Cases labelled
-`pending` describe Task 7 work (loop fixed point, unreachable code) and are expected to fail now."""
+"""Labelled static-analysis fixtures (brief Tasks 1 and 7): every P0 defect reproduced in the
+baseline table, plus the §2.1/§2.3/§2.4/§6.1 regression cases for JS/TS and Python, including the
+Task 7 fixed-point and reachability cases (loops, switch/match, try/catch, early returns)."""
 import json
 from pathlib import Path
 

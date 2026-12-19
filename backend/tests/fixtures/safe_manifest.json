@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Task 1). label: vulnerable | safe | ambiguous | pending (pending = Task 7 fixed-point work). status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct.",
+  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1 and 7). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
   "cases": [
     {
       "id": "js-stale-taint-killed",
@@ -170,7 +170,7 @@
       "id": "js-loop-carried",
       "framework": "express",
       "lang": "js",
-      "label": "pending",
+      "label": "vulnerable",
       "files": {
         "a.js": "app.get('/x', (req, res) => {\n  let v = 'safe';\n  for (let i = 0; i < 2; i++) { db.query(v); v = req.body.v; }\n});\n"
       },
@@ -182,19 +182,19 @@
         }
       ],
       "status": "fails-before",
-      "notes": "Task 7: fixed point for loops"
+      "notes": "Task 7: fixed point for loops (Task 7: fixed point / reachability)"
     },
     {
       "id": "js-early-return",
       "framework": "express",
       "lang": "js",
-      "label": "pending",
+      "label": "safe",
       "files": {
         "a.js": "app.get('/x', (req, res) => {\n  let q = req.body.q;\n  return res.json({ ok: true });\n  db.query(q);\n});\n"
       },
       "expected": [],
       "status": "fails-before",
-      "notes": "Task 7: unreachable sink after unconditional return"
+      "notes": "Task 7: unreachable sink after unconditional return (Task 7: fixed point / reachability)"
     },
     {
       "id": "js-destructure-reassign",
@@ -678,7 +678,7 @@
       "id": "py-loop-carried",
       "framework": "fastapi",
       "lang": "python",
-      "label": "pending",
+      "label": "vulnerable",
       "files": {
         "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    for i in range(2):\n        conn.execute(v)\n        v = request.args.get('v')\n"
       },
@@ -690,19 +690,19 @@
         }
       ],
       "status": "fails-before",
-      "notes": "Task 7: fixed point for loops"
+      "notes": "Task 7: fixed point for loops (Task 7: fixed point / reachability)"
     },
     {
       "id": "py-early-return",
       "framework": "fastapi",
       "lang": "python",
-      "label": "pending",
+      "label": "safe",
       "files": {
         "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.args.get('q')\n    return {'ok': True}\n    conn.execute(q)\n"
       },
       "expected": [],
       "status": "fails-before",
-      "notes": "Task 7: unreachable sink after return"
+      "notes": "Task 7: unreachable sink after return (Task 7: fixed point / reachability)"
     },
     {
       "id": "py-destructure-reassign",
@@ -1063,6 +1063,254 @@
       ],
       "status": "fails-before",
       "notes": "Task 2: return value of a called nested function carries taint back"
+    },
+    {
+      "id": "js-switch-tainted",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'a';\n  switch (req.query.k) {\n    case '1': v = req.body.v; break;\n    default: v = 'b';\n  }\n  db.query(v);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: switch case join"
+    },
+    {
+      "id": "js-switch-both-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'a';\n  switch (req.query.k) {\n    case '1': v = 'b'; break;\n    default: v = 'c';\n  }\n  db.query(v);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "passed-before"
+    },
+    {
+      "id": "js-try-catch-tainted",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'a';\n  try { v = req.body.v; } catch (e) { v = 'b'; }\n  db.query(v);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before"
+    },
+    {
+      "id": "js-if-return-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'safe';\n  if (req.query.c) { v = req.body.v; return; }\n  db.query(v);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: a returning branch does not reach the sink after the if"
+    },
+    {
+      "id": "js-do-while-carried",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'safe';\n  do { db.query(v); v = req.body.v; } while (req.query.c);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: do-while fixed point"
+    },
+    {
+      "id": "js-loop-converges",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = req.body.v;\n  for (let i = 0; i < 3; i++) { v = v + 'x'; db.query(v); }\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: growing trace must still converge"
+    },
+    {
+      "id": "js-break-join",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'safe';\n  for (let i = 0; i < 2; i++) { if (req.query.c) break; v = req.body.v; }\n  db.query(v);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: break exit path joined"
+    },
+    {
+      "id": "py-while-carried",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    while request.args.get('c'):\n        conn.execute(v)\n        v = request.args.get('v')\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: while fixed point"
+    },
+    {
+      "id": "py-match-tainted",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    match request.args.get('k'):\n        case '1':\n            v = request.args.get('v')\n        case _:\n            v = 'b'\n    conn.execute(v)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: match case join"
+    },
+    {
+      "id": "py-match-safe",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    match request.args.get('k'):\n        case '1':\n            v = 'b'\n        case _:\n            v = 'c'\n    conn.execute(v)\n"
+      },
+      "expected": [],
+      "status": "passed-before"
+    },
+    {
+      "id": "py-match-bind-tainted",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    match request.args.get('k'):\n        case [a, b]:\n            conn.execute(a)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: pattern bindings"
+    },
+    {
+      "id": "py-try-except-tainted",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    try:\n        v = request.args.get('v')\n    except Exception:\n        v = 'b'\n    conn.execute(v)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before"
+    },
+    {
+      "id": "py-raise-unreachable",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.args.get('q')\n    raise ValueError()\n    conn.execute(q)\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 7: code after unconditional raise is unreachable"
+    },
+    {
+      "id": "py-if-return-safe",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    if request.args.get('c'):\n        v = request.args.get('v')\n        return {'ok': True}\n    conn.execute(v)\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 7: returning branch does not reach the sink after the if"
+    },
+    {
+      "id": "py-break-join",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    for i in range(2):\n        if request.args.get('c'):\n            break\n        v = request.args.get('v')\n    conn.execute(v)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: break exit path joined"
     }
   ]
 }

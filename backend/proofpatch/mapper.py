@@ -17,9 +17,9 @@ import tree_sitter_typescript as tsts
 from tree_sitter import Language, Node, Parser
 
 from .routes import FoundRoute, _param_list, discover
-from .dataflow import (SCHEMA_VERSION, ProgramState, Val, SAFE, assign_step, bound_val, combine,
-                       flow_confidence, join, merge_steps, mitigation_confidence, source_val,
-                       transform)
+from .dataflow import (SCHEMA_VERSION, ANALYSIS_BUDGET, MAX_LOOP_ITERATIONS, ProgramState, Val, SAFE,
+                       assign_step, bound_val, combine, flow_confidence, join, merge_steps,
+                       mitigation_confidence, source_val, transform)
 
 PARSER = Parser(Language(tsjs.language()))
 TS_PARSERS = {
@@ -79,6 +79,8 @@ class Sink:
     taint_certainty: str = ""  # tainted | untainted | unknown ("" on runs saved before v1.1)
     sink_confidence: str = ""  # high | medium | low | unresolved
     rule: str = ""             # which classification rule matched, for explanation
+    analysis_partial: bool = False           # fixed point / budget did not finish (Task 7)
+    partial_reasons: list = field(default_factory=list)
 
 
 @dataclass
@@ -109,6 +111,8 @@ class Path_:
     fix_status: str = "not_attempted"        # not_attempted | attempted | fix_verified
     mitigations: list = field(default_factory=list)  # typed facts (kind, families, confidence, ...)
     provenance: list = field(default_factory=list)   # same structured steps as sink.provenance
+    analysis_partial: bool = False                   # analysis incomplete (budget / non-convergence)
+    partial_reasons: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -892,6 +896,16 @@ class _JsAnalyzer:
         self.return_stack: list[list[Val]] = []
         self.active_nested: set[int] = set()
         self.sources_seen: list[tuple[str, int]] = []  # request reads in this function and called nested ones
+        # control flow + bounded worklist (Task 7)
+        self.exit_kind: str | None = None  # None | return | throw | break | continue | budget
+        self.break_stack: list[list[ProgramState]] = []
+        self.continue_stack: list[list[ProgramState]] = []
+        self.blocks_visited = 0
+        self.transfer_ops = 0
+        self.loop_iterations = 0
+        self.partial = False
+        self.partial_reasons: list[str] = []
+        self._budget_hit = False
         self.fn_scope = _JsScope(fn_node.id, "function", None)
         self.scopes[fn_node.id] = self.fn_scope
         params = fn_node.child_by_field_name("parameters")
@@ -976,10 +990,75 @@ class _JsAnalyzer:
         return self.state.flatten(self.safe_fields), _dedupe_sinks(self.sinks)
 
     def _exec_block(self, node: Node, scope: _JsScope) -> None:
+        self.blocks_visited += 1
         for c in node.named_children:
+            if self.exit_kind is not None:
+                break  # unreachable after return / throw / break / continue
             self._exec_stmt(c, scope)
 
+    def _mark_budget(self) -> None:
+        if not self._budget_hit:
+            self._budget_hit = True
+            self.partial = True
+            self.partial_reasons.append(
+                f"analysis budget of {ANALYSIS_BUDGET} transfer operations exhausted")
+            if self.exit_kind is None:
+                self.exit_kind = "budget"
+
+    def _charge(self) -> bool:
+        self.transfer_ops += 1
+        if self.transfer_ops > ANALYSIS_BUDGET:
+            self._mark_budget()
+            return False
+        return True
+
+    def _run_loop(self, iteration, may_skip: bool = True) -> None:
+        """Bounded fixed point over a loop body (brief §2.1, Task 7): re-run the body with the
+        joined state until the abstract state stops changing, or until the iteration/transfer
+        budget is exhausted (recorded as partial analysis, never silently treated as converged)."""
+        entry = self.state.copy()
+        loop_input = entry.copy()
+        exit_state = entry.copy()
+        self.break_stack.append([])
+        self.continue_stack.append([])
+        converged = False
+        last_exit: str | None = None
+        for _ in range(max(1, MAX_LOOP_ITERATIONS)):
+            self.loop_iterations += 1
+            self.state = loop_input.copy()
+            self.exit_kind = None
+            iteration()
+            last_exit = self.exit_kind
+            self.exit_kind = None
+            after = self.state
+            next_input = loop_input.join_with(after)
+            for cs in self.continue_stack[-1]:
+                next_input = next_input.join_with(cs)
+            self.continue_stack[-1].clear()
+            exit_state = after
+            if next_input.abstract_equal(loop_input):
+                converged = True
+                break
+            loop_input = next_input
+            if self._budget_hit or last_exit in {"return", "throw", "budget"}:
+                break
+        if not converged and not self._budget_hit:
+            self.partial = True
+            self.partial_reasons.append(
+                f"loop fixed point did not converge within {MAX_LOOP_ITERATIONS} iterations")
+        breaks = self.break_stack.pop()
+        self.continue_stack.pop()
+        out = exit_state if not may_skip else entry.join_with(exit_state)
+        for bs in breaks:
+            out = out.join_with(bs)
+        self.state = out
+        self.exit_kind = "budget" if self._budget_hit else None
+
     def _exec_stmt(self, n: Node, scope: _JsScope) -> None:
+        if not self._charge():
+            return
+        if self.exit_kind is not None:
+            return
         self.nodes += 1
         t = n.type
         if t == "statement_block":
@@ -996,79 +1075,50 @@ class _JsAnalyzer:
         elif t == "if_statement":
             self.eval(n.child_by_field_name("condition"), scope)
             before = self.state.copy()
+            self.exit_kind = None
             cons = n.child_by_field_name("consequence")
             if cons is not None:
                 self._exec_stmt(cons, scope)
-            after_cons = self.state
+            cons_exit, after_cons = self.exit_kind, self.state
+            self.exit_kind = None
             self.state = before.copy()
             alt = n.child_by_field_name("alternative")
             if alt is not None:
                 self._exec_stmt(alt, scope)
-            self.state = after_cons.join_with(self.state)
-        elif t in {"for_statement", "for_in_statement"}:
-            fsc = self._scope_for(n, "block", scope)
-            if t == "for_in_statement":
-                left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
-                rv = self.eval(right, fsc)
-                elem = Val(rv.tainted, rv.trace, rv.steps, unknown=rv.unknown and not rv.tainted)
-                if left is not None:
-                    if left.type in {"variable_declaration", "lexical_declaration"}:
-                        for c in left.named_children:
-                            self._bind(c.child_by_field_name("name"), elem, fsc, _line(c), "assignment")
-                    else:
-                        self._bind(left, elem, fsc, _line(n), "assignment")
-                body = n.child_by_field_name("body")
-                if body is not None:
-                    self._exec_stmt(body, fsc)
+            alt_exit, after_alt = self.exit_kind, self.state
+            self.exit_kind = None
+            if cons_exit and alt_exit:
+                # both branches leave this block (return/throw/break/continue)
+                self.state = after_cons.join_with(after_alt)
+                self.exit_kind = cons_exit if cons_exit == alt_exit else (
+                    "return" if {cons_exit, alt_exit} & {"return", "throw"} else cons_exit)
+            elif cons_exit:
+                self.state = after_alt  # the only fall-through is the else / missing-else path
+            elif alt_exit:
+                self.state = after_cons
             else:
-                for c in n.named_children:
-                    if c.type in {"variable_declaration", "lexical_declaration"}:
-                        self._exec_stmt(c, fsc)
-                    elif c.type == "statement_block":
-                        self._exec_stmt(c, fsc)
-                    elif c.type in {"expression_statement"}:
-                        self._exec_stmt(c, fsc)
-                    elif c.type not in {"empty_statement"}:
-                        self.eval(c, fsc)
-        elif t in {"while_statement", "do_statement"}:
-            self.eval(n.child_by_field_name("condition"), scope)
-            body = n.child_by_field_name("body")
-            if body is not None:
-                self._exec_stmt(body, scope)
+                self.state = after_cons.join_with(after_alt)
+        elif t in {"for_statement", "for_in_statement", "while_statement", "do_statement"}:
+            self._exec_loop(n, scope)
         elif t == "switch_statement":
-            self.eval(n.child_by_field_name("value"), scope)
-            for b in n.named_children:
-                if b.type != "switch_body":
-                    continue
-                ssc = self._scope_for(b, "block", scope)
-                for case in b.named_children:
-                    if case.type in {"switch_case", "switch_default"}:
-                        for c in case.named_children:
-                            if c.type == "statement_block":
-                                self._exec_block(c, ssc)
-                            else:
-                                self._exec_stmt(c, ssc)
+            self._exec_switch(n, scope)
         elif t == "try_statement":
-            for c in n.named_children:
-                if c.type == "catch_clause":
-                    csc = self._scope_for(c, "catch", scope)
-                    param = c.child_by_field_name("parameter")
-                    for name in _bind_names(param):
-                        csc.declare(name)
-                    body = c.child_by_field_name("body")
-                    if body is not None:
-                        self._exec_stmt(body, csc)
-                elif c.type == "finally_clause":
-                    for cc in c.named_children:
-                        self._exec_stmt(cc, scope)
-                elif c.type == "statement_block":
-                    self._exec_stmt(c, scope)
+            self._exec_try(n, scope)
         elif t in {"return_statement", "throw_statement"}:
             rv = SAFE
             for c in n.named_children:
                 rv = self.eval(c, scope)
             if t == "return_statement" and self.return_stack:
                 self.return_stack[-1].append(rv)
+            self.exit_kind = "return" if t == "return_statement" else "throw"
+        elif t == "break_statement":
+            if self.break_stack:
+                self.break_stack[-1].append(self.state.copy())
+            self.exit_kind = "break"
+        elif t == "continue_statement":
+            if self.continue_stack:
+                self.continue_stack[-1].append(self.state.copy())
+            self.exit_kind = "continue"
         elif t == "labeled_statement":
             for c in n.named_children:
                 if c.type != "statement_identifier":
@@ -1082,13 +1132,167 @@ class _JsAnalyzer:
             name = n.child_by_field_name("name")
             if name is not None:
                 scope.declare(_text(name))
-        elif t in {"break_statement", "continue_statement", "empty_statement", "import_statement",
-                   "debugger_statement"}:
-            pass
-        elif t in {"comment", "type_alias_declaration", "interface_declaration"}:
+        elif t in {"empty_statement", "import_statement", "debugger_statement",
+                   "comment", "type_alias_declaration", "interface_declaration"}:
             pass
         else:
             self.eval(n, scope)
+
+    def _exec_loop(self, n: Node, scope: _JsScope) -> None:
+        t = n.type
+        fsc = self._scope_for(n, "block", scope)
+        if t == "for_statement":
+            init = n.child_by_field_name("initializer")
+            if init is not None:
+                if init.type in {"variable_declaration", "lexical_declaration"}:
+                    self._exec_stmt(init, fsc)
+                else:
+                    self.eval(init, fsc)
+            cond = n.child_by_field_name("condition")
+            body = n.child_by_field_name("body")
+            inc = n.child_by_field_name("increment")
+
+            def iteration() -> None:
+                if cond is not None:
+                    self.eval(cond, fsc)
+                if body is not None:
+                    self._exec_stmt(body, fsc)
+                if inc is not None and self.exit_kind is None:
+                    self.eval(inc, fsc)
+            self._run_loop(iteration, may_skip=True)
+        elif t == "for_in_statement":
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            rv = self.eval(right, fsc)
+            elem = Val(rv.tainted, rv.trace, rv.steps, unknown=rv.unknown and not rv.tainted,
+                       dynamic=rv.dynamic) if (rv.tainted or rv.unknown) else SAFE
+            body = n.child_by_field_name("body")
+
+            def iteration() -> None:
+                if left is not None:
+                    if left.type in {"variable_declaration", "lexical_declaration"}:
+                        for c in left.named_children:
+                            self._bind(c.child_by_field_name("name"), elem, fsc, _line(c), "assignment")
+                    else:
+                        self._bind(left, elem, fsc, _line(n), "assignment")
+                if body is not None:
+                    self._exec_stmt(body, fsc)
+            self._run_loop(iteration, may_skip=True)
+        elif t == "while_statement":
+            cond = n.child_by_field_name("condition")
+            body = n.child_by_field_name("body")
+
+            def iteration() -> None:
+                if cond is not None:
+                    self.eval(cond, fsc)
+                if body is not None:
+                    self._exec_stmt(body, fsc)
+            self._run_loop(iteration, may_skip=True)
+        else:  # do { ... } while (cond): the body runs at least once
+            cond = n.child_by_field_name("condition")
+            body = n.child_by_field_name("body")
+
+            def iteration() -> None:
+                if body is not None:
+                    self._exec_stmt(body, fsc)
+                if cond is not None and self.exit_kind is None:
+                    self.eval(cond, fsc)
+            self._run_loop(iteration, may_skip=True)
+
+    def _exec_switch(self, n: Node, scope: _JsScope) -> None:
+        self.eval(n.child_by_field_name("value"), scope)
+        entry = self.state.copy()
+        body = next((c for c in n.named_children if c.type == "switch_body"), None)
+        if body is None:
+            return
+        ssc = self._scope_for(body, "block", scope)
+        self.break_stack.append([])
+        acc: ProgramState | None = None
+        fall: ProgramState | None = None
+        has_default = False
+        for case in body.named_children:
+            if case.type not in {"switch_case", "switch_default"}:
+                continue
+            stmts = case.named_children
+            if case.type == "switch_case":
+                if case.named_children:
+                    self.state = entry.copy()
+                    self.exit_kind = None
+                    self.eval(case.named_children[0], ssc)
+                stmts = case.named_children[1:]
+            else:
+                has_default = True
+            start = entry.copy() if fall is None else entry.join_with(fall)
+            self.state = start
+            self.exit_kind = None
+            for c in stmts:
+                if self.exit_kind is not None:
+                    break
+                if c.type == "statement_block":
+                    self._exec_block(c, ssc)
+                else:
+                    self._exec_stmt(c, ssc)
+            fall = self.state
+            self.exit_kind = None
+            acc = fall.copy() if acc is None else acc.join_with(fall)
+        breaks = self.break_stack.pop()
+        for bs in breaks:
+            acc = bs.copy() if acc is None else acc.join_with(bs)
+        if acc is None:
+            acc = entry.copy()
+        if not has_default:  # no case matched: the state is unchanged
+            acc = acc.join_with(entry)
+        self.state = acc
+        self.exit_kind = "budget" if self._budget_hit else None
+
+    def _exec_try(self, n: Node, scope: _JsScope) -> None:
+        before = self.state.copy()
+        body = next((c for c in n.named_children if c.type == "statement_block"), None)
+        self.exit_kind = None
+        if body is not None:
+            self._exec_block(body, scope)
+        after_try, exit_try = self.state, self.exit_kind
+        handlers = [c for c in n.named_children if c.type == "catch_clause"]
+        fin = next((c for c in n.named_children if c.type == "finally_clause"), None)
+        fallthrough: list[ProgramState] = []
+        exits: list[str] = []
+        if exit_try is None:
+            fallthrough.append(after_try)
+        else:
+            exits.append(exit_try)
+        for h in handlers:
+            # a throw can happen before, during or after the try body's assignments
+            self.state = before.join_with(after_try)
+            self.exit_kind = None
+            csc = self._scope_for(h, "catch", scope)
+            param = h.child_by_field_name("parameter")
+            for name in _bind_names(param):
+                csc.declare(name)
+            hb = h.child_by_field_name("body")
+            if hb is not None:
+                self._exec_block(hb, csc)
+            if self.exit_kind is None:
+                fallthrough.append(self.state)
+            else:
+                exits.append(self.exit_kind)
+        if fallthrough:
+            st = fallthrough[0].copy()
+            for s in fallthrough[1:]:
+                st = st.join_with(s)
+            self.state, self.exit_kind = st, None
+        else:
+            self.state = after_try
+            self.exit_kind = exits[0] if exits else "return"
+        if fin is not None:
+            saved_exit = self.exit_kind
+            self.exit_kind = None
+            for cc in fin.named_children:
+                if self.exit_kind is not None:
+                    break
+                self._exec_stmt(cc, scope)
+            if self.exit_kind is None:
+                self.exit_kind = saved_exit
+        if self._budget_hit:
+            self.exit_kind = "budget"
 
     def _exec_declarator(self, n: Node, scope: _JsScope) -> None:
         name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
@@ -1112,6 +1316,10 @@ class _JsAnalyzer:
     def eval(self, n: Node | None, scope: _JsScope) -> Val:
         if n is None:
             return SAFE
+        self.transfer_ops += 1
+        if self.transfer_ops > ANALYSIS_BUDGET:
+            self._mark_budget()
+            return Val(unknown=True)
         self.nodes += 1
         t = n.type
         if t == "identifier":
@@ -1267,7 +1475,11 @@ class _JsAnalyzer:
         if body is None:
             return SAFE
         if body.type == "statement_block":
-            self._exec_block(body, csc)
+            saved_exit, self.exit_kind = self.exit_kind, None
+            try:
+                self._exec_block(body, csc)
+            finally:
+                self.exit_kind = saved_exit
             return SAFE
         return self.eval(body, csc)
 
@@ -1295,6 +1507,7 @@ class _JsAnalyzer:
         if body is None:
             return SAFE
         self.active_nested.add(fn_node.id)
+        saved_exit, self.exit_kind = self.exit_kind, None
         try:
             if body.type != "statement_block":
                 return self.eval(body, csc)
@@ -1308,6 +1521,7 @@ class _JsAnalyzer:
                 out = join(out, r)
             return out
         finally:
+            self.exit_kind = saved_exit
             self.active_nested.discard(fn_node.id)
 
     def _eval_binary(self, n: Node, scope: _JsScope) -> Val:
@@ -1535,12 +1749,41 @@ def _dedupe_sinks(out: list[Sink]) -> list[Sink]:
 
 def _analyze(fn_node: Node, initial: dict[str, str] | None = None, where: str = "",
              ri: "RepoIndex | None" = None, rel: str = "",
-             sources_out: list | None = None) -> tuple[dict[str, str], list[Sink]]:
+             sources_out: list | None = None,
+             info_out: dict | None = None) -> tuple[dict[str, str], list[Sink]]:
     analyzer = _JsAnalyzer(fn_node, initial, where, ri, rel)
-    result = analyzer.run()
+    flat, sinks = analyzer.run()
     if sources_out is not None:
         sources_out.extend(analyzer.sources_seen)
-    return result
+    info = {
+        "blocks_visited": analyzer.blocks_visited,
+        "transfer_ops": analyzer.transfer_ops,
+        "loop_iterations": analyzer.loop_iterations,
+        "partial": analyzer.partial,
+        "partial_reasons": list(analyzer.partial_reasons),
+        "budget_exhausted": analyzer._budget_hit,
+    }
+    if info_out is not None:
+        info_out.update(info)
+    if analyzer.partial:
+        for s in sinks:
+            s.analysis_partial = True
+            s.partial_reasons = list(analyzer.partial_reasons)
+    return flat, sinks
+
+
+def _merge_analysis_info(stats: dict, info: dict) -> None:
+    """Accumulate analyzer work counters and partial-analysis facts into the run's mapper stats."""
+    for key in ("blocks_visited", "transfer_ops", "loop_iterations"):
+        stats[key] = stats.get(key, 0) + int(info.get(key, 0) or 0)
+    if info.get("budget_exhausted"):
+        stats["analysis_budget_exhausted"] = True
+    if info.get("partial"):
+        stats["analysis_partial_functions"] = stats.get("analysis_partial_functions", 0) + 1
+        reasons = stats.setdefault("partial_reasons", [])
+        for reason in info.get("partial_reasons") or []:
+            if reason not in reasons:
+                reasons.append(reason)
 
 
 def _taint(fn_node: Node, initial: dict[str, str] | None = None, where: str = "") -> dict[str, str]:
@@ -1856,7 +2099,9 @@ def _trace_hops(ri: RepoIndex, hfile: str, handler: Node, htaint: dict[str, str]
                     for k, v in taint.items():
                         if k.startswith(prefix) and not v:
                             initial[params[i] + k[len(prefix) - 1:]] = ""
-            dtaint, dsinks = _analyze(tnode, initial, where=tfile, ri=ri, rel=tfile)
+            info: dict = {}
+            dtaint, dsinks = _analyze(tnode, initial, where=tfile, ri=ri, rel=tfile, info_out=info)
+            _merge_analysis_info(ri.stats, info)
             ri.stats["handlers_analysed"] = ri.stats.get("handlers_analysed", 0) + 1
             dkey = (tfile, tnode.start_byte, any(dtaint.values()))
             if dkey in done:
@@ -1883,13 +2128,16 @@ def _dimensions(sink: Sink, discovery: str, via: str, unresolved: list, safe_fie
         mitigations.append({"kind": "input_validation", "families": ["sql", "nosql", "shell", "path", "eval"],
                             "confidence": "medium",
                             "detail": "DTO field coerced to a non-string type by an active validation pipe"})
+    partial = bool(getattr(sink, "analysis_partial", False))
     return {
         "discovery_confidence": discovery,
-        "flow_confidence": flow_confidence(sink.tainted, certainty, bool(via), not unresolved),
+        "flow_confidence": flow_confidence(sink.tainted, certainty, bool(via) or partial, not unresolved),
         "sink_confidence": sink.sink_confidence or "medium",
         "mitigation_confidence": mit,
         "mitigations": mitigations,
         "provenance": list(sink.provenance),
+        "analysis_partial": partial,
+        "partial_reasons": list(getattr(sink, "partial_reasons", []) or []),
     }
 
 
@@ -1920,7 +2168,10 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     if not sources and not hinit and "req." not in _text(handler):
         return out  # no request input can reach this handler; nothing to analyze
     seen_sources: list = []
-    htaint, hsinks = _analyze(handler, hinit, where=hfile, ri=ri, rel=hfile, sources_out=seen_sources)
+    info: dict = {}
+    htaint, hsinks = _analyze(handler, hinit, where=hfile, ri=ri, rel=hfile,
+                              sources_out=seen_sources, info_out=info)
+    _merge_analysis_info(ri.stats, info)
     known_sources = {s.expr for s in sources}
     for expr, line in seen_sources:
         if expr not in known_sources:
@@ -1966,10 +2217,10 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
 
 def map_sources(sources: dict[str, bytes], stats: dict | None = None) -> list[Path_]:
     ri = RepoIndex(sources, stats=stats)
-    out = [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
+    found = discover(ri)
     if stats is not None:
-        stats["routes"] = stats.get("routes", 0)
-    return out
+        stats["routes"] = stats.get("routes", 0) + len(found)
+    return [p for fr in found for p in _paths_for_route(ri, fr)]
 
 
 def map_source(code: bytes, file: str, stats: dict | None = None) -> list[Path_]:

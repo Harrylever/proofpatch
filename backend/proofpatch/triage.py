@@ -38,6 +38,10 @@ def _prompt(p: Path_) -> str:
     mit = getattr(p, "mitigation_confidence", "")
     if mit:
         evidence.append(f"- mitigation confidence: {mit}")
+    partial_reasons = getattr(p, "partial_reasons", None) or getattr(sink, "partial_reasons", None) or []
+    if getattr(p, "analysis_partial", False) or getattr(sink, "analysis_partial", False) or partial_reasons:
+        evidence.append("- analysis incomplete (partially analysed): "
+                        + ("; ".join(partial_reasons) if partial_reasons else "convergence budget reached"))
     for m in getattr(p, "mitigations", None) or []:
         evidence.append(f"- control fact: {m.get('kind')} (confidence {m.get('confidence')}): {m.get('detail', '')}")
     rendered = render_provenance(steps, max_chars=PROVENANCE_BUDGET)

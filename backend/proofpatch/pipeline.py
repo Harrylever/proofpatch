@@ -179,7 +179,10 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     paths = map_repo(ing.root, ing.files, stats=metrics["mapper"])
     metrics["phases_ms"]["map"] = round((time.perf_counter() - t_phase) * 1000, 2)
     metrics["budgets"]["hop_cap_hits"] = metrics["mapper"].get("hop_cap_hits", 0)
-    metrics["budgets"]["analysis_partial"] = metrics["budgets"]["hop_cap_hits"] > 0
+    metrics["budgets"]["partial_functions"] = metrics["mapper"].get("analysis_partial_functions", 0)
+    metrics["budgets"]["analysis_budget_exhausted"] = bool(metrics["mapper"].get("analysis_budget_exhausted"))
+    metrics["budgets"]["analysis_partial"] = (metrics["budgets"]["hop_cap_hits"] > 0
+                                             or metrics["budgets"]["partial_functions"] > 0)
     if not stack["supported"] and not paths:
         # nothing proofpatch maps: say so plainly instead of a misleading "nothing to prove"
         emit("step", step="map", status="skipped", reason=stack["message"])

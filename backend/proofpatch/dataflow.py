@@ -16,6 +16,9 @@ from dataclasses import dataclass, field, replace
 
 SCHEMA_VERSION = "1.1"  # additive fields on Sink/Path_ (never rename or remove existing keys)
 MAX_STEPS = 24          # provenance is for a person/model to read: bound it
+# Bounded fixed point for loops and total analysis work per function (brief §2.1, Task 7).
+MAX_LOOP_ITERATIONS = 8
+ANALYSIS_BUDGET = 50_000  # transfer operations (statements + expressions) per function
 
 # Confidence dimensions (brief §10). Values are plain strings so old runs without them stay readable.
 CONFIDENCE_LEVELS = ("high", "medium", "low", "unknown", "unresolved")
@@ -33,6 +36,12 @@ class Val:
 
     def as_safe(self) -> "Val":
         return SAFE
+
+    def abstract_eq(self, other: "Val") -> bool:
+        """Stability check for the loop fixed point: ignores the trace/provenance strings (which
+        grow as `v = v + x` repeats) and compares the abstract components only."""
+        return (self.tainted, self.unknown, self.dynamic, self.numeric) == \
+               (other.tainted, other.unknown, other.dynamic, other.numeric)
 
 
 SAFE = Val()
@@ -171,6 +180,14 @@ class ProgramState:
 
     def set_field(self, sym, prop: str, val: Val) -> None:
         self.fields[(sym, prop)] = val
+
+    def abstract_equal(self, other: "ProgramState") -> bool:
+        """True when two states agree on every symbol's abstract value (loop convergence)."""
+        keys = set(self.values) | set(other.values)
+        if any(not self.values.get(k, SAFE).abstract_eq(other.values.get(k, SAFE)) for k in keys):
+            return False
+        fkeys = set(self.fields) | set(other.fields)
+        return all(self.fields.get(k, SAFE).abstract_eq(other.fields.get(k, SAFE)) for k in fkeys)
 
     def join_with(self, other: "ProgramState") -> "ProgramState":
         out = ProgramState(sym_names=dict(self.sym_names))
