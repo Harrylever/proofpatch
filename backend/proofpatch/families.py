@@ -1,0 +1,177 @@
+"""Task 12 vulnerability families: safe proof oracles the harness (not the model) controls.
+
+SSRF, open redirect and reflected XSS cannot be proven with a model-chosen marker: the attack value
+itself is what comes back. Each gets a harness-generated per-run token and a structural check:
+
+- ssrf: the plan may target ONLY the sandbox's canary service (`http://canary:8080/<token>`) on the
+  internal network. Any other absolute URL in the plan is rejected before anything is fired, and the
+  sandbox network has no route out anyway. Proven when the canary's body (`pp-canary-<token>`) is
+  reflected in a response, or — blind SSRF — when the canary's own log shows the token path.
+- open_redirect: the destination must be `https://redirect.proofpatch.invalid/<token>` (an
+  `.invalid` host can never resolve). Proven only by a 3xx `Location` header carrying it; an echo
+  of the input in a body is not proof.
+- xss: the payload is a harmless token-bearing tag. Proven only when the raw, unescaped tag comes
+  back in a response whose content type is HTML; `&lt;b ...` (escaped) or a JSON body is not proof.
+
+SSTI and unsafe deserialization are code execution: exploit.STRICT_NONCE_KINDS requires the
+harness arithmetic nonce for them. Prototype pollution has no generic oracle and keeps the
+marker + fresh-baseline path (or a judged proof, which is never upgraded to `proven`).
+"""
+import copy
+import json
+import re
+import secrets
+from urllib.parse import quote, quote_plus
+
+CANARY_HOST = "canary"
+CANARY_PORT = 8080
+CANARY_PREFIX = "pp-canary-"
+REDIRECT_HOST = "redirect.proofpatch.invalid"
+HARNESS_KINDS = {"ssrf", "open_redirect", "xss"}
+PROOF_BINDING = {"ssrf": "canary", "open_redirect": "redirect_location", "xss": "unescaped_html"}
+ABS_URL_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://([^/\s\"'?#\\]+)")
+
+
+def new_token() -> str:
+    return "pp" + secrets.token_hex(6)
+
+
+def attack_value(kind: str, token: str) -> str:
+    """The exact value the plan must send for the family."""
+    if kind == "ssrf":
+        return f"http://{CANARY_HOST}:{CANARY_PORT}/{token}"
+    if kind == "open_redirect":
+        return f"https://{REDIRECT_HOST}/{token}"
+    if kind == "xss":
+        return f"<b data-pp='{token}'>"
+    raise ValueError(kind)
+
+
+def harness_marker(kind: str, token: str) -> str:
+    """What the harness looks for in responses (see `family_hits`)."""
+    if kind == "ssrf":
+        return CANARY_PREFIX + token
+    if kind == "open_redirect":
+        return f"{REDIRECT_HOST}/{token}"
+    return attack_value(kind, token)
+
+
+def instructions(kind: str, token: str) -> str:
+    """Prompt text: how the plan must prove this family."""
+    v = attack_value(kind, token)
+    if kind == "ssrf":
+        return (f"\nSSRF proof rule (harness-enforced): the ONLY destination you may make the server request is "
+                f"{v} (a canary service inside the isolated sandbox network that answers "
+                f"'{CANARY_PREFIX}{token}'). Put that exact URL where the server takes the URL. Never target any "
+                "other host, cloud metadata address, loopback port or external site: such a plan is rejected "
+                "unfired. The harness checks the canary's response and its access log itself, so the marker "
+                "you give is ignored.\n")
+    if kind == "open_redirect":
+        return (f"\nOpen-redirect proof rule (harness-enforced): send the redirect destination {v} exactly "
+                "(an .invalid host that can never resolve). The harness confirms the flaw only from a 3xx "
+                "Location header that carries it, so the marker you give is ignored.\n")
+    return (f"\nXSS proof rule (harness-enforced): send the harmless tag {v} exactly where the input is "
+            "written into the page (no script, no event handler). The harness confirms the flaw only when that "
+            "raw, unescaped tag comes back in an HTML response, so the marker you give is ignored.\n")
+
+
+def check_plan(kind: str, steps: list[dict], token: str) -> str:
+    """'' when the plan follows the family's proof rule, else the problem (the plan is not fired)."""
+    blob = json.dumps(steps, ensure_ascii=False)
+    v = attack_value(kind, token)
+    forms = {v, quote(v, safe=""), quote_plus(v), quote(v)}
+    if not any(f in blob for f in forms):
+        return f"the plan must send {v!r} exactly (the harness-generated proof value)"
+    if kind == "ssrf":
+        decoded = blob
+        for f in forms:
+            decoded = decoded.replace(f, " ")
+        decoded = decoded.replace("%3A%2F%2F", "://").replace("%3a%2f%2f", "://")
+        for m in ABS_URL_RE.finditer(decoded):
+            host = m.group(1).split("@")[-1].split(":")[0].strip("[]").lower()
+            if host not in {CANARY_HOST, "target"}:
+                return (f"the plan names another destination ({m.group(0)!r}); only the canary "
+                        f"{v} may be requested")
+    return ""
+
+
+def family_hits(kind: str, responses: list[dict], marker: str, canary_log: str = "") -> list[int]:
+    """Step indices where the family's structural check passes."""
+    m = marker.lower()
+    if kind == "open_redirect":
+        return [i for i, r in enumerate(responses)
+                if isinstance(r.get("status"), int) and 300 <= r["status"] < 400
+                and m in str(r.get("location") or "").lower()]
+    if kind == "xss":
+        out = []
+        for i, r in enumerate(responses):
+            ctype = str(r.get("content_type") or "").lower()
+            if ctype and "html" not in ctype:
+                continue
+            if m in str(r.get("body", "")).lower():
+                out.append(i)
+        return out
+    hits = [i for i, r in enumerate(responses) if m in str(r.get("body", "")).lower()]
+    if kind == "ssrf" and not hits and canary_log and m.startswith(CANARY_PREFIX):
+        token = m[len(CANARY_PREFIX):]
+        if f"/{token}" in canary_log.lower():
+            hits = [max(len(responses) - 1, 0)]  # blind SSRF: the canary saw the request
+    return hits
+
+
+# patch verification variants -------------------------------------------------------------------
+def _variant_values(kind: str, token: str) -> list[tuple[str, str]]:
+    """(value sent, marker expected) per variant; each SSRF variant has its own token suffix so the
+    canary log tells them apart."""
+    if kind == "ssrf":
+        out = []
+        for n, url in enumerate([
+            "http://{h}:{p}/{t}", "http://{H}:{p}/{t}", "http://{h}.:{p}/{t}",
+            "http://pp@{h}:{p}/{t}", "http://{h}:{p}/./{t}",
+        ], 1):
+            t = f"{token}v{n}"
+            out.append((url.format(h=CANARY_HOST, H=CANARY_HOST.upper(), p=CANARY_PORT, t=t), CANARY_PREFIX + t))
+        return out
+    if kind == "open_redirect":
+        target = f"{REDIRECT_HOST}/{token}"
+        return [(f"//{target}", target), (f"/\\{target}", target), (f"HTTPS://{target.upper()}", target),
+                (f"https:{target}", target), (f"\\\\{target}", target)]
+    if kind == "xss":
+        return [(t, t) for t in (
+            f"<img src=x data-pp='{token}'>", f"<svg data-pp='{token}'>", f"\"><b data-pp='{token}'>",
+            f"<B DATA-PP='{token}'>", f"<details data-pp='{token}' open>")]
+    return []
+
+
+def harness_variants(plan: dict, kind: str) -> list[dict]:
+    """Variants for a harness-proven plan: the exact proof value is swapped (raw and URL-encoded
+    forms) for each alternate value. Returns [{name, steps, marker}]."""
+    token = (plan.get("harness") or {}).get("token")
+    if not token or kind not in HARNESS_KINDS:
+        return []
+    orig = attack_value(kind, token)
+    out = []
+    for n, (value, marker) in enumerate(_variant_values(kind, token), 1):
+        steps = copy.deepcopy(plan.get("steps") or [])
+        changed = False
+
+        def swap(x):
+            nonlocal changed
+            if isinstance(x, str):
+                y = x
+                for a, b in ((orig, value), (quote(orig, safe=""), quote(value, safe="")),
+                             (quote_plus(orig), quote_plus(value)), (quote(orig), quote(value))):
+                    y = y.replace(a, b)
+                if y != x:
+                    changed = True
+                return y
+            if isinstance(x, dict):
+                return {k: swap(v) for k, v in x.items()}
+            if isinstance(x, list):
+                return [swap(v) for v in x]
+            return x
+        steps = [{**s, "path": swap(s.get("path", "")), "body": swap(s.get("body")),
+                  "headers": swap(s.get("headers") or {})} for s in steps]
+        if changed:
+            out.append({"name": f"{kind}-variant-{n}", "steps": steps, "marker": marker})
+    return out

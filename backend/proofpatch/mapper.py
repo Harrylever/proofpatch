@@ -60,7 +60,19 @@ EVAL_FUNCS = {"eval", "Function"}
 
 DB_RECEIVER = re.compile(r"db|conn|pool|client|sql|knex|database|prepare\(", re.I)
 NOT_A_COLLECTION = re.compile(r"cipher|hash|hmac|array|map|set|list|\bres\b|\breq\b", re.I)
-KIND_ORDER = {"eval": 0, "shell": 1, "sql": 2, "nosql": 3, "env_route": 3, "path": 4}
+KIND_ORDER = {"eval": 0, "shell": 1, "sql": 2, "nosql": 3, "env_route": 3, "path": 4,
+              "ssrf": 2, "ssti": 2, "deserialization": 1, "prototype_pollution": 2, "xss": 2,
+              "open_redirect": 4}
+# Task 12 families: only recorded when the argument is dynamic, tainted or unknown (a fixed URL,
+# local redirect or literal template is not a finding).
+NEW_FAMILIES = {"ssrf", "open_redirect", "xss", "ssti", "deserialization", "prototype_pollution"}
+SSRF_MODULES = {"axios", "got", "node-fetch", "undici", "superagent", "needle", "request", "ky"}
+SSRF_METHODS = {"get", "post", "put", "delete", "patch", "head", "options", "request", "fetch"}
+SSTI_MODULES = {"ejs", "pug", "handlebars", "mustache", "nunjucks", "lodash", "underscore"}
+PROTO_MODULES = {"lodash", "lodash/merge", "lodash.set", "lodash.defaultsdeep", "object-path",
+                 "dot-prop", "deepmerge", "deep-extend", "merge"}
+PROTO_METHODS = {"merge", "mergeWith", "defaultsDeep", "set", "setWith", "update", "updateWith"}
+REDIRECT_RECEIVERS = {"res", "response", "reply"}
 
 
 @dataclass
@@ -1152,11 +1164,11 @@ def _classify(call: Node, ri: "RepoIndex | None" = None, rel: str = "",
             return "shell", label, "high", "child_process command function"
         if prop in SQL_STRICT or prop in SQL_AMBIGUOUS:
             is_db, conf, rule = _db_receiver(obj_node, obj, ri, rel, fn_node)
-            if not is_db:
-                return None
-            if prop in SQL_STRICT:
-                return "sql", label, conf, f"{rule}; method `{prop}` is a SQL API"
-            return "sql", label, conf, f"{rule}; method `{prop}` on a database handle"
+            if is_db:
+                if prop in SQL_STRICT:
+                    return "sql", label, conf, f"{rule}; method `{prop}` is a SQL API"
+                return "sql", label, conf, f"{rule}; method `{prop}` on a database handle"
+            # not a database handle: `axios.get`/`http.get` etc. may still be another family
         fi = ri.idx.get(rel) if ri is not None and rel in ri.idx else None
         mod, real = _js_module_origin(fi, obj_node)
         if prop in PRISMA_UNSAFE_METHODS and (
@@ -1189,6 +1201,23 @@ def _classify(call: Node, ri: "RepoIndex | None" = None, rel: str = "",
             return "path", label, conf, rule
         if prop in EVAL_FUNCS:
             return "eval", prop, "high", "dynamic code evaluation"
+        # ---- Task 12 families (receiver/import provenance, argument role checked in _record_sink) ----
+        recv = obj.split(".")[-1] if obj else ""
+        if prop in SSRF_METHODS and (mod in SSRF_MODULES or obj in SSRF_MODULES):
+            return "ssrf", label, "high", f"HTTP client `{mod or obj}` request method `{prop}`"
+        if prop in {"get", "request"} and (obj in {"http", "https"} or mod in {"http", "https", "node:http", "node:https"}):
+            return "ssrf", label, "high", f"Node `{mod or obj}` request method `{prop}`"
+        if prop == "redirect" and recv in REDIRECT_RECEIVERS:
+            return "open_redirect", label, "high", "response redirect to a request-controlled destination"
+        if prop in {"send", "write", "end"} and recv in REDIRECT_RECEIVERS \
+                and first is not None and first.type not in {"object", "array"}:
+            return "xss", label, "medium", "raw response body built from request input (HTML context)"
+        if prop in {"render", "compile", "renderString", "template"} and mod in SSTI_MODULES:
+            return "ssti", label, "high", f"template source compiled from request input via `{mod}`"
+        if prop in PROTO_METHODS and (mod in PROTO_MODULES or obj in {"_", "lodash", "objectPath", "dotProp", "deepmerge"}):
+            return "prototype_pollution", label, "high", f"deep merge/path setter `{mod or obj}.{prop}`"
+        if prop == "unserialize" and mod == "node-serialize":
+            return "deserialization", label, "high", "unsafe deserialization via node-serialize"
     elif fn.type == "identifier":
         name = _text(fn)
         if name in SHELL_FUNCS:
@@ -1200,6 +1229,18 @@ def _classify(call: Node, ri: "RepoIndex | None" = None, rel: str = "",
             return "path", name, conf, rule
         if name in EVAL_FUNCS:
             return "eval", name, "high", "dynamic code evaluation"
+        fi_i = ri.idx.get(rel) if ri is not None and rel in ri.idx else None
+        mod_i, real_i = _js_module_origin(fi_i, fn)
+        if name == "fetch":
+            return "ssrf", name, "medium", "global fetch() request to a dynamic URL"
+        if mod_i in SSRF_MODULES:
+            return "ssrf", name, "high", f"HTTP client `{mod_i}` request function"
+        if mod_i in SSTI_MODULES and real_i in {"render", "compile", "renderString", "template"}:
+            return "ssti", name, "high", f"template source compiled from request input via `{mod_i}`"
+        if mod_i in PROTO_MODULES and real_i in PROTO_METHODS | {"deepmerge", "extend", "defaultsDeep"}:
+            return "prototype_pollution", name, "high", f"deep merge/path setter `{mod_i}`"
+        if mod_i == "node-serialize" and real_i == "unserialize":
+            return "deserialization", name, "high", "unsafe deserialization via node-serialize"
     return None
 
 
@@ -2440,11 +2481,26 @@ class _JsAnalyzer:
             and fn.child_by_field_name("property") is not None else ""
         orm_call = prop in (TYPEORM_BUILDER_METHODS | KNEX_RAW_METHODS | SEQUELIZE_RAW_METHODS
                             | PRISMA_UNSAFE_METHODS)
-        inner = call if orm_call else _innermost_call(call)
-        iargs = inner.child_by_field_name("arguments")
-        nodes = list(iargs.named_children) if iargs is not None else []
-        if kind == "sql":
-            nodes = nodes[:1]  # SQL: only the query text counts; bound parameters are values
+        if kind in NEW_FAMILIES:
+            inner = call
+            args_node = call.child_by_field_name("arguments")
+            nodes = list(args_node.named_children) if args_node is not None else []
+            if kind in {"ssrf", "xss", "ssti", "deserialization"}:
+                nodes = nodes[:1]
+            elif kind == "open_redirect":
+                nodes = [nodes[-1]] if len(nodes) >= 2 and nodes[0].type == "number" else nodes[:1]
+            elif kind == "prototype_pollution":
+                # path setters: the path argument; merges: the source argument(s)
+                if prop in {"set", "setWith", "update", "updateWith"}:
+                    nodes = nodes[1:2] or nodes[:1]
+                else:
+                    nodes = nodes[1:] or nodes[:1]
+        else:
+            inner = call if orm_call else _innermost_call(call)
+            iargs = inner.child_by_field_name("arguments")
+            nodes = list(iargs.named_children) if iargs is not None else []
+            if kind == "sql":
+                nodes = nodes[:1]  # SQL: only the query text counts; bound parameters are values
         vals = []
         for p in nodes:
             v = self.arg_vals.get(p.id)
@@ -2464,6 +2520,8 @@ class _JsAnalyzer:
             dynamic = True
         tainted = payload.tainted
         unknown = payload.unknown and not tainted
+        if kind in NEW_FAMILIES and not (dynamic or tainted or unknown):
+            return  # a fixed URL, local redirect, literal template or trusted merge is not a finding
         steps = merge_steps(payload.steps, ({"kind": "sink_argument", "detail": f"argument to {name}",
                                              "file": self.file, "line": _line(call), "confidence": "high"},)) \
             if (tainted or unknown) else ()

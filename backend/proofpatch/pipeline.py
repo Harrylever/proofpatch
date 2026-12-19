@@ -25,7 +25,7 @@ from .nexus import Nexus, NexusError
 from .patch import patch_and_reprove
 from .remote import Ledger, RemoteDocker, RemoteError
 from .report import build_report
-from .sandbox import Sandbox, SandboxError, copy_source, detect_spec
+from .sandbox import CANARY, Sandbox, SandboxError, copy_source, detect_spec
 from .standards import tags_for
 from .triage import triage
 
@@ -381,6 +381,9 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
         src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
         spec = detect_spec(src, lang="python" if py_only else "js")
         spec.prebuilt = prebuilt
+        if any((f["path"].get("sink") or {}).get("kind") == "ssrf" for f in targets):
+            # SSRF proofs target only this canary on the sandbox's internal network (families.py)
+            spec.services = [*spec.services, CANARY]
         out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services],
                           "remote": remote}
         emit("step", step="exploit", status="start", sandbox=out["sandbox"], trying=[f["path"]["id"] for f in targets])

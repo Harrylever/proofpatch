@@ -50,6 +50,62 @@ STANDARDS: dict[str, dict] = {
         "asvs": ("v5.0.0-13.4.2", "Debug modes are disabled for all components in production environments to "
                  "prevent exposure of debugging features and information leakage.", "0x22-V13-Configuration.md"),
     },
+    "ssrf": {
+        "title": "Server-side request forgery (SSRF)",
+        "cwe": ("CWE-918", "Server-Side Request Forgery (SSRF)"),
+        "asvs": ("v5.0.0-1.2.6", "Server-side requests to user-supplied destinations use an allowlist of "
+                 "hosts and protocols and block loopback, link-local, metadata and private network targets.",
+                 "0x10-V1-Encoding-and-Sanitization.md"),
+    },
+    "open_redirect": {
+        "title": "Open redirect",
+        "cwe": ("CWE-601", "URL Redirection to Untrusted Site ('Open Redirect')"),
+        "asvs": ("v5.0.0-1.2.2", "Redirect targets are restricted to trusted relative paths or an allowlist "
+                 "and are not taken directly from request parameters.", "0x10-V1-Encoding-and-Sanitization.md"),
+    },
+    "xss": {
+        "title": "Cross-site scripting (XSS)",
+        "cwe": ("CWE-79", "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"),
+        "asvs": ("v5.0.0-1.2.1", "Untrusted data written into an HTML response is contextually output-encoded "
+                 "or built through a safe templating API; raw HTML construction is avoided.",
+                 "0x10-V1-Encoding-and-Sanitization.md"),
+    },
+    "ssti": {
+        "title": "Server-side template injection (SSTI)",
+        "cwe": ("CWE-1336", "Improper Neutralization of Special Elements Used in a Template Engine"),
+        "asvs": ("v5.0.0-1.2.3", "Template source is trusted application code; request input is passed only as "
+                 "template data, never compiled as a template.", "0x10-V1-Encoding-and-Sanitization.md"),
+    },
+    "deserialization": {
+        "title": "Unsafe deserialization",
+        "cwe": ("CWE-502", "Deserialization of Untrusted Data"),
+        "asvs": ("v5.0.0-1.2.7", "Serialized data from untrusted sources is not deserialized with formats or "
+                 "APIs that can construct arbitrary objects or execute code; safe data formats are used.",
+                 "0x10-V1-Encoding-and-Sanitization.md"),
+    },
+    "prototype_pollution": {
+        "title": "Prototype pollution",
+        "cwe": ("CWE-1321", "Improperly Controlled Modification of Object Prototype Attributes ('Prototype Pollution')"),
+        "asvs": ("v5.0.0-1.2.8", "Object merging and path-setting helpers reject dangerous keys "
+                 "(`__proto__`, `constructor`, `prototype`) and only merge trusted key sets.",
+                 "0x10-V1-Encoding-and-Sanitization.md"),
+    },
+}
+
+# Plain-language report explanations per sink family (the report also shows the CWE/ASVS tags).
+FAMILY_EXPLANATIONS = {
+    "sql": "Request input is concatenated into SQL text, so it can change the query instead of being a bound value.",
+    "nosql": "Request input becomes part of a database query document, so operators or server-side JavaScript can be injected.",
+    "eval": "Request input is evaluated as code, so the server executes attacker-chosen expressions.",
+    "shell": "Request input becomes part of an operating-system command, so shell metacharacters can run other commands.",
+    "path": "Request input is used to build a filesystem path, so it can escape the intended directory.",
+    "env_route": "A route exists only outside production, so debug or test functionality may be reachable where it should not be.",
+    "ssrf": "Request input controls a URL the server fetches, so the server can be made to call internal or attacker-chosen destinations.",
+    "open_redirect": "Request input controls a redirect destination, so users can be sent to an attacker-chosen site.",
+    "xss": "Request input is written into an HTML response without context-appropriate encoding, so attacker script can run in a victim's browser.",
+    "ssti": "Request input is compiled as template source, so template expressions chosen by the attacker can execute on the server.",
+    "deserialization": "Request input is deserialized with an unsafe format, so crafted bytes can construct objects or execute code.",
+    "prototype_pollution": "Request-controlled keys reach an object merge or path setter, so the JavaScript object prototype can be modified for other code in the process.",
 }
 
 
@@ -65,4 +121,5 @@ def tags_for(kind: str) -> dict | None:
         "cwe": {"id": cwe_id, "name": cwe_name,
                 "url": f"https://cwe.mitre.org/data/definitions/{cwe_id.split('-')[1]}.html"},
         "asvs": {"id": asvs_id, "text": asvs_text, "url": ASVS_URL.format(file=asvs_file)},
+        "explanation": FAMILY_EXPLANATIONS.get(kind, ""),
     }
