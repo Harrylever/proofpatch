@@ -6,10 +6,12 @@ caps, read-only root filesystems with tmpfs scratch, all capabilities dropped, n
 privileges, pid limits, and a hard timeout on every probe. The source copy, not the user's
 checkout, is what gets built, so the patch step can edit it freely.
 """
+import fnmatch
 import json
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -108,6 +110,7 @@ class Service:
     alias: str
     args: list[str] = field(default_factory=list)
     ready_cmd: list[str] = field(default_factory=list)  # docker exec check, retried until it passes
+    cmd: list[str] = field(default_factory=list)  # command after the image (empty: the image's own)
 
 
 @dataclass
@@ -131,10 +134,15 @@ class TargetSpec:
 
 MONGO = Service(
     name="mongo", image="mongo:4.4", alias="mongo",
-    args=["--memory", "512m", *HARDEN, "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "CHOWN",
-          "--cap-add", "DAC_OVERRIDE", "--read-only", "--tmpfs", "/data/db:uid=999,gid=999",
-          "--tmpfs", "/data/configdb:uid=999,gid=999", "--tmpfs", "/tmp"],
+    args=["--memory", "512m", "--memory-swap", "512m", *HARDEN, "--cap-add", "SETUID", "--cap-add", "SETGID",
+          "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--read-only",
+          "--tmpfs", "/data/db:uid=999,gid=999,size=256m",
+          "--tmpfs", "/data/configdb:uid=999,gid=999,size=64m", "--tmpfs", "/tmp:rw,size=64m"],
     ready_cmd=["mongo", "--quiet", "--eval", "db.runCommand({ping:1}).ok"],
+    # The data dir is a size-limited tmpfs: WiredTiger's journal preallocation filled 256 MB and
+    # mongod exited 100 ("No space left on device") at startup. A journal buys nothing for a
+    # throwaway in-memory database, and tmpfs pages count against --memory, so cap the cache too.
+    cmd=["mongod", "--nojournal", "--wiredTigerCacheSizeGB", "0.25"],
 )
 
 
@@ -400,6 +408,304 @@ def _python_dockerfile(root: Path, framework: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ---------- build network policy (brief §12: network denied by default) ----------
+BUILD_NETWORK_ENV = "SANDBOX_BUILD_NETWORK"
+DEPS_PLACEHOLDER = "__PROOFPATCH_DEPS_IMAGE__"
+# a manifest-only dependency stage may copy only these files, never repository source
+MANIFEST_PATTERNS = ("package*.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+                     "requirements*.txt", "pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock",
+                     "uv.lock", "tsconfig.json")
+# files a copied `requirements/` directory may contain for it to count as manifests (not source)
+REQUIREMENTS_DIR_FILES = ("*.txt", "*.in")
+# anything that lets a RUN line do more than run the install command itself: substitutions,
+# variables, redirects, pipes, subshells, backgrounding, globbing
+SHELL_META_RE = re.compile(r"[$`<>|(){}&*?\[\]!\\\n]")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:@,+=-]*$")
+NETWORK_INSTALL_RE = re.compile(
+    r"(?i)\b(?:npm\s+(?:ci|install)|yarn(?:\s+install)?|pnpm\s+(?:install|i)|pip3?\s+install|"
+    r"apt-get\s+(?:update|install)|apk\s+add)\b")
+
+
+def build_network_policy(remote: bool = False) -> str:
+    """Build network policy, evaluated in the worker that drives Docker (not inside the build
+    container): `SANDBOX_BUILD_NETWORK` explicitly set to allow/deny always wins. When unset,
+    local/worker builds default to 'deny' (only a manifest-only dependency-fetch stage may reach a
+    package registry); a throwaway remote Docker host (`remote=True`, REMOTE_SANDBOX) defaults to
+    'allow' because it exists solely to build an arbitrary repo's own Dockerfile and is destroyed
+    after the run. Set SANDBOX_BUILD_NETWORK=deny on the worker to forbid even those."""
+    v = os.environ.get(BUILD_NETWORK_ENV)
+    if v is not None and v.strip():
+        return "allow" if v.strip().lower() in {"allow", "1", "true", "yes"} else "deny"
+    return "allow" if remote else "deny"
+
+
+def _dockerfile_instructions(text: str) -> list[str]:
+    out: list[str] = []
+    buf = ""
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not buf and (not line.strip() or line.strip().startswith("#")):
+            continue
+        if line.endswith("\\"):
+            buf += line[:-1].rstrip() + " "
+            continue
+        out.append((buf + line).strip())
+        buf = ""
+    if buf.strip():
+        out.append(buf.strip())
+    return out
+
+
+def _requirements_dir_ok(d: Path) -> bool:
+    """A `requirements/` directory counts as manifests only when every file in it is a
+    requirements file; a local package there is repository code."""
+    if not d.is_dir():
+        return False
+    files = [f for f in d.rglob("*") if f.is_file()]
+    return bool(files) and all(any(fnmatch.fnmatch(f.name, p) for p in REQUIREMENTS_DIR_FILES) for f in files)
+
+
+def _is_manifest_source(tok: str, root: Path | None = None) -> bool:
+    t = tok.strip().strip("'\"")
+    if not t or t in {".", "./", "*"}:
+        return False
+    if t.startswith(("--", "http://", "https://")):
+        return False
+    base = posixpath.basename(t.rstrip("/"))
+    if base == "requirements" or "requirements" in t.split("/")[:-1]:
+        # a copied directory: only manifests if its contents are, which needs the build context
+        if root is None:
+            return False
+        target = root / t.lstrip("./").rstrip("/")
+        if target.is_file():
+            return any(fnmatch.fnmatch(target.name, p) for p in REQUIREMENTS_DIR_FILES)
+        return _requirements_dir_ok(target)
+    return any(fnmatch.fnmatch(base, pat) for pat in MANIFEST_PATTERNS)
+
+
+def _validate_install_command(tokens: list[str]) -> tuple[str, list[str]] | None:
+    """(manager, hardened tokens) for one supported package-manager install command, else None.
+    Grammar: [VAR=value ...] (npm ci|npm install|yarn [install]|pnpm install|pnpm i|pip[3] install|
+    apt-get update|apt-get install|apt update|apt install|apk add) [args]. pip may not install local
+    paths or editable packages (that would run repository code with network)."""
+    while tokens and ENV_ASSIGN_RE.match(tokens[0]):
+        tokens = tokens[1:]
+    if not tokens:
+        return None
+    head = tokens[0].lower()
+    sub = tokens[1].lower() if len(tokens) > 1 else ""
+    args = tokens[2:]
+    if head == "npm" and sub in {"ci", "install", "i"}:
+        mgr = "npm"
+    elif head == "pnpm" and sub in {"install", "i"}:
+        mgr = "pnpm"
+    elif head == "yarn" and (sub in {"", "install"} or sub.startswith("--")):
+        mgr = "yarn"
+        if sub.startswith("--"):  # `yarn --frozen-lockfile`
+            args = tokens[1:]
+            sub = ""
+    elif head in {"pip", "pip3"} and sub == "install":
+        mgr = "pip"
+        expect_file = False
+        for a in args:
+            if expect_file:
+                expect_file = False
+                continue
+            if a in {"-r", "--requirement", "-c", "--constraint"}:
+                expect_file = True
+                continue
+            if a in {"-e", "--editable"} or a.startswith(("-e", "--editable=")):
+                return None
+            if a.startswith((".", "/", "~")) or a.startswith("file:"):
+                return None  # a local path is repository code
+    elif (head in {"apt-get", "apt"} and sub in {"update", "install"}) or (head == "apk" and sub == "add"):
+        mgr = "os"
+    else:
+        return None
+    out = tokens[:2] if sub or mgr != "yarn" else tokens[:1]
+    if mgr == "yarn" and not sub:
+        out = ["yarn", "install"]
+    if mgr == "pip" and "--no-cache-dir" not in args:
+        args = ["--no-cache-dir", *args]
+    return mgr, [*out, *args]
+
+
+def _harden_install_run(run_text: str) -> str | None:
+    """Allow only package-manager install commands in the network dependency stage (the root
+    package's own lifecycle scripts are stripped before it runs; see NODE_STRIP_ROOT_SCRIPTS).
+    Returns None when the
+    RUN line contains anything else, including shell substitutions, variables, redirects, pipes
+    or subshells (`npm install $(node -e ...)` would run code with network)."""
+    hardened = _harden_install(run_text)
+    return hardened[0] if hardened else None
+
+
+def _harden_install(run_text: str) -> tuple[str, set[str]] | None:
+    """(hardened RUN line, package managers used) or None."""
+    body = run_text[3:].strip() if run_text[:3].upper() == "RUN" else run_text
+    if body.startswith("--") or body.startswith("["):  # RUN --mount/--secret or exec form
+        return None
+    parts = re.split(r"\s*(&&|\|\||;)\s*", body)
+    out: list[str] = []
+    managers: set[str] = set()
+    for i, part in enumerate(parts):
+        if i % 2 == 1:
+            out.append(f" {part} ")
+            continue
+        p = part.strip()
+        if not p:
+            return None
+        if SHELL_META_RE.search(p):
+            return None
+        try:
+            tokens = shlex.split(p)
+        except ValueError:
+            return None
+        res = _validate_install_command(tokens)
+        if res is None:
+            return None
+        managers.add(res[0])
+        out.append(shlex.join(res[1]))
+    return "RUN " + "".join(out).strip(), managers
+
+
+# The network stage must not run repository code. In a manifest-only stage the only repository
+# code npm/yarn/pnpm would run is the ROOT package.json's lifecycle scripts, so the harness strips
+# them before installing; dependency install scripts (registry code, e.g. native modules fetching
+# prebuilt binaries) still run, as they would in any install. The root hooks then run in the
+# offline stage, after the real source and package.json are copied.
+NODE_KEEP = ".proofpatch-package.json"  # the untouched manifest, restored in the offline stage
+NODE_STRIP_ROOT_SCRIPTS = (
+    "RUN node -e \"const fs=require('fs');if(fs.existsSync('package.json')){"
+    f"fs.copyFileSync('package.json','{NODE_KEEP}');"
+    "const p=JSON.parse(fs.readFileSync('package.json','utf8'));delete p.scripts;"
+    "fs.writeFileSync('package.json',JSON.stringify(p,null,2))}\"")
+# a Dockerfile that never re-copies package.json would otherwise keep the stripped one
+NODE_OFFLINE_HOOKS = (f"RUN if [ -f {NODE_KEEP} ]; then mv {NODE_KEEP} package.json; fi "
+                      "&& npm run --if-present preinstall && npm run --if-present install "
+                      "&& npm run --if-present postinstall && npm run --if-present prepare")
+
+
+def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | None = None) -> tuple[str, str] | None:
+    """Split a single-stage Dockerfile into (manifest-only dependency fetch, offline app build).
+
+    Only Dockerfiles that copy manifests and install dependencies BEFORE any repository source is
+    copied can be split; multi-stage Dockerfiles, COPY --from, installs after COPY . and any
+    non-install RUN in the network phase return None (they fall back to the build policy).
+    `root` (the build context) lets a copied `requirements/` directory be checked file by file.
+    The root package's lifecycle hooks are stripped from the network stage and run offline after
+    the copy;
+    CMD/ENTRYPOINT/EXPOSE declared before the split are kept and ARGs re-declared."""
+    instructions = _dockerfile_instructions(dockerfile)
+    froms = [i for i, x in enumerate(instructions) if x.upper().startswith("FROM ")]
+    if len(froms) != 1 or froms[0] != 0:
+        return None
+    source_idx = None
+    for i, ins in enumerate(instructions):
+        parts = ins.split()
+        cmd = parts[0].upper()
+        if cmd not in {"COPY", "ADD"}:
+            continue
+        flags = [p for p in parts[1:] if p.startswith("--")]
+        if any(f.startswith("--from") for f in flags):
+            return None
+        tokens = [p for p in parts[1:] if not p.startswith("--")]
+        if len(tokens) < 2:
+            continue
+        sources = tokens[:-1]
+        if any(not _is_manifest_source(s, root) for s in sources):
+            source_idx = i
+            break
+    if source_idx is None or source_idx == 0:
+        return None
+    prefix, rest = instructions[:source_idx], instructions[source_idx:]
+    deps_lines: list[str] = []
+    keep_meta: list[str] = []  # CMD/ENTRYPOINT/EXPOSE before the split: still the image's config
+    args_lines: list[str] = []  # ARGs are per-stage: re-declare them for the app stage
+    managers: set[str] = set()
+    for ins in prefix:
+        cmd = ins.split()[0].upper()
+        if cmd == "RUN":
+            hardened = _harden_install(ins)
+            if hardened is None:
+                return None
+            if hardened[1] & {"npm", "yarn", "pnpm"} and not managers & {"npm", "yarn", "pnpm"}:
+                deps_lines.append(NODE_STRIP_ROOT_SCRIPTS)
+            managers |= hardened[1]
+            deps_lines.append(hardened[0])
+        elif cmd == "ARG":
+            deps_lines.append(ins)
+            args_lines.append(ins)
+        elif cmd in {"FROM", "ENV", "WORKDIR", "COPY", "ADD", "LABEL"}:
+            deps_lines.append(ins)
+        elif cmd in {"CMD", "ENTRYPOINT", "EXPOSE"}:
+            keep_meta.append(ins)
+        else:
+            return None
+    if not managers:
+        return None
+    for ins in rest:
+        parts = ins.split()
+        cmd = parts[0].upper()
+        if cmd in {"COPY", "ADD"} and any(p.startswith("--from") for p in parts[1:] if p.startswith("--")):
+            return None
+        if cmd == "RUN" and NETWORK_INSTALL_RE.search(ins):
+            return None
+    rest = list(rest)
+    if managers & {"npm", "yarn", "pnpm"}:
+        # hooks need the copied source and must run as the install user (before any USER switch)
+        at = next((i for i, ins in enumerate(rest)
+                   if ins.split()[0].upper() not in {"COPY", "ADD", "ENV", "ARG", "WORKDIR", "LABEL"}), len(rest))
+        rest.insert(at, NODE_OFFLINE_HOOKS)
+    deps_df = "\n".join(deps_lines) + "\n"
+    app_df = "\n".join([f"FROM {deps_image}", *args_lines, *keep_meta, *rest]) + "\n"
+    return deps_df, app_df
+
+
+def python_split_dockerfile(root: Path, framework: str, deps_image: str) -> tuple[str, str] | None:
+    """Two-phase Dockerfile for a generated Python app: requirements/framework packages are fetched
+    from manifests only; the application source is copied and run in an offline build. pyproject
+    repos need the source to install and fall back to the build policy."""
+    entry = python_entry(root, framework)
+    if entry is None:
+        return None
+    app_dir = python_app_dir(root)
+    dep_dir = _manifest_app_dir(root) or app_dir
+    rel = app_dir.relative_to(root).as_posix()
+    prefix = f"{rel}/" if rel not in ("", ".") else ""
+    port = _guess_python_port(root, framework)
+    module, var = entry
+    env_line = "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp"
+    runner = (["python", "-m", "uvicorn", f"{module}:{var}", "--host", "0.0.0.0", "--port", str(port)]
+              if framework == "fastapi" else
+              ["python", "-m", "flask", "--app", f"{module}:{var}", "run", "--host", "0.0.0.0", "--port", str(port)])
+    req = dep_dir / "requirements.txt"
+    if req.is_file():
+        extra = " uvicorn" if framework == "fastapi" and not _requires(_read(req), "uvicorn") else ""
+        deps = ["FROM python:3.12-slim", env_line, "WORKDIR /deps"]
+        deps.append(f"COPY {req.relative_to(root).as_posix()} ./requirements.txt")
+        for extra_req in sorted(dep_dir.glob("requirements*.txt")):
+            if extra_req.name != "requirements.txt":
+                deps.append(f"COPY {extra_req.relative_to(root).as_posix()} ./{extra_req.name}")
+        req_dir = dep_dir / "requirements"
+        if req_dir.is_dir():
+            if not _requirements_dir_ok(req_dir):
+                return None  # a local package, not manifests: cannot isolate it from the network
+            src = req_dir.relative_to(root).as_posix()
+            deps.append(f"COPY {src} ./requirements")
+        deps.append(f"RUN pip install --no-cache-dir -r requirements.txt{extra}")
+        app = [f"FROM {deps_image}", env_line, f"WORKDIR /app{('/' + rel) if prefix else ''}",
+               "COPY . /app", "USER 65534:65534", "CMD " + json.dumps(runner)]
+        return "\n".join(deps) + "\n", "\n".join(app) + "\n"
+    if (dep_dir / "pyproject.toml").is_file():
+        return None  # pip install . needs the source; cannot isolate it from the network phase
+    pkgs = "fastapi uvicorn" if framework == "fastapi" else "flask"
+    deps = ["FROM python:3.12-slim", f"RUN pip install --no-cache-dir {pkgs}"]
+    app = [f"FROM {deps_image}", env_line, f"WORKDIR /app{('/' + rel) if prefix else ''}",
+           "COPY . /app", "USER 65534:65534", "CMD " + json.dumps(runner)]
+    return "\n".join(deps) + "\n", "\n".join(app) + "\n"
+
+
 def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
     """Known benchmark targets get a profile; anything else gets a generic Node profile, or a Python
     one when the pipeline found only Python candidates."""
@@ -498,12 +804,68 @@ class Sandbox:
         self.containers: list[str] = []
         self.build_log = ""
         self.env = spec.docker_env
+        self.build_s: float | None = None   # §14.1: sandbox build and startup timings
+        self.up_s: float | None = None
+        self.extra_images: list[str] = []   # temporary manifest-only dependency images
+        self.build_network_used: str | None = None  # None | dependency_fetch | full_build
+        self.build_policy = build_network_policy(remote=bool(spec.docker_env))
 
     def _d(self, *args: str, **kw) -> subprocess.CompletedProcess:
         return _docker(*args, env=self.env, **kw)
 
     # lifecycle -------------------------------------------------------------------------------
+    def _cleanup_extra_images(self) -> None:
+        for img in self.extra_images:
+            self._d("rmi", "-f", img, check=False)
+        self.extra_images.clear()
+
+    def _finish_build(self, t_build: float, log: str = "") -> None:
+        self.build_s = round(time.time() - t_build, 2)
+        if log:
+            self.build_log = log[-2000:]
+
+    def _copy_hint(self, log: str) -> str:
+        if "COPY failed" in log:
+            return (". The Dockerfile copies files that are outside the folder being built — a folder "
+                    "URL inside a monorepo often needs files from the repository root; try the "
+                    "repository root or a standalone app")
+        return ""
+
+    def _build_split(self, deps_df: str, app_df: str, t_build: float) -> None:
+        """Build the manifest-only dependency image (network allowed for the package registry,
+        repository lifecycle scripts disabled), then build the app image with --network none."""
+        deps_img = f"{self.image}-deps"
+        deps_path = self.src.parent / f"{self.src.name}.deps.Dockerfile"
+        app_path = self.src.parent / f"{self.src.name}.offline.Dockerfile"
+        deps_path.write_text(deps_df.replace(DEPS_PLACEHOLDER, deps_img))
+        app_path.write_text(app_df.replace(DEPS_PLACEHOLDER, deps_img))
+        self.extra_images.append(deps_img)
+        r1 = self._d("build", "-q", "--network", "default", "-f", str(deps_path), "-t", deps_img, str(self.src),
+                     timeout=600, check=False)
+        log1 = (r1.stdout + r1.stderr)[-1500:]
+        if r1.returncode != 0:
+            self._cleanup_extra_images()
+            self._finish_build(t_build, log1)
+            raise SandboxError(
+                "dependency fetch failed (manifest-only build; the app source was not copied into this "
+                f"stage): {log1[-400:]}. If the manifest needs local files (for example `-e .`), use a "
+                f"prepared target or set {BUILD_NETWORK_ENV}=allow to permit a full network build.")
+        self.build_network_used = "dependency_fetch"
+        r2 = self._d("build", "-q", "--network", "none", "-f", str(app_path), "-t", self.image, str(self.src),
+                     timeout=600, check=False)
+        log2 = (r2.stdout + r2.stderr)[-1500:]
+        self.build_log = (log1 + "\n" + log2)[-2000:]
+        self._cleanup_extra_images()
+        self._finish_build(t_build)
+        if r2.returncode != 0:
+            raise SandboxError(f"image build failed (offline app build){self._copy_hint(log2)}: {log2[-400:]}")
+
     def build(self) -> None:
+        t_build = time.time()
+        self.build_network_used = None
+        # policy is worker-side: the Docker CLI flag is sent to whichever daemon `self.env` points
+        # at (a throwaway remote sandbox defaults to allow; see build_network_policy)
+        self.build_policy = build_network_policy(remote=bool(self.env))
         pre = self.spec.prebuilt
         if pre:  # prepared target: no step of the repo's own Dockerfile runs
             df = self.src.parent / f"{self.src.name}.proofpatch.Dockerfile"
@@ -511,50 +873,97 @@ class Sandbox:
             df.write_text(f"FROM {pre['image']}\nCOPY --chown={chown} . {pre['workdir']}\n"
                           f"USER {pre['user']}\n")
             args = ["build", "-q", "--network", "none", "-f", str(df), "-t", self.image, str(self.src)]
-        elif OFFLINE_BUILD and not self.env:  # a throwaway remote sandbox may build anything
+            r = self._d(*args, timeout=600, check=False)
+            self.build_log = (r.stdout + r.stderr)[-2000:]
+            self._finish_build(t_build)
+            if r.returncode != 0:
+                hint = " (is this target prepared? run scripts/public_prepare.sh)"
+                raise SandboxError(f"image build failed{hint}: {self.build_log[-400:]}")
+            return
+        if OFFLINE_BUILD and not self.env:  # a throwaway remote sandbox may build anything
             raise SandboxError("this worker only builds prepared targets (see scripts/public_prepare.sh)")
+        own_path = self.src / "Dockerfile"
+        own_dockerfile = own_path.exists()
+        if own_dockerfile:
+            df_path = own_path
         else:
-            df_path = self.src / "Dockerfile"
-            if not df_path.exists():
-                df_path.write_text(default_dockerfile(self.src, self.spec.lang))
-            # Fail fast, before docker: a folder URL inside a monorepo often has a Dockerfile that
-            # copies files from the repository root (workspace lockfiles, packages/), which cannot
-            # exist in a build context made of this folder alone.
-            missing = missing_copy_sources(df_path.read_text(errors="replace"), self.src)
-            if missing:
-                raise SandboxError(
-                    "the Dockerfile copies files that are not in this folder: "
-                    + ", ".join(missing[:5])
-                    + ". A folder URL inside a monorepo usually needs files from the repository root; "
-                    "try the repository root or a standalone app")
-            args = ["build", "-q", "-t", self.image, str(self.src)]
-        r = self._d(*args, timeout=600, check=False)
-        self.build_log = (r.stdout + r.stderr)[-2000:]
-        if r.returncode != 0:
-            hint = " (is this target prepared? run scripts/public_prepare.sh)" if pre else ""
-            if not pre and "COPY failed" in self.build_log:
-                hint += (". The Dockerfile copies files that are outside the folder being built — a folder "
-                         "URL inside a monorepo often needs files from the repository root; try the "
-                         "repository root or a standalone app")
-            raise SandboxError(f"image build failed{hint}: {self.build_log[-400:]}")
+            # generated Dockerfiles live beside the source, never in it: a patched copy of the
+            # source must take the same (generated, splittable) path as the original
+            df_path = self.src.parent / f"{self.src.name}.generated.Dockerfile"
+            df_path.write_text(default_dockerfile(self.src, self.spec.lang))
+        text = df_path.read_text(errors="replace")
+        # Fail fast, before docker: a folder URL inside a monorepo often has a Dockerfile that
+        # copies files from the repository root (workspace lockfiles, packages/), which cannot
+        # exist in a build context made of this folder alone.
+        missing = missing_copy_sources(text, self.src)
+        if missing:
+            raise SandboxError(
+                "the Dockerfile copies files that are not in this folder: "
+                + ", ".join(missing[:5])
+                + ". A folder URL inside a monorepo usually needs files from the repository root; "
+                "try the repository root or a standalone app")
+        split = None
+        if not own_dockerfile and self.spec.lang == "python":
+            split = python_split_dockerfile(self.src, _py_framework(self.src) or "fastapi", DEPS_PLACEHOLDER)
+        else:
+            split = split_dockerfile_for_deps(text, DEPS_PLACEHOLDER, self.src)
+        if split is not None:
+            try:
+                self._build_split(split[0], split[1], t_build)
+                return
+            except SandboxError:
+                if self.build_policy != "allow":
+                    raise
+                # allow: the split could not build this target (e.g. `-e .` in requirements);
+                # fall through to the original Dockerfile with a full network build
+                self.build_network_used = None
+        # Not splittable: try a fully offline build first. Network is denied by default; an
+        # explicit SANDBOX_BUILD_NETWORK=allow opts into a full network build.
+        dfile = ["-f", str(df_path)]
+        r = self._d("build", "-q", "--network", "none", *dfile, "-t", self.image, str(self.src),
+                    timeout=600, check=False)
+        log = (r.stdout + r.stderr)[-2000:]
+        if r.returncode == 0:
+            self.build_log = log
+            self._finish_build(t_build)
+            return
+        if self.build_policy == "allow":
+            r2 = self._d("build", "-q", "--network", "default", *dfile, "-t", self.image, str(self.src),
+                         timeout=600, check=False)
+            self.build_log = (r2.stdout + r2.stderr)[-2000:]
+            self._finish_build(t_build)
+            if r2.returncode == 0:
+                self.build_network_used = "full_build"
+                return
+            raise SandboxError(f"image build failed{self._copy_hint(self.build_log)}: {self.build_log[-400:]}")
+        self.build_log = log
+        self._finish_build(t_build)
+        raise SandboxError(
+            "image build failed under the offline build policy (--network none): "
+            + (self._copy_hint(log) + ": " if self._copy_hint(log) else "")
+            + f"{log[-400:]}. This Dockerfile could not be split into a manifest-only dependency fetch and "
+            "an offline app build (for example a multi-stage Dockerfile or an install after COPY .). "
+            f"Use a prepared target or set {BUILD_NETWORK_ENV}=allow to permit a network build.")
 
     def up(self) -> "Sandbox":
+        t_up = time.time()
         self.build()
         self._d("network", "create", "--internal", self.net)
         for svc in self.spec.services:
             name = f"pp-{svc.name}-{self.id}"
             self._d("run", "-d", "--name", name, "--network", self.net, "--network-alias", svc.alias,
-                    *svc.args, svc.image)
+                    *svc.args, svc.image, *svc.cmd)
             self.containers.append(name)
             if svc.ready_cmd:
                 self._wait(lambda n=name, c=svc.ready_cmd: self._d("exec", n, *c, check=False, timeout=15).returncode == 0,
                            f"{svc.name} did not become ready")
         env = [a for k, v in self.spec.env.items() for a in ("-e", f"{k}={v}")]
         self._d("run", "-d", "--name", self.app, "--network", self.net, "--network-alias", "target",
-                "--memory", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp", *env,
-                self.image, *self.spec.cmd)
+                "--memory", "256m", "--memory-swap", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp:rw,size=64m",
+                *env, self.image, *self.spec.cmd)
         self.containers.append(self.app)
         self._wait_healthy()
+        self.up_s = round(time.time() - t_up, 2)
         return self
 
     def _wait_healthy(self) -> None:
@@ -567,6 +976,7 @@ class Sandbox:
             self._d("rm", "-f", c, check=False)
         self.containers.clear()
         self._d("network", "rm", self.net, check=False)
+        self._cleanup_extra_images()
         self._d("rmi", "-f", self.image, check=False)
 
     def __enter__(self) -> "Sandbox":
@@ -603,8 +1013,9 @@ class Sandbox:
     def _probe(self, plan: dict, timeout: int = PROBE_TIMEOUT_S) -> list[dict]:
         try:
             r = subprocess.run(
-                ["docker", "run", "--rm", "--network", self.net, "--memory", "128m", *HARDEN, "--read-only",
-                 "-e", "PLAN=" + json.dumps(plan), PROBE_IMG, "node", "-e", PROBE_JS],
+                ["docker", "run", "--rm", "--network", self.net, "--memory", "128m", "--memory-swap", "128m",
+                 *HARDEN, "--read-only", "--user", "1000:1000", "-e", "PLAN=" + json.dumps(plan),
+                 PROBE_IMG, "node", "-e", PROBE_JS],
                 capture_output=True, text=True, timeout=timeout, env={**os.environ, **self.env} if self.env else None)
         except subprocess.TimeoutExpired:
             return [{"error": f"probe timed out after {timeout}s"}]

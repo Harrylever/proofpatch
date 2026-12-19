@@ -213,7 +213,8 @@ def test_sandbox_build_writes_the_dockerfile_for_the_spec_language(tmp_path, mon
     (src / "ml" / "requirements.txt").write_text("fastapi\nuvicorn\n")
     (src / "ml" / "main.py").write_text(FASTAPI_MAIN)
     Sandbox(src, TargetSpec("x", 3000, lang="js"), tag="l1").build()
-    assert (src / "Dockerfile").read_text().startswith("FROM node:22-slim")
+    assert not (src / "Dockerfile").exists()
+    assert (tmp_path / "src.generated.Dockerfile").read_text().startswith("FROM node:22-slim")
 
 
 def test_python_dockerfile_ignores_comments_when_checking_for_uvicorn(tmp_path):

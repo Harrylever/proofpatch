@@ -14,9 +14,12 @@ from pathlib import Path
 
 from .benchmarks import score
 from .config import Settings
+from .dataflow import SCHEMA_VERSION
 from .detect import detect
+from .evidence import finding_state, verification_summary
 from .exploit import plan_only, prove
 from .ingest import IngestResult, collect_files, ingest, save_paste
+from .ir import build_ir
 from .mapper import map_repo
 from .nexus import Nexus, NexusError
 from .patch import patch_and_reprove
@@ -81,13 +84,74 @@ def finding_card(f: dict) -> dict:
             "exploitable": f["exploitable"], "parsed": f["parsed"], "vuln_type": f["vuln_type"],
             "reason": f["reason"], "tags": std if f["exploitable"] else None,
             "app": _app_of(p.get("route_file") or p["file"]),
-            "guards": p.get("guards") or [], "unresolved": p.get("unresolved") or []}
+            "guards": p.get("guards") or [], "unresolved": p.get("unresolved") or [],
+            # additive (v1.1): split confidence dimensions and taint certainty; old runs lack them
+            "confidence": {k: p.get(k) for k in ("discovery_confidence", "flow_confidence",
+                                                 "sink_confidence", "mitigation_confidence") if p.get(k)},
+            "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or ""}
 
 
 def model_row(row: dict) -> dict:
     keep = {k: row.get(k) for k in ("step", "model", "latency_s", "finish_reason", "error", "attempt")}
     keep["tokens"] = (row.get("usage") or {}).get("total_tokens")
     return {k: v for k, v in keep.items() if v is not None}
+
+
+def _new_metrics() -> dict:
+    """§14.1 instrumentation recorded with every run (additive to result.json)."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "phases_ms": {},
+        "mapper": {},
+        "model": {"calls": 0, "retries": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "sandbox": {},
+        "budgets": {"file_cap": False, "hop_cap_hits": 0, "analysis_partial": False},
+    }
+
+
+def _accumulate_model(metrics: dict, row: dict) -> None:
+    m = metrics["model"]
+    m["calls"] += 1
+    # a retry is a FOLLOW-UP request: Nexus logs a failure it will retry with attempt=1; a terminal
+    # error (HTTP 4xx, or the failure after the retry) makes no further request. A `*_retry` step
+    # is a new call made because the previous reply was unusable.
+    if ("error" in row and row.get("attempt") == 1) or str(row.get("step", "")).endswith("_retry"):
+        m["retries"] += 1
+    usage = row.get("usage") or {}
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        try:
+            m[k] += int(usage.get(k) or 0)
+        except (TypeError, ValueError):
+            pass
+
+
+def _annotate_evidence(result: dict, exploit_out: dict) -> None:
+    """Set execution_status / fix_status / evidence_state on each finding (additive, never a
+    verdict). The evidence state machine separates proven (marker) from judged (inconclusive) and
+    exploit_blocked from fix_verified."""
+    proven_id = (exploit_out.get("proven") or {}).get("finding_id")
+    proven_proof = (exploit_out.get("proven") or {}).get("proof")
+    tried = {t.get("finding_id"): t for t in exploit_out.get("tried") or []}
+    patch = exploit_out.get("patch") or {}
+    for f in result.get("findings", []):
+        p = f.get("path") or {}
+        fid = p.get("id")
+        tr = tried.get(fid)
+        marker_proven = fid == proven_id and proven_proof == "marker"
+        if marker_proven:  # a judged confirmation is never `proven` (it follows the inconclusive branch)
+            p["execution_status"] = "proven"
+            if patch.get("root_cause_verified"):
+                p["fix_status"] = "fix_verified"
+            elif patch and not patch.get("skipped"):
+                p["fix_status"] = "attempted"  # incl. original payload blocked without root-cause proof
+        elif fid in tried or fid == proven_id:
+            p["execution_status"] = "inconclusive"
+        else:
+            p.setdefault("execution_status", "not_attempted")
+        p.setdefault("fix_status", "not_attempted")
+        p["evidence_state"] = finding_state(p, tr, proven=marker_proven,
+                                            patch=patch if marker_proven else None)
+        f["evidence_state"] = p["evidence_state"]
 
 
 def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
@@ -102,29 +166,58 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         raise ValueError(f"mode must be one of {MODES}")
     run_dir = run_dir or settings.runs_dir / time.strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
+    metrics = _new_metrics()
     nexus = nexus or Nexus(settings, log_path=run_dir / "routing.jsonl")
-    nexus.on_call = lambda row: emit("model", **model_row(row))
+
+    def on_model(row: dict) -> None:
+        _accumulate_model(metrics, row)
+        emit("model", **model_row(row))
+
+    nexus.on_call = on_model
     source = label or (src if code is None else "pasted code")
 
     emit("step", step="ingest", status="start", source=source)
+    t_phase = time.perf_counter()
     ing: IngestResult = (collect_files(save_paste(code, run_dir / "work"), settings.max_files) if code is not None
                          else ingest(src, run_dir / "work", settings.max_files))
     # identify the stack (no model calls); pasted code has no manifest, so it is never stopped here
     stack = detect(ing.root) if code is None else {"apps": [], "supported": True, "message": "pasted code"}
+    metrics["phases_ms"]["ingest"] = round((time.perf_counter() - t_phase) * 1000, 2)
+    metrics["budgets"]["file_cap"] = bool(ing.truncated)
+    metrics["budgets"]["max_files"] = settings.max_files
     emit("step", step="ingest", status="done", files=len(ing.files), truncated=ing.truncated, stack=stack)
 
     emit("step", step="map", status="start")
-    paths = map_repo(ing.root, ing.files)
+    t_phase = time.perf_counter()
+    paths = map_repo(ing.root, ing.files, stats=metrics["mapper"])
+    metrics["phases_ms"]["map"] = round((time.perf_counter() - t_phase) * 1000, 2)
+    metrics["budgets"]["hop_cap_hits"] = metrics["mapper"].get("hop_cap_hits", 0)
+    metrics["budgets"]["partial_functions"] = metrics["mapper"].get("analysis_partial_functions", 0)
+    metrics["budgets"]["analysis_budget_exhausted"] = bool(metrics["mapper"].get("analysis_budget_exhausted"))
+    metrics["budgets"]["hop_truncated_routes"] = metrics["mapper"].get("hop_truncated_routes", 0)
+    metrics["budgets"]["call_depth_hits"] = metrics["mapper"].get("call_depth_hits", 0)
+    metrics["budgets"]["context_cap_hits"] = metrics["mapper"].get("context_cap_hits", 0)
+    metrics["budgets"]["call_edge_cap_hits"] = metrics["mapper"].get("call_edge_cap_hits", 0)
+    metrics["budgets"]["analysis_partial"] = any(
+        metrics["budgets"].get(k, 0) > 0 for k in (
+            "hop_cap_hits", "partial_functions", "hop_truncated_routes", "call_depth_hits",
+            "context_cap_hits", "call_edge_cap_hits"))
     if not stack["supported"] and not paths:
         # nothing proofpatch maps: say so plainly instead of a misleading "nothing to prove"
         emit("step", step="map", status="skipped", reason=stack["message"])
         for s in ("triage", "exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason=stack["message"])
-        result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
-                  "candidates": 0, "triaged": 0, "findings": [], "run_dir": str(run_dir), "stack": stack,
-                  "unsupported": stack["message"]}
+        metrics["phases_ms"]["triage"] = metrics["phases_ms"]["exploit"] = metrics["phases_ms"]["patch"] = 0.0
+        result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
+                  "truncated": ing.truncated, "candidates": 0, "triaged": 0, "findings": [],
+                  "run_dir": str(run_dir), "stack": stack, "unsupported": stack["message"], "metrics": metrics}
+        result["verification"] = verification_summary(None)
+        result["ir"] = build_ir([], source_label=source, files=len(ing.files), truncated=ing.truncated,
+                                stack=stack, findings=[], exploit={}, metrics=metrics)
         emit("step", step="report", status="start")
+        t_phase = time.perf_counter()
         report = build_report(result, nexus)  # nothing proven, so no model call
+        metrics["phases_ms"]["report"] = round((time.perf_counter() - t_phase) * 1000, 2)
         report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n"
         write_report_files(run_dir, report)
         result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
@@ -139,12 +232,15 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
          routes=sorted({f"{p.method} {p.route}" for p in paths}), warning=stack.get("warning"))
 
     emit("step", step="triage", status="start", limit=settings.max_triage)
+    t_phase = time.perf_counter()
     ranked = triage(paths, nexus, settings.max_triage) if paths else []
+    metrics["phases_ms"]["triage"] = round((time.perf_counter() - t_phase) * 1000, 2)
     emit("step", step="triage", status="done", findings=[finding_card(f) for f in ranked])
 
-    result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
-              "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir),
-              "stack": stack}
+    result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
+              "truncated": ing.truncated, "candidates": len(paths), "triaged": len(ranked),
+              "findings": ranked, "run_dir": str(run_dir), "stack": stack, "metrics": metrics}
+    t_phase = time.perf_counter()
     if exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
                                          settings.runs_dir / "remote_sandboxes.json", candidates=len(paths),
@@ -155,11 +251,25 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     else:
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason="not requested")
+    metrics["phases_ms"]["exploit"] = round((time.perf_counter() - t_phase) * 1000, 2)
+    _annotate_evidence(result, result.get("exploit") or {})
+    if result.get("exploit"):
+        sbx = result["exploit"].get("sandbox") or {}
+        if sbx.get("timings_s"):
+            metrics["sandbox"] = sbx["timings_s"]
+    proven_id = ((result.get("exploit") or {}).get("proven") or {}).get("finding_id")
+    patch_rec = (result.get("exploit") or {}).get("patch") if proven_id else None
+    result["verification"] = verification_summary(patch_rec)
+    result["ir"] = build_ir(paths, source_label=source, files=len(ing.files), truncated=ing.truncated,
+                            stack=stack, findings=result.get("findings") or [],
+                            exploit=result.get("exploit"), metrics=metrics)
 
     if _is_nodegoat(ing.root):  # score the run against NodeGoat's documented flaws
         result["benchmark"] = score(result)
     emit("step", step="report", status="start")
+    t_phase = time.perf_counter()
     report = build_report(result, nexus)
+    metrics["phases_ms"]["report"] = round((time.perf_counter() - t_phase) * 1000, 2)
     if stack.get("apps"):
         report["markdown"] += f"\n\n## Stack\n\n{stack.get('warning') or stack['message']}\n"
     if bm := result.get("benchmark"):
@@ -177,6 +287,30 @@ def write_report_files(run_dir: Path, report: dict) -> None:
     (run_dir / "report.md").write_text(report["markdown"])
     if report.get("agent_prompt"):
         (run_dir / "fix-prompt.md").write_text(report["agent_prompt"])
+
+
+def _related_routes(findings: list[dict], proven_path: dict) -> list[dict]:
+    """Other mapped routes that share the proven finding's handler file or sink file (same root
+    cause / same handler). Tested for reachability after the patch."""
+    sink_file = (proven_path.get("sink") or {}).get("file") or ""
+    handler_file = proven_path.get("file") or ""
+    seen: set[tuple[str, str]] = set()
+    out: list[dict] = []
+    for f in findings:
+        p = f.get("path") or {}
+        if p.get("id") == proven_path.get("id"):
+            continue
+        sf = (p.get("sink") or {}).get("file") or ""
+        hf = p.get("file") or ""
+        if not ((sink_file and sf == sink_file) or (handler_file and hf == handler_file)):
+            continue
+        key = (p.get("method", ""), p.get("route", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"method": p.get("method", "GET"), "route": p.get("route", "/"),
+                    "file": hf, "sink_file": sf, "kind": (p.get("sink") or {}).get("kind", "")})
+    return out
 
 
 def _nothing_to_prove(candidates: int | None) -> str:
@@ -230,11 +364,13 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]
                    and (py_only or f["path"].get("lang") != "python")]
     targets = exploitable if all_findings else exploitable[:top]
-    out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": []}
+    out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": [],
+                 "error_kind": None, "failure_kind": None}
     if not py_only and any(f["parsed"] and f["exploitable"] and f["path"].get("lang") == "python" for f in ranked):
         out["note"] = MIXED_PYTHON_NOTE
     if not targets:
         out["error"] = out.get("note") or _nothing_to_prove(candidates)
+        out["error_kind"] = "no_targets"
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason=out["error"])
         return out
@@ -252,6 +388,11 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
         # the proof step, and the steps that never ran get marked skipped rather than left blank.
         step = "verify"
         with host as docker_env, Sandbox(src, _on(spec, docker_env)) as sb:
+            build_s, up_s = getattr(sb, "build_s", None), getattr(sb, "up_s", None)
+            if build_s is not None or up_s is not None:
+                out["sandbox"]["timings_s"] = {"build": build_s, "up": up_s}
+            if getattr(sb, "build_network_used", None) is not None:
+                out["sandbox"]["build_network_used"] = sb.build_network_used
             emit("step", step="verify", status="start", note="target is up in the sandbox")
             for f in targets:
                 rec = prove(f, sb, nexus, src, ing.files, emit=emit)
@@ -278,16 +419,24 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
             else:
                 emit("step", step="patch", status="start")
                 f = next(f for f in targets if f["path"]["id"] == out["proven"]["finding_id"])
-                out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work", emit=emit)
+                related = _related_routes(ranked, f["path"])
+                out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work",
+                                                 emit=emit, related_routes=related)
                 emit("step", step="patch", status="done", fixed=out["patch"]["fixed"], diff=out["patch"].get("diff"),
                      explanation=out["patch"].get("explanation"))
                 done_steps.add("patch")
     except (SandboxError, NexusError, RemoteError) as e:  # recorded, so the run file and report are still written
         out["error"] = f"{type(e).__name__}: {e}"
+        out["error_kind"] = "sandbox" if isinstance(e, (SandboxError, RemoteError)) else "model"
         emit("step", step=step, status="error", error=out["error"])
         why = "sandbox build failed" if "image build failed" in out["error"] or "not in this folder" in out["error"] \
             else "the sandbox failed before this step"
         for s in ("exploit", "verify", "patch"):
             if s != step and s not in done_steps:
                 emit("step", step=s, status="skipped", reason=why)
+    if not out["proven"] and out["tried"]:
+        kinds = {t.get("failure_kind") for t in out["tried"]}
+        ran = kinds - {"no_attempt_executed"}
+        out["failure_kind"] = ("no_attempt_executed" if not ran
+                               else "sandbox" if ran == {"sandbox"} else "exploit_not_proven")
     return out

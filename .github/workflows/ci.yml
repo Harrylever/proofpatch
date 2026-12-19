@@ -21,6 +21,10 @@ jobs:
           python-version: "3.13"
       - name: Run the backend tests
         run: cd backend && uv sync --frozen && uv run pytest -q
+      - name: Check the mapping performance gate
+        # §14.1 perf regression gate: mapping time and candidate counts against tests/perf_baseline.json.
+        # NodeGoat and immich are compared when checked out under workdir/ (skipped in CI).
+        run: cd backend && uv run python ../scripts/perf_baseline.py --check
 
   frontend:
     runs-on: ubuntu-latest

@@ -105,6 +105,8 @@ Setup on the worker:
 
 `scripts/railway_worker.sh` starts the worker with these when `/root/.railway_token` exists.
 
+**Docker build network policy:** the policy is evaluated in the worker process and sent as `--network` to whichever Docker daemon the worker drives — the throwaway Railway sandbox itself does not need to be created with `SANDBOX_BUILD_NETWORK` and runs only the Docker daemon plus `dockbridge.py`. Local/worker builds default to `deny` (a manifest-only dependency fetch may reach the registry; the app image builds with `--network none`). Because a throwaway remote sandbox exists specifically to build an arbitrary repo's own Dockerfile, the worker defaults to `allow` when `REMOTE_SANDBOX=1` (set `SANDBOX_BUILD_NETWORK=deny` in the worker environment to forbid full network builds even there). The deploy workflow writes the `SANDBOX_BUILD_NETWORK` repository variable (default `allow`, values `allow|deny`) to `/root/.sandbox_build_network`, and `railway_worker.sh` exports it into the worker; for a manual setup write the same file or export the variable before starting uvicorn. The mode used is recorded as `build_network_used` (`dependency_fetch` or `full_build`) in the run's sandbox record.
+
 **The risk to weigh:** strangers' repos run their own build steps with internet access on your Railway account, on a throwaway VM. The caps on sandbox runs per visitor and per day (`FULL_RUNS_PER_HOUR`, `FULL_RUNS_PER_DAY`) and `RUN_TIMEOUT_S` bound the cost. A spending limit on the Railway workspace is a sensible second guard.
 
 ## Check it

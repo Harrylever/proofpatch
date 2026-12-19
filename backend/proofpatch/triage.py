@@ -2,8 +2,19 @@
 import json
 import re
 
+from .dataflow import render_provenance
 from .mapper import Path_, group_paths, rank_paths
 from .nexus import Nexus
+
+SNIPPET_BUDGET = 3000  # total characters for static evidence + handler code in the triage prompt
+PROVENANCE_BUDGET = 1100
+MIN_CODE = 900          # handler code always keeps at least this much of the shared budget
+EVIDENCE_BUDGET = SNIPPET_BUDGET - MIN_CODE
+LINE_CAP = 400          # any single evidence line (legacy trace, dependency list, reasons)
+
+
+def _cap(text: str, limit: int = LINE_CAP) -> str:
+    return text if len(text) <= limit else text[:limit - 15] + " ...(truncated)"
 
 SYSTEM = (
     "You are a code security triager. Given one web route handler and a candidate "
@@ -16,22 +27,62 @@ SYSTEM = (
 
 
 def _prompt(p: Path_) -> str:
+    """Triage prompt. Mapper output is presented as *facts from static analysis* (with separate
+    confidence dimensions and structured provenance), not as a verdict; the model decides. The
+    provenance block and handler code share the 3000-character snippet budget so the deciding
+    code is never pushed out entirely."""
+    sink = p.sink
+    certainty = getattr(sink, "taint_certainty", "") or ("tainted" if sink.tainted else "untainted")
+    sink_conf = getattr(sink, "sink_confidence", "") or "unresolved"
+    rule = getattr(sink, "rule", "")
+    steps = getattr(sink, "provenance", None) or getattr(p, "provenance", None) or []
+    evidence: list[str] = ["Static analysis evidence (facts from the mapper, not a verdict):"]
+    evidence.append(_cap(
+        f"- dataflow: {certainty}" + (f"; mapper trace: {sink.trace}" if sink.trace else "")
+        + (f"; flow confidence: {getattr(p, 'flow_confidence', '')}" if getattr(p, "flow_confidence", "") else "")))
+    evidence.append(f"- argument built dynamically (concatenation/interpolation): {sink.dynamic}")
+    evidence.append(f"- sink confidence: {sink_conf}" + (f" ({rule})" if rule else ""))
+    mit = getattr(p, "mitigation_confidence", "")
+    if mit:
+        evidence.append(f"- mitigation confidence: {mit}")
+    partial_reasons = getattr(p, "partial_reasons", None) or getattr(sink, "partial_reasons", None) or []
+    if getattr(p, "analysis_partial", False) or getattr(sink, "analysis_partial", False) or partial_reasons:
+        evidence.append(_cap("- analysis incomplete (partially analysed): "
+                             + ("; ".join(partial_reasons) if partial_reasons else "convergence budget reached")))
+    for m in getattr(p, "mitigations", None) or []:
+        evidence.append(_cap(f"- control fact: {m.get('kind')} (confidence {m.get('confidence')}): "
+                             f"{m.get('detail', '')}"))
+    deps = getattr(p, "dependencies", None) or []
+    if deps:
+        evidence.append(_cap("- FastAPI dependencies (facts, not sanitization): " + "; ".join(
+            f"{d.get('dependency')} -> {d.get('kind')}"
+            + ("" if d.get("resolved", True) else " (unresolved)")
+            + (f" for parameter {d.get('parameter')}" if d.get("parameter") else " (route-level)")
+            for d in deps)))
+    # the WHOLE evidence section is bounded, leaving at least MIN_CODE for the handler code
+    room = EVIDENCE_BUDGET - len("\n".join(evidence)) - len("\nProvenance steps:\n")
+    rendered = render_provenance(steps, max_chars=min(PROVENANCE_BUDGET, room)) if room > 80 else ""
+    if rendered:
+        evidence.append("Provenance steps:")
+        evidence.append(rendered)
+    evidence_block = "\n".join(evidence)
+    if len(evidence_block) > EVIDENCE_BUDGET:
+        evidence_block = evidence_block[:EVIDENCE_BUDGET - 25] + "\n...(evidence truncated)"
+    code_budget = SNIPPET_BUDGET - len(evidence_block)
     return (
         f"Route: {p.method} {p.route} ({p.file}, handler at line {p.handler_line})"
         f"{'; only registered when ' + p.condition if p.condition else ''}"
         f"{'; route discovery confidence: low' if p.confidence == 'low' else ''}"
         f"{'; guarded by ' + ', '.join(p.guards) if p.guards else ''}\n"
         f"User input: {', '.join(s.expr for s in p.sources)}\n"
-        f"Risky call: {p.sink.kind} via {p.sink.call} at {p.sink.file or p.file}:"
-        f"{','.join(map(str, p.lines)) if len(p.lines) > 1 else p.sink.line}"
-        f"{' (reached through ' + p.via + ')' if p.via else ''}; "
-        f"builds argument dynamically: {p.sink.dynamic}; "
-        f"request input reaches it: {p.sink.tainted}"
-        f"{'; trace: ' + p.sink.trace if p.sink.trace else ''}"
+        f"Risky call: {sink.kind} via {sink.call} at {sink.file or p.file}:"
+        f"{','.join(map(str, p.lines)) if len(p.lines) > 1 else sink.line}"
+        f"{' (reached through ' + p.via + ')' if p.via else ''}\n"
+        + evidence_block
         + (f"\nCalls whose bodies were not available (the deciding code was not shown): "
-           f"{', '.join(p.unresolved)}. Treat their effect as unknown; do not assume input reaches "
+           f"{_cap(', '.join(p.unresolved), 300)}. Treat their effect as unknown; do not assume input reaches "
            "the risky call unsanitised." if p.unresolved else "")
-        + f"\n\nHandler code:\n{p.snippet[:3000]}"
+        + f"\n\nHandler code:\n{p.snippet[:code_budget]}"
     )
 
 
@@ -87,7 +138,9 @@ def triage(paths: list[Path_], nexus: Nexus, limit: int = 15, effort: str | None
             v = parse_verdict(nexus.chat("triage_retry", SYSTEM + STRICT, prompt, max_tokens=3000, reasoning_effort=effort))
         if p.unresolved and v["parsed"]:
             v["score"] = min(v["score"], 7)  # the deciding service body was never shown
-        results.append({"path": p.to_dict() | {"snippet": None}, **v, "retried": retried})
+        pdict = p.to_dict() | {"snippet": None}
+        results.append({"path": pdict, "fingerprint": pdict.get("fingerprint") or p.fingerprint, **v,
+                        "retried": retried})
     # scored findings first by exploitability and score; unscored ones after, never mixed in as "unlikely"
     results.sort(key=lambda r: (r["parsed"], r["exploitable"], r["score"]), reverse=True)
     return results

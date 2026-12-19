@@ -103,3 +103,16 @@ def test_benchmark_goes_into_the_report_and_the_gallery_summary():
     assert "## Benchmark: OWASP NodeGoat" in md and "| Server-side JavaScript injection (eval) |" in md
     res = {"source": "s", "files": 1, "findings": [], "exploit": {}, "benchmark": bm}
     assert summarize(res)["benchmark"].startswith("1 of 2 in-scope")
+
+
+def test_fixture_scoring_matches_independently_of_expectation_order():
+    from types import SimpleNamespace as NS
+    from proofpatch.benchmarks import score_case
+    def path(line):
+        return NS(method="GET", route="/x", sink=NS(kind="sql", tainted=True, taint_certainty="tainted", line=line))
+    paths = [path(10), path(20)]
+    broad = {"route": "GET /x", "kind": "sql"}
+    specific = {"route": "GET /x", "kind": "sql", "line": 10}
+    for expected in ([broad, specific], [specific, broad]):
+        s = score_case(paths, expected)
+        assert (s["matched"], s["missed"], s["extra"]) == (2, [], 0), expected
