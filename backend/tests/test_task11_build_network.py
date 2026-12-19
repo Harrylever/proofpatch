@@ -180,3 +180,66 @@ def test_prepared_target_build_remains_fully_offline(tmp_path, monkeypatch):
     b = builds(calls)
     assert len(b) == 1 and b[0][0][b[0][0].index("--network") + 1] == "none"
     assert sb.build_network_used is None
+
+
+# ---------- throwaway remote sandboxes and policy propagation ----------
+
+def test_policy_defaults_deny_locally_and_allow_for_remote_throwaway_hosts(monkeypatch):
+    monkeypatch.delenv(sandbox.BUILD_NETWORK_ENV, raising=False)
+    assert build_network_policy() == "deny"
+    assert build_network_policy(remote=True) == "allow"  # throwaway host builds arbitrary repos
+    monkeypatch.setenv(sandbox.BUILD_NETWORK_ENV, "deny")
+    assert build_network_policy(remote=True) == "deny"   # explicit worker setting wins
+    monkeypatch.setenv(sandbox.BUILD_NETWORK_ENV, "allow")
+    assert build_network_policy() == "allow"
+
+
+def test_remote_throwaway_build_allows_full_network_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv(sandbox.BUILD_NETWORK_ENV, raising=False)
+    (tmp_path / "Dockerfile").write_text("FROM node:22-slim\nCOPY . .\nRUN npm install\nCMD ['node','server.js']\n")
+    calls = capture(monkeypatch, lambda a, k: fake(rc=1, stderr="offline") if "--network" in a and a[a.index("--network") + 1] == "none" else fake())
+    spec = TargetSpec("remote", 3000, docker_env={"DOCKER_HOST": "tcp://[fd00::1]:2375"})
+    sb = Sandbox(tmp_path, spec, tag="r1")
+    sb.build()
+    b = builds(calls)
+    assert len(b) == 2 and b[1][0][b[1][0].index("--network") + 1] == "bridge"
+    assert sb.build_network_used == "full_build" and sb.build_policy == "allow"
+
+
+def test_remote_throwaway_respects_explicit_worker_deny(tmp_path, monkeypatch):
+    monkeypatch.setenv(sandbox.BUILD_NETWORK_ENV, "deny")
+    (tmp_path / "Dockerfile").write_text("FROM node:22-slim\nCOPY . .\nRUN npm install\n")
+    calls = capture(monkeypatch, lambda a, k: fake(rc=1, stderr="offline fail"))
+    spec = TargetSpec("remote", 3000, docker_env={"DOCKER_HOST": "tcp://[fd00::1]:2375"})
+    sb = Sandbox(tmp_path, spec, tag="r2")
+    with pytest.raises(SandboxError, match="offline build policy"):
+        sb.build()
+    b = builds(calls)
+    assert len(b) == 1 and b[0][0][b[0][0].index("--network") + 1] == "none"
+
+
+def test_remote_throwaway_still_uses_manifest_only_fetch_for_simple_dockerfiles(tmp_path, monkeypatch):
+    monkeypatch.delenv(sandbox.BUILD_NETWORK_ENV, raising=False)
+    src = tmp_path / "src"
+    shutil.copytree(TARGETS / "vuln-express", src)
+    calls = capture(monkeypatch)
+    spec = TargetSpec("demo", 3000, docker_env={"DOCKER_HOST": "tcp://[fd00::1]:2375"})
+    sb = Sandbox(src, spec, tag="r3")
+    sb.build()
+    b = builds(calls)
+    assert len(b) == 2
+    assert b[0][0][b[0][0].index("--network") + 1] == "bridge"
+    assert b[1][0][b[1][0].index("--network") + 1] == "none"
+    assert sb.build_network_used == "dependency_fetch"
+
+
+def test_worker_script_and_deploy_workflow_propagate_the_build_network_policy():
+    root = Path(__file__).resolve().parents[2]
+    script = (root / "scripts" / "railway_worker.sh").read_text()
+    assert "/root/.sandbox_build_network" in script
+    assert 'SANDBOX_BUILD_NETWORK="${SANDBOX_BUILD_NETWORK:-allow}"' in script
+    assert 'REMOTE_SANDBOX:-0' in script
+    workflow = (root / ".github" / "workflows" / "deploy-worker.yml").read_text()
+    assert "SANDBOX_BUILD_NETWORK: ${{ vars.SANDBOX_BUILD_NETWORK || 'allow' }}" in workflow
+    assert "/root/.sandbox_build_network" in workflow
+    assert "allow|deny" in workflow

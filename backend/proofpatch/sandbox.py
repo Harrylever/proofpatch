@@ -418,12 +418,17 @@ NETWORK_INSTALL_RE = re.compile(
     r"apt-get\s+(?:update|install)|apk\s+add)\b")
 
 
-def build_network_policy() -> str:
-    """'deny' (default): no Docker build gets general network access; only a manifest-only
-    dependency-fetch stage may reach a package registry. 'allow': explicit opt-in
-    (SANDBOX_BUILD_NETWORK=allow) for Dockerfiles that cannot be split."""
-    v = os.environ.get(BUILD_NETWORK_ENV, "deny").strip().lower()
-    return "allow" if v in {"allow", "1", "true", "yes"} else "deny"
+def build_network_policy(remote: bool = False) -> str:
+    """Build network policy, evaluated in the worker that drives Docker (not inside the build
+    container): `SANDBOX_BUILD_NETWORK` explicitly set to allow/deny always wins. When unset,
+    local/worker builds default to 'deny' (only a manifest-only dependency-fetch stage may reach a
+    package registry); a throwaway remote Docker host (`remote=True`, REMOTE_SANDBOX) defaults to
+    'allow' because it exists solely to build an arbitrary repo's own Dockerfile and is destroyed
+    after the run. Set SANDBOX_BUILD_NETWORK=deny on the worker to forbid even those."""
+    v = os.environ.get(BUILD_NETWORK_ENV)
+    if v is not None and v.strip():
+        return "allow" if v.strip().lower() in {"allow", "1", "true", "yes"} else "deny"
+    return "allow" if remote else "deny"
 
 
 def _dockerfile_instructions(text: str) -> list[str]:
@@ -685,7 +690,7 @@ class Sandbox:
         self.up_s: float | None = None
         self.extra_images: list[str] = []   # temporary manifest-only dependency images
         self.build_network_used: str | None = None  # None | dependency_fetch | full_build
-        self.build_policy = build_network_policy()
+        self.build_policy = build_network_policy(remote=bool(spec.docker_env))
 
     def _d(self, *args: str, **kw) -> subprocess.CompletedProcess:
         return _docker(*args, env=self.env, **kw)
@@ -740,7 +745,9 @@ class Sandbox:
     def build(self) -> None:
         t_build = time.time()
         self.build_network_used = None
-        self.build_policy = build_network_policy()
+        # policy is worker-side: the Docker CLI flag is sent to whichever daemon `self.env` points
+        # at (a throwaway remote sandbox defaults to allow; see build_network_policy)
+        self.build_policy = build_network_policy(remote=bool(self.env))
         pre = self.spec.prebuilt
         if pre:  # prepared target: no step of the repo's own Dockerfile runs
             df = self.src.parent / f"{self.src.name}.proofpatch.Dockerfile"
