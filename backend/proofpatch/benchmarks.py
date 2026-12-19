@@ -123,28 +123,36 @@ def score_case(paths, expected: list[dict]) -> dict:
     An expected flow is matched by a reported path with the same route and sink kind and, when
     given, the same tainted flag / taint certainty / line. Reported paths that match nothing are
     false positives; expected flows that match nothing are false negatives."""
-    used: set[int] = set()
-    matched, missed = 0, []
-    for exp in expected:
-        hit = None
-        for i, p in enumerate(paths):
-            if i in used:
+    def compatible(exp: dict, p) -> bool:
+        if f"{p.method} {p.route}" != exp["route"] or p.sink.kind != exp["kind"]:
+            return False
+        if "tainted" in exp and bool(p.sink.tainted) != bool(exp["tainted"]):
+            return False
+        if "certainty" in exp and (p.sink.taint_certainty or "untainted") != exp["certainty"]:
+            return False
+        return "line" not in exp or p.sink.line == exp["line"]
+
+    # maximum bipartite matching (augmenting paths): a broad expectation may take any compatible
+    # record, but never one a more specific expectation needs, whatever the expectation order
+    options = [[i for i, p in enumerate(paths) if compatible(exp, p)] for exp in expected]
+    owner: dict[int, int] = {}  # path index -> expectation index
+
+    def augment(e: int, seen: set) -> bool:
+        for i in options[e]:
+            if i in seen:
                 continue
-            if f"{p.method} {p.route}" != exp["route"] or p.sink.kind != exp["kind"]:
-                continue
-            if "tainted" in exp and bool(p.sink.tainted) != bool(exp["tainted"]):
-                continue
-            if "certainty" in exp and (p.sink.taint_certainty or "untainted") != exp["certainty"]:
-                continue
-            if "line" in exp and p.sink.line != exp["line"]:
-                continue
-            hit = i
-            break
-        if hit is None:
-            missed.append(exp)
-        else:
-            used.add(hit)
-            matched += 1
+            seen.add(i)
+            if i not in owner or augment(owner[i], seen):
+                owner[i] = e
+                return True
+        return False
+
+    for e in range(len(expected)):
+        augment(e, set())
+    used = set(owner)
+    matched_exps = set(owner.values())
+    matched = len(matched_exps)
+    missed = [exp for e, exp in enumerate(expected) if e not in matched_exps]
     extra = [p for i, p in enumerate(paths) if i not in used]
     return {"matched": matched, "expected": len(expected), "missed": missed, "extra": len(extra),
             "reported": len(paths)}

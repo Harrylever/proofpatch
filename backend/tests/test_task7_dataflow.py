@@ -26,7 +26,7 @@ def handler(request: Request):
     v = 'safe'
     for i in range(2):
         conn.execute(v)
-        v = request.args.get('v')
+        v = request.query_params.get('v')
 """
 
 
@@ -69,7 +69,7 @@ def test_python_non_convergence_marks_partial_analysis_visibly(monkeypatch):
     code = ("import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\n"
             "conn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n"
             "    v = 'safe'\n    for i in range(2):\n        q = 'SELECT ' + v\n        conn.execute(q)\n"
-            "        v = request.args.get('v')\n")
+            "        v = request.query_params.get('v')\n")
     paths = map_python({"main.py": code.encode()}, stats=stats)
     assert paths and paths[0].analysis_partial and any("did not converge" in r for r in paths[0].partial_reasons)
     assert stats["analysis_partial_functions"] == 1
@@ -89,7 +89,7 @@ def test_analysis_budget_exhaustion_is_recorded_for_both_mappers(monkeypatch):
     monkeypatch.setattr(pymapper, "ANALYSIS_BUDGET", 10)
     py = ("import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\n"
           "conn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n"
-          "    v = request.args.get('v')\n    conn.execute(v)\n    for i in range(3):\n        v = v + 'x'\n")
+          "    v = request.query_params.get('v')\n    conn.execute(v)\n    for i in range(3):\n        v = v + 'x'\n")
     pstats: dict = {}
     pps = map_python({"main.py": py.encode()}, stats=pstats)
     assert pstats["analysis_budget_exhausted"] is True and pstats["analysis_partial_functions"] >= 1

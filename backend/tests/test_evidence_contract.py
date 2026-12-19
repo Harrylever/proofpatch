@@ -116,3 +116,17 @@ def test_rank_order_is_stable_for_grouped_paths():
     ranked = rank_paths(group_paths([p1, p2]))
     assert [(p.route, p.sink.tainted, p.sink.dynamic) for p in ranked] == [("/login", True, True),
                                                                           ("/y", True, True)]
+
+
+def test_oversized_evidence_never_pushes_the_handler_code_out():
+    from proofpatch.triage import MIN_CODE
+    p = _path()
+    p.snippet = "const filler = 1; // handler body\n" * 1000
+    p.sink.trace = "req.query.q (a.js:1) -> " * 400                 # legacy trace, huge
+    p.dependencies = [{"dependency": f"dep_{i}", "kind": "auth", "resolved": True} for i in range(300)]
+    p.partial_reasons = ["reason " * 50] * 20
+    prompt = _prompt(p)
+    evidence = prompt.split("Static analysis evidence", 1)[1].split("\n\nHandler code:\n", 1)[0]
+    code = prompt.split("Handler code:\n", 1)[1]
+    assert len(evidence) + len(code) <= SNIPPET_BUDGET + len("Static analysis evidence")
+    assert len(code) >= MIN_CODE and "handler body" in code

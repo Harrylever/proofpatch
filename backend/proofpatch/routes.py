@@ -230,8 +230,12 @@ class _Syms:
                         continue
                     exported = _text(al or nm)
                     if spec is not None:
-                        self.exports[exported] = ("reexport", spec, _text(nm),
-                                                  "default" if exported == "default" else "named")
+                        # the barrel's lookup key is the alias; what to look up in the SOURCE module is
+                        # its own name: `export { register as default }` reads `register`, and
+                        # `export { default as foo }` reads the source's default export
+                        source_name = _text(nm)
+                        self.exports[exported] = ("reexport", spec, source_name,
+                                                  "default" if source_name == "default" else "named")
                     else:
                         self.exports[exported] = _text(nm)
 
@@ -416,8 +420,9 @@ class Discovery:
         self.served: set[str] = set()
         self.nest: list[FoundRoute] = []   # NestJS routes, paths before the global prefix
         self.nest_prefix = ""               # app.setGlobalPrefix('...')
-        self.nest_version_uri = False       # app.enableVersioning({ type: VersioningType.URI })
-        self.nest_default_versions: list[str] = []
+        # app.enableVersioning(...) per Nest app (index into ri.apps), collected before any
+        # controller is emitted: {"uri": bool, "defaults": [...]}
+        self.nest_versioning: dict[int, dict] = {}
         self.param_objs: dict[tuple[str, int, str], list[Obj]] = {}  # (file, fn start, param) -> objects passed in
 
     # ----- origin resolution -----
@@ -593,6 +598,9 @@ class Discovery:
 
     # ----- registration scan -----
     def scan(self) -> None:
+        # pass 1: per-app Nest configuration, so no controller is emitted before it is known
+        # (file order must not decide whether a route is versioned)
+        self._collect_nest_versioning()
         for rel, s in self.syms.items():
             # setGlobalPrefix is called on the Nest app, wherever it is configured: main.ts imports
             # @nestjs/core, but immich does it in app.common.ts, which imports @nestjs/platform-express
@@ -602,20 +610,67 @@ class Discovery:
                     self._call(rel, n)
                     if nest_core and not self.nest_prefix:
                         self._global_prefix(n)
-                    if nest_core:
-                        self._versioning(n)
                 elif n.type == "class_declaration":
                     self._nest_controller(rel, n)
 
-    def _versioning(self, n: Node) -> None:
+    def _collect_nest_versioning(self) -> None:
+        """Attribute every `<app>.enableVersioning(...)` to the Nest app it is called on (the
+        variable NestFactory.create was assigned to). With a single Nest app in the repo, a call
+        on another receiver (an `app` parameter in a shared setup file) belongs to it too."""
+        apps = getattr(self.ri, "apps", None) or []
+        for rel, s in self.syms.items():
+            if not any(spec.startswith("@nestjs/") for spec, _, _ in s.imports.values()):
+                continue
+            for n in _walk(s.root):
+                if n.type != "call_expression":
+                    continue
+                cfg = self._versioning(n)
+                if cfg is None:
+                    continue
+                fn = n.child_by_field_name("function")
+                recv = fn.child_by_field_name("object") if fn is not None else None
+                recv_name = _text(recv) if recv is not None and recv.type == "identifier" else None
+                owner = next((i for i, a in enumerate(apps) if a.get("file") == rel and a.get("var") == recv_name
+                              and recv_name is not None), None)
+                if owner is None and len(apps) == 1:
+                    owner = 0
+                if owner is None:
+                    continue  # cannot tell which app: never applied repository-wide
+                cur = self.nest_versioning.setdefault(owner, {"uri": False, "defaults": []})
+                cur["uri"] = cur["uri"] or cfg["uri"]
+                if cfg["defaults"]:
+                    cur["defaults"] = cfg["defaults"]
+
+    def _controller_versioning(self, rel: str, cls: Node) -> dict | None:
+        """The versioning settings of the Nest app whose module graph contains this controller;
+        None (unversioned) when that app cannot be determined or two owners disagree."""
+        apps = getattr(self.ri, "apps", None) or []
+        if not apps or not self.nest_versioning:
+            return None
+        nm = cls.child_by_field_name("name")
+        owners: list[int] = []
+        if nm is not None and hasattr(self.ri, "_module_includes_controller"):
+            ckey = (rel, _text(nm))
+            owners = [i for i, a in enumerate(apps)
+                      if a.get("module_key") and self.ri._module_includes_controller(a["module_key"], ckey, set())]
+        if not owners and len(apps) == 1:
+            owners = [0]  # one Nest app: every controller is its own
+        cfgs = [self.nest_versioning.get(i) for i in owners]
+        if not cfgs or any(c != cfgs[0] for c in cfgs):
+            return None
+        return cfgs[0]
+
+    def _versioning(self, n: Node) -> dict | None:
+        """{"uri": bool, "defaults": [...]} for an `enableVersioning({...})` call, else None."""
         fn, args = n.child_by_field_name("function"), n.child_by_field_name("arguments")
         if fn is None or fn.type != "member_expression" or args is None or not args.named_children:
-            return
+            return None
         if _text(fn.child_by_field_name("property")) != "enableVersioning":
-            return
+            return None
         opts = args.named_children[0]
         if opts.type != "object":
-            return
+            return None
+        cfg = {"uri": False, "defaults": []}
         for c in opts.named_children:
             if c.type != "pair":
                 continue
@@ -626,7 +681,7 @@ class Discovery:
             if key == "type":
                 vt = _text(v)
                 if "URI" in vt or vt in {"0", "1"}:
-                    self.nest_version_uri = True
+                    cfg["uri"] = True
             elif key == "defaultVersion":
                 vals = []
                 if v.type == "array":
@@ -636,7 +691,8 @@ class Discovery:
                     if s:
                         vals = [s]
                 if vals:
-                    self.nest_default_versions = vals
+                    cfg["defaults"] = vals
+        return cfg
 
     # ----- NestJS: @Controller classes with @Get/@Post/... methods -----
     def _nest_name(self, rel: str, n: Node) -> str | None:
@@ -854,6 +910,7 @@ class Discovery:
         if prefixes is None or body is None:
             return
         class_guards += [g for g in self._base_class_guards(rel, cls) if g not in class_guards]
+        app_cfg = self._controller_versioning(rel, cls) or {"uri": False, "defaults": []}
         for mrel, c, pending in self._controller_methods(rel, cls):
             for d in pending:
                 nd = self._nest_decorator(mrel, d)
@@ -866,10 +923,10 @@ class Discovery:
                         guards += [g for g in (_text(a) for a in nd2[1]) if g not in guards]
                     elif nd2 is None and _auth_decorator(d2, self.syms[mrel].imports):
                         guards.append(_text(d2.named_children[0]))
-                versions = self._versions_from(mrel, pending) or class_versions or self.nest_default_versions
+                versions = self._versions_from(mrel, pending) or class_versions or app_cfg["defaults"]
                 for prefix in prefixes:
                     for path in self._nest_paths(mrel, nd[1]):
-                        if self.nest_version_uri and versions:
+                        if app_cfg["uri"] and versions:
                             for v in versions:
                                 self.nest.append(FoundRoute(
                                     nd[0].upper(), _join(f"v{v}", prefix, path), path, mrel, _line(nd[2]), [c],

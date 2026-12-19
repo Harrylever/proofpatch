@@ -73,13 +73,22 @@ class ModuleResolver:
                 return None
             return self.export_of(target, orig, exports_for, rkind, depth + 1)
         if val is not None:
-            return rel, val
+            return rel, val  # an explicit export is authoritative over `export *`
         if kind != "default":
+            # `export *` from several modules: two paths to the SAME binding are fine, two distinct
+            # bindings with this name are a conflict (ES modules make it ambiguous) -> unresolved,
+            # never decided by declaration order
+            hits: dict[tuple, tuple] = {}
             for spec in ex.get("__star__", []):
                 target = self.resolve(rel, spec)
                 if target is None:
                     continue
                 hit = self.export_of(target, name, exports_for, "named", depth + 1)
                 if hit is not None:
-                    return hit
+                    ident = (hit[0], hit[1] if isinstance(hit[1], str) else getattr(hit[1], "start_byte", id(hit[1])))
+                    hits.setdefault(ident, hit)
+            if len(hits) == 1:
+                return next(iter(hits.values()))
+            if len(hits) > 1:
+                self._ambiguous[(rel, f"export * {name}")] = sorted({h[0] for h in hits.values()})
         return None

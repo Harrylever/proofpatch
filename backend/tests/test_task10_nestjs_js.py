@@ -2,6 +2,8 @@
 graph (useFactory/useValue/useExisting, inject arrays, tokens, @Optional, global/imported/re-exported
 modules, forwardRef, dynamic modules), ORM receiver provenance, imported/barrel/namespace/CJS
 handlers, controller inheritance and versioned routes."""
+import pytest
+
 from proofpatch.mapper import RepoIndex, _calls, _injected, map_sources
 from proofpatch.routes import discover
 
@@ -208,8 +210,7 @@ def test_use_value_and_use_existing_and_symbol_tokens():
 
 
 def test_symbol_inject_token_matches_symbol_provider():
-    providers = ("const TOKEN = Symbol('USERS'); "
-                 "{ provide: TOKEN, useClass: UsersService }, "
+    providers = ("{ provide: TOKEN, useClass: UsersService }, "  # TOKEN is imported from ./token
                  "{ provide: 'USER_REPOSITORY', useClass: UsersRepository }")
     controller = CONTROLLER_CLASS.replace("@Inject('USERS_SERVICE')", "@Inject(TOKEN)")
     controller = "import { TOKEN } from './token';\n" + controller
@@ -220,6 +221,9 @@ def test_symbol_inject_token_matches_symbol_provider():
         "import { UsersRepository } from './users.repository';\nimport { TOKEN } from './token';")
     paths = js(files)
     assert len(paths) == 1 and paths[0].sink.tainted
+    ri = RepoIndex({k: v.encode() for k, v in files.items()})
+    pdef = ri.resolve_provider(("src/users.module.ts", "UsersModule"), "TOKEN")
+    assert pdef is not None and pdef["impl"][2] == "UsersService"  # resolved through the symbol token
 
 
 def test_global_module_and_imported_exported_providers_and_reexports():
@@ -498,3 +502,78 @@ def test_dynamic_module_import_resolution():
     ri = RepoIndex({k: v.encode() for k, v in files.items()})
     mod = ri.modules[("src/users.module.ts", "UsersModule")]
     assert ("src/core.module.ts", "CoreModule") in mod["imports"]
+
+
+# ---------- CodeRabbit review: per-app, order-independent Nest versioning ----------
+
+VERSIONED = {
+    "src/main.ts": b"import { NestFactory } from '@nestjs/core';\nimport { VersioningType } from '@nestjs/common';\n"
+                   b"import { AppModule } from './app.module';\nasync function b() {\n  const app = await NestFactory.create(AppModule);\n"
+                   b"  app.setGlobalPrefix('api');\n  app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });\n}\nb();\n",
+    "src/items.controller.ts": b"import { Controller, Get } from '@nestjs/common';\n@Controller('items')\n"
+                               b"export class ItemsController {\n  @Get('all') all() { return []; }\n}\n",
+    "src/app.module.ts": b"import { Module } from '@nestjs/common';\nimport { ItemsController } from './items.controller';\n"
+                         b"@Module({ controllers: [ItemsController] }) export class AppModule {}\n",
+}
+
+
+@pytest.mark.parametrize("order", [
+    ["src/main.ts", "src/app.module.ts", "src/items.controller.ts"],
+    ["src/items.controller.ts", "src/app.module.ts", "src/main.ts"],  # controller before the bootstrap
+])
+def test_versioning_does_not_depend_on_file_order(order):
+    got = routes({k: VERSIONED[k] for k in order})
+    assert ("GET", "/api/v1/items/all") in got and ("GET", "/api/items/all") not in got
+
+
+def test_versioning_applies_only_to_the_app_that_enables_it():
+    files = {
+        "a/main.ts": b"import { NestFactory } from '@nestjs/core';\nimport { VersioningType } from '@nestjs/common';\n"
+                     b"import { AModule } from './a.module';\nasync function b() {\n  const app = await NestFactory.create(AModule);\n"
+                     b"  app.enableVersioning({ type: VersioningType.URI, defaultVersion: '2' });\n}\nb();\n",
+        "a/a.controller.ts": b"import { Controller, Get } from '@nestjs/common';\n@Controller('alpha')\n"
+                             b"export class AController {\n  @Get('x') x() { return []; }\n}\n",
+        "a/a.module.ts": b"import { Module } from '@nestjs/common';\nimport { AController } from './a.controller';\n"
+                         b"@Module({ controllers: [AController] }) export class AModule {}\n",
+        "b/main.ts": b"import { NestFactory } from '@nestjs/core';\nimport { BModule } from './b.module';\n"
+                     b"async function b() {\n  const app = await NestFactory.create(BModule);\n}\nb();\n",
+        "b/b.controller.ts": b"import { Controller, Get } from '@nestjs/common';\n@Controller('beta')\n"
+                             b"export class BController {\n  @Get('y') y() { return []; }\n}\n",
+        "b/b.module.ts": b"import { Module } from '@nestjs/common';\nimport { BController } from './b.controller';\n"
+                         b"@Module({ controllers: [BController] }) export class BModule {}\n",
+    }
+    for order in (sorted(files), sorted(files, reverse=True)):
+        got = routes({k: files[k] for k in order})
+        assert ("GET", "/v2/alpha/x") in got and ("GET", "/alpha/x") not in got
+        assert ("GET", "/beta/y") in got and ("GET", "/v2/beta/y") not in got
+
+
+def test_a_controller_outside_every_app_graph_is_not_versioned_by_another_app():
+    files = dict(VERSIONED)
+    files["src/second.main.ts"] = (b"import { NestFactory } from '@nestjs/core';\nimport { OtherModule } from './other.module';\n"
+                                   b"async function c() {\n  const app2 = await NestFactory.create(OtherModule);\n}\nc();\n")
+    files["src/other.module.ts"] = b"import { Module } from '@nestjs/common';\n@Module({}) export class OtherModule {}\n"
+    files["src/orphan.controller.ts"] = (b"import { Controller, Get } from '@nestjs/common';\n@Controller('orphan')\n"
+                                         b"export class OrphanController {\n  @Get('z') z() { return []; }\n}\n")
+    got = routes(files)
+    assert ("GET", "/api/v1/items/all") in got
+    assert ("GET", "/api/orphan/z") in got and ("GET", "/api/v1/orphan/z") not in got
+
+
+def test_class_level_use_pipes_covers_undecorated_methods():
+    files = nest_files("""
+  @Post('none')
+  noPipe(@Body() dto: ItemDto) { return db.query('UPDATE items SET qty = ' + dto.qty); }
+""", main_pipe="")
+    files["src/guarded.controller.ts"] = (
+        "import { Body, Controller, Post, UsePipes, ValidationPipe } from '@nestjs/common';\n"
+        "import { ItemDto } from './dto';\nimport { db } from './db';\n"
+        "@UsePipes(new ValidationPipe())\n@Controller('guarded')\nexport class GuardedController {\n"
+        "  @Post('plain')\n  plain(@Body() dto: ItemDto) { return db.query('UPDATE items SET qty = ' + dto.qty); }\n}\n")
+    files["src/items.module.ts"] = files["src/items.module.ts"].replace(
+        "import { ItemsController } from './items.controller';",
+        "import { ItemsController } from './items.controller';\nimport { GuardedController } from './guarded.controller';"
+    ).replace("controllers: [ItemsController]", "controllers: [ItemsController, GuardedController]")
+    by = {p.route: p for p in js(files)}
+    assert not by["/guarded/plain"].sink.tainted  # only the class decorator covers this method
+    assert by["/items/none"].sink.tainted         # control: no pipe at any level

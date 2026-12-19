@@ -12,6 +12,7 @@ arguments (`<int:id>` is coerced). Risky calls are SQL `execute`/`text()`, `os.s
 followed, because that is where `crud.get_user(db, x)` queries live. Python apps are mapped and
 triaged; the sandbox only runs Node apps, so their findings stay "found, not yet proven".
 """
+import copy
 import posixpath
 from dataclasses import dataclass, field
 from typing import NamedTuple
@@ -848,9 +849,10 @@ class _Repo:
                     continue
                 key = "prefix" if method == "include_router" else "url_prefix"
                 deps = _dep_list(f, _kwarg(n, "dependencies")) if method == "include_router" else []
+                # deps are declared HERE (the file with the include call), not in the child's file
                 out.setdefault(child, []).append(
                     (parent, self.string(rel, _kwarg(n, key)) or "",
-                     method == "register_blueprint" and _kwarg(n, key) is not None, deps))
+                     method == "register_blueprint" and _kwarg(n, key) is not None, [(rel, d) for d in deps]))
         return out
 
     def full_prefixes(self, obj: tuple[str, str], mounts: dict, depth: int = 0) -> list[str]:
@@ -865,19 +867,37 @@ class _Repo:
         return list(dict.fromkeys(out))
 
     def obj_dependencies(self, obj: tuple[str, str] | None, mounts: dict, depth: int = 0) -> list[tuple[str, Node]]:
-        """App/router-level dependencies for an object: its constructor dependencies plus those of
-        every parent mount (include_router(..., dependencies=[...]) and the parent app/router)."""
-        if obj is None or depth > 8:
-            return []
+        """Every app/router-level dependency of an object over all its mounts, each with the file
+        that declares it. Prefer `prefixed_dependencies`, which keeps each mount's own chain."""
         out: list[tuple[str, Node]] = []
+        for _prefix, deps in self.prefixed_dependencies(obj, mounts, depth):
+            out += [d for d in deps if d not in out]
+        return out
+
+    def prefixed_dependencies(self, obj: tuple[str, str] | None, mounts: dict,
+                              depth: int = 0) -> list[tuple[str, list[tuple[str, Node]]]]:
+        """[(full prefix, [(declaring file, dependency node)])]: the prefix and the dependency chain
+        come from the SAME traversal, so a dependency added by one mount (`include_router(r,
+        prefix='/a', dependencies=[...])`) applies only under that mount's prefix. Router
+        constructor dependencies apply to every mount."""
+        if obj is None or depth > 8:
+            return [("", [])]
         f = self.files[obj[0]]
         info = f.objs.get(obj[1])
-        if info is not None and len(info) > 2:
-            out += [(obj[0], d) for d in info[2]]
-        for parent, _prefix, _replaces, mdeps in mounts.get(obj, []):
-            out += [(obj[0], d) for d in mdeps]
-            out += self.obj_dependencies(parent, mounts, depth + 1)
-        return out
+        own = info[1] if info is not None else ""
+        own_deps = [(obj[0], d) for d in info[2]] if info is not None and len(info) > 2 else []
+        if obj not in mounts:
+            return [(own, own_deps)]
+        merged: dict[str, list] = {}
+        for parent, prefix, replaces, mdeps in mounts[obj]:
+            ups = self.prefixed_dependencies(parent, mounts, depth + 1) if parent is not None else [("", [])]
+            for up, up_deps in ups:
+                full = _join(up, prefix) if replaces else _join(up, prefix, own)
+                chain = merged.setdefault(full, [])
+                for d in own_deps + list(mdeps) + up_deps:
+                    if d not in chain:
+                        chain.append(d)
+        return list(merged.items())
 
 
 # ---------- request input and taint ----------
@@ -2796,10 +2816,9 @@ def _iter_routes(repo: _Repo):
                     methods = ["WEBSOCKET"]
                 else:
                     methods = [verb.upper()]
-                deps = _dep_list(f, _kwarg(call, "dependencies")) + [
-                    d for _df, d in repo.obj_dependencies(obj, mounts)]
-                for prefix in repo.full_prefixes(obj, mounts):
-                    yield rel, fn, kind, path, _join(prefix, path), methods, deps, dynamic
+                route_own = [(rel, d) for d in _dep_list(f, _kwarg(call, "dependencies"))]
+                for prefix, chain in repo.prefixed_dependencies(obj, mounts):
+                    yield rel, fn, kind, path, _join(prefix, path), methods, route_own + chain, dynamic
         # --- explicit registrations: add_api_route / add_url_rule ---
         for n in _walk(f.root):
             if n.type != "call":
@@ -2829,10 +2848,10 @@ def _iter_routes(repo: _Repo):
                     continue
                 hrel, hfn, _label = resolved
                 methods = _route_methods(repo, rel, n, ("GET",))
-                deps = _dep_list(f, _kwarg(n, "dependencies")) + [
-                    d for _df, d in repo.obj_dependencies(obj, mounts)]
-                for prefix in repo.full_prefixes(obj, mounts):
-                    yield hrel, hfn, kind, path, _join(prefix, path), methods, deps, dynamic
+                # dependencies are declared in the registration file, the endpoint may live elsewhere
+                route_own = [(rel, d) for d in _dep_list(f, _kwarg(n, "dependencies"))]
+                for prefix, chain in repo.prefixed_dependencies(obj, mounts):
+                    yield hrel, hfn, kind, path, _join(prefix, path), methods, route_own + chain, dynamic
             else:  # add_url_rule
                 view_node = _kwarg(n, "view_func") or _pos(n, 2)
                 if view_node is None:
@@ -2890,7 +2909,7 @@ def _py_dimensions(sink, via: str, safe_fields: bool, dynamic_path: bool = False
     mitigations: list[dict] = []
     if mit == "high":
         mitigations.append({"kind": "query_parameterisation", "families": ["sql"], "confidence": "high",
-                            "detail": "SQL text is a literal; values are bound separately as parameters"})
+                            "detail": "SQL query text resolves to a literal (no request input reaches it); any values are passed separately"})
     partial = bool(getattr(sink, "analysis_partial", False))
     return {
         "discovery_confidence": "low" if dynamic_path else "high",
@@ -2918,12 +2937,14 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
     deps = list(hparams["deps"])
     dep_sinks = list(hparams["dep_sinks"])
     # route-level / app-level / router-level dependencies (no parameter binding, still analysed)
-    for dep_call in route_deps or []:
-        dep_kind = _fastapi_dep_kind(f, dep_call) or "Depends"
+    for dep in route_deps or []:
+        # (declaring file, Depends(...) node); a bare node is from the handler's own file
+        dfile, dep_call = dep if isinstance(dep, tuple) else (rel, dep)
+        dep_kind = _fastapi_dep_kind(repo.files.get(dfile, f), dep_call) or "Depends"
         args = dep_call.child_by_field_name("arguments")
         target = args.named_children[0] if args is not None and args.named_children else None
         name_hint = _t(target) if target is not None else "unresolved"
-        dinfo = repo.analyze_dependency(rel, target, name_hint, security=dep_kind == "Security")
+        dinfo = repo.analyze_dependency(dfile, target, name_hint, security=dep_kind == "Security")
         desc = {"parameter": None, "scope": "route", "dependency": dinfo["name"], "kind": dinfo["kind"],
                 "resolved": dinfo["resolved"], "security": dep_kind == "Security"}
         if dinfo.get("reason"):
@@ -2975,12 +2996,17 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
         hsnip = _py_hop_snippet(rel, steps, hfile, hdef)
         candidates += [(via, hfile, s, hsnip) for s in dres.sinks]
     if truncated:
+        # on a COPY: callee sinks come from the context cache and other routes reuse them
         reason = f"call chain truncated (MAX_HOPS={MAX_HOPS} / call budget); deeper calls were not analysed"
-        for _via, _sfile, s, _snip in candidates:
-            if not s.analysis_partial:
-                s.analysis_partial = True
+        marked = []
+        for via, sfile, s, snip in candidates:
+            s = copy.copy(s)
+            s.partial_reasons = list(s.partial_reasons or [])  # the callee's own reasons are kept
+            s.analysis_partial = True
             if reason not in s.partial_reasons:
                 s.partial_reasons.append(reason)
+            marked.append((via, sfile, s, snip))
+        candidates = marked
     unres = ["dynamic route path (not a literal)"] if dynamic_path else []
     from .ir import fingerprint_path
     out = []
@@ -3061,9 +3087,14 @@ def _trace_hops_py(repo: _Repo, rel: str, fn: Node, result: _PyResult, stats: di
             if records is not None:
                 vals, fields, reqs = _bind_py_call_args(hdef, records, res.call_fields.get(c.id, {}),
                                                         file, _line(c), hfile)
+            elif res is not None:
+                # never reached by the analyzer (an earlier return/raise, or a budget stop): not an
+                # observed hop. A stopped analysis keeps the route partial instead of guessing.
+                if (res.info or {}).get("partial"):
+                    truncated = True
+                continue
             else:
-                vals, fields, reqs = _legacy_py_bind(hdef, c, res.flat if res is not None else {},
-                                                     set(), file, hfile)
+                vals, fields, reqs = _legacy_py_bind(hdef, c, {}, set(), file, hfile)
             dres, reason = _analyze_callee_py(repo, hfile, hdef, vals, fields, reqs, file, _line(c), depth)
             if dres is None:
                 if reason in {"depth", "context_cap", "edge_cap"}:

@@ -73,8 +73,8 @@
           "tainted": true
         }
       ],
-      "status": "fails-before",
-      "notes": "FN: five-step chain"
+      "status": "passed-before",
+      "notes": "five-step forward chain"
     },
     {
       "id": "js-chain-10",
@@ -91,8 +91,8 @@
           "tainted": true
         }
       ],
-      "status": "fails-before",
-      "notes": "FN: ten-step chain (four-pass cap)"
+      "status": "passed-before",
+      "notes": "ten-step forward chain"
     },
     {
       "id": "js-reverse-chain",
@@ -100,7 +100,7 @@
       "lang": "js",
       "label": "safe",
       "files": {
-        "a.js": "app.get('/x', (req, res) => {\n  let a = b;\n  let b = c;\n  let c = req.body.q;\n  db.query(a);\n});\n"
+        "a.js": "app.get('/x', (req, res) => {\n  let a, b, c;\n  a = b;\n  b = c;\n  c = req.body.q;\n  db.query(a);\n});\n"
       },
       "expected": [
         {
@@ -110,7 +110,7 @@
         }
       ],
       "status": "fails-before",
-      "notes": "FP: multi-pass tainted `a` although it is assigned before `c` exists"
+      "notes": "FP: multi-pass tainted `a` although it is assigned before `c` holds request input"
     },
     {
       "id": "js-branch-both-safe",
@@ -202,7 +202,7 @@
       "lang": "js",
       "label": "safe",
       "files": {
-        "a.js": "app.get('/x', (req, res) => {\n  const { q } = req.body;\n  q = 'SELECT 1';\n  db.query(q);\n});\n"
+        "a.js": "app.get('/x', (req, res) => {\n  let { q } = req.body;\n  q = 'SELECT 1';\n  db.query(q);\n});\n"
       },
       "expected": [
         {
@@ -211,7 +211,7 @@
           "tainted": false
         }
       ],
-      "status": "passed-before",
+      "status": "fails-before",
       "notes": ""
     },
     {
@@ -347,12 +347,14 @@
         {
           "route": "GET /x",
           "kind": "sql",
-          "tainted": false
+          "tainted": false,
+          "line": 5
         },
         {
           "route": "GET /x",
           "kind": "sql",
-          "tainted": true
+          "tainted": true,
+          "line": 6
         }
       ],
       "status": "fails-before",
@@ -536,7 +538,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.args.get('q')\n    q = 'SELECT 1'\n    conn.execute(q)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.query_params.get('q')\n    q = 'SELECT 1'\n    conn.execute(q)\n"
       },
       "expected": [],
       "status": "fails-before",
@@ -548,7 +550,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = 'SELECT 1'\n    q = request.args.get('q')\n    conn.execute(q)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = 'SELECT 1'\n    q = request.query_params.get('q')\n    conn.execute(q)\n"
       },
       "expected": [
         {
@@ -566,7 +568,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.args.get('q')\n    a1 = a0\n    a2 = a1\n    conn.execute(a2)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.query_params.get('q')\n    a1 = a0\n    a2 = a1\n    conn.execute(a2)\n"
       },
       "expected": [
         {
@@ -584,7 +586,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.args.get('q')\n    a1 = a0\n    a2 = a1\n    a3 = a2\n    a4 = a3\n    conn.execute(a4)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.query_params.get('q')\n    a1 = a0\n    a2 = a1\n    a3 = a2\n    a4 = a3\n    conn.execute(a4)\n"
       },
       "expected": [
         {
@@ -593,7 +595,7 @@
           "tainted": true
         }
       ],
-      "status": "fails-before",
+      "status": "passed-before",
       "notes": ""
     },
     {
@@ -602,7 +604,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.args.get('q')\n    a1 = a0\n    a2 = a1\n    a3 = a2\n    a4 = a3\n    a5 = a4\n    a6 = a5\n    a7 = a6\n    a8 = a7\n    a9 = a8\n    a10 = a9\n    conn.execute(a10)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.query_params.get('q')\n    a1 = a0\n    a2 = a1\n    a3 = a2\n    a4 = a3\n    a5 = a4\n    a6 = a5\n    a7 = a6\n    a8 = a7\n    a9 = a8\n    a10 = a9\n    conn.execute(a10)\n"
       },
       "expected": [
         {
@@ -611,7 +613,7 @@
           "tainted": true
         }
       ],
-      "status": "fails-before",
+      "status": "passed-before",
       "notes": ""
     },
     {
@@ -620,7 +622,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a = b\n    b = c\n    c = request.args.get('q')\n    conn.execute(a)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    b = None\n    c = None\n    a = b\n    b = c\n    c = request.query_params.get('q')\n    conn.execute(a)\n"
       },
       "expected": [],
       "status": "fails-before",
@@ -632,7 +634,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.args.get('c'):\n        v = 'b'\n    else:\n        v = 'c'\n    conn.execute(v)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.query_params.get('c'):\n        v = 'b'\n    else:\n        v = 'c'\n    conn.execute(v)\n"
       },
       "expected": [],
       "status": "passed-before",
@@ -644,7 +646,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.args.get('c'):\n        v = request.args.get('v')\n    conn.execute(v)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.query_params.get('c'):\n        v = request.query_params.get('v')\n    conn.execute(v)\n"
       },
       "expected": [
         {
@@ -662,7 +664,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.args.get('c'):\n        v = request.args.get('a')\n    else:\n        v = request.form.get('b')\n    conn.execute(v)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.query_params.get('c'):\n        v = request.query_params.get('a')\n    else:\n        v = request.form.get('b')\n    conn.execute(v)\n"
       },
       "expected": [
         {
@@ -680,7 +682,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    for i in range(2):\n        conn.execute(v)\n        v = request.args.get('v')\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    for i in range(2):\n        conn.execute(v)\n        v = request.query_params.get('v')\n"
       },
       "expected": [
         {
@@ -698,7 +700,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.args.get('q')\n    return {'ok': True}\n    conn.execute(q)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.query_params.get('q')\n    return {'ok': True}\n    conn.execute(q)\n"
       },
       "expected": [],
       "status": "fails-before",
@@ -710,7 +712,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q, r = request.args.get('q'), 'x'\n    q = 'SELECT 1'\n    conn.execute(q)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q, r = request.query_params.get('q'), 'x'\n    q = 'SELECT 1'\n    conn.execute(q)\n"
       },
       "expected": [],
       "status": "fails-before",
@@ -759,7 +761,7 @@
       "lang": "python",
       "label": "ambiguous",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    x = request.args.get('x')\n    vals = [x for x in ['safe']]\n    conn.execute(x)\n    conn.execute(vals[0])\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    x = request.query_params.get('x')\n    vals = [x for x in ['safe']]\n    conn.execute(x)\n    conn.execute(vals[0])\n"
       },
       "expected": [
         {
@@ -777,7 +779,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    global g\n    g = request.args.get('g')\n    conn.execute(g)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    global g\n    g = request.query_params.get('g')\n    conn.execute(g)\n"
       },
       "expected": [
         {
@@ -795,7 +797,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    o = {}\n    o['q'] = request.args.get('q')\n    conn.execute(o['q'])\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    o = {}\n    o['q'] = request.query_params.get('q')\n    conn.execute(o['q'])\n"
       },
       "expected": [
         {
@@ -825,7 +827,7 @@
       "lang": "python",
       "label": "ambiguous",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a = request.args.get('x')\n    b = a\n    a = 'SELECT 1'\n    conn.execute(a)\n    conn.execute(b)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a = request.query_params.get('x')\n    b = a\n    a = 'SELECT 1'\n    conn.execute(a)\n    conn.execute(b)\n"
       },
       "expected": [
         {
@@ -843,7 +845,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def unused():\n        conn.execute(request.args.get('sql'))\n    return {'ok': True}\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def unused():\n        conn.execute(request.query_params.get('sql'))\n    return {'ok': True}\n"
       },
       "expected": [],
       "status": "fails-before",
@@ -855,7 +857,7 @@
       "lang": "python",
       "label": "ambiguous",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    response.text(request.args.get('x'))\n    element.text()\n    conn.execute(request.args.get('x'))\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    response.text(request.query_params.get('x'))\n    element.text()\n    conn.execute(request.query_params.get('x'))\n"
       },
       "expected": [
         {
@@ -873,7 +875,7 @@
       "lang": "python",
       "label": "ambiguous",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    thing.execute(request.args.get('x'))\n    conn.execute(request.args.get('x'))\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    thing.execute(request.query_params.get('x'))\n    conn.execute(request.query_params.get('x'))\n"
       },
       "expected": [
         {
@@ -891,7 +893,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\nfrom sqlalchemy import text\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = text('SELECT ' + request.args.get('x'))\n    conn.execute(q)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\nfrom sqlalchemy import text\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = text('SELECT ' + request.query_params.get('x'))\n    conn.execute(q)\n"
       },
       "expected": [
         {
@@ -986,7 +988,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    import subprocess\n    subprocess.run(['ls', request.args.get('d')])\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    import subprocess\n    subprocess.run(['ls', request.query_params.get('d')])\n"
       },
       "expected": [],
       "status": "passed-before",
@@ -1034,7 +1036,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def run():\n        conn.execute(request.args.get('q'))\n    run()\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def run():\n        conn.execute(request.query_params.get('q'))\n    run()\n"
       },
       "expected": [
         {
@@ -1052,7 +1054,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def build():\n        return 'SELECT ' + request.args.get('q')\n    conn.execute(build())\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def build():\n        return 'SELECT ' + request.query_params.get('q')\n    conn.execute(build())\n"
       },
       "expected": [
         {
@@ -1194,7 +1196,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    while request.args.get('c'):\n        conn.execute(v)\n        v = request.args.get('v')\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    while request.query_params.get('c'):\n        conn.execute(v)\n        v = request.query_params.get('v')\n"
       },
       "expected": [
         {
@@ -1212,7 +1214,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    match request.args.get('k'):\n        case '1':\n            v = request.args.get('v')\n        case _:\n            v = 'b'\n    conn.execute(v)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    match request.query_params.get('k'):\n        case '1':\n            v = request.query_params.get('v')\n        case _:\n            v = 'b'\n    conn.execute(v)\n"
       },
       "expected": [
         {
@@ -1230,7 +1232,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    match request.args.get('k'):\n        case '1':\n            v = 'b'\n        case _:\n            v = 'c'\n    conn.execute(v)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    match request.query_params.get('k'):\n        case '1':\n            v = 'b'\n        case _:\n            v = 'c'\n    conn.execute(v)\n"
       },
       "expected": [],
       "status": "passed-before"
@@ -1241,7 +1243,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    match request.args.get('k'):\n        case [a, b]:\n            conn.execute(a)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    match request.query_params.get('k'):\n        case [a, b]:\n            conn.execute(a)\n"
       },
       "expected": [
         {
@@ -1259,7 +1261,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    try:\n        v = request.args.get('v')\n    except Exception:\n        v = 'b'\n    conn.execute(v)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    try:\n        v = request.query_params.get('v')\n    except Exception:\n        v = 'b'\n    conn.execute(v)\n"
       },
       "expected": [
         {
@@ -1276,7 +1278,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.args.get('q')\n    raise ValueError()\n    conn.execute(q)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.query_params.get('q')\n    raise ValueError()\n    conn.execute(q)\n"
       },
       "expected": [],
       "status": "fails-before",
@@ -1288,7 +1290,7 @@
       "lang": "python",
       "label": "safe",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    if request.args.get('c'):\n        v = request.args.get('v')\n        return {'ok': True}\n    conn.execute(v)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    if request.query_params.get('c'):\n        v = request.query_params.get('v')\n        return {'ok': True}\n    conn.execute(v)\n"
       },
       "expected": [],
       "status": "fails-before",
@@ -1300,7 +1302,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    for i in range(2):\n        if request.args.get('c'):\n            break\n        v = request.args.get('v')\n    conn.execute(v)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    for i in range(2):\n        if request.query_params.get('c'):\n            break\n        v = request.query_params.get('v')\n    conn.execute(v)\n"
       },
       "expected": [
         {
@@ -1453,7 +1455,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "app/main.py": "from fastapi import FastAPI, Request\nfrom app import service\napp = FastAPI()\n\n@app.get('/x')\ndef handler(request: Request):\n    return service.process(request.args.get('q'))\n",
+        "app/main.py": "from fastapi import FastAPI, Request\nfrom app import service\napp = FastAPI()\n\n@app.get('/x')\ndef handler(request: Request):\n    return service.process(request.query_params.get('q'))\n",
         "app/service.py": "from app import repo\n\ndef process(term):\n    return repo.find(term)\n",
         "app/repo.py": "import sqlite3\nconn = sqlite3.connect(':memory:')\n\ndef find(v):\n    return conn.execute('SELECT ' + v)\n"
       },
@@ -1473,7 +1475,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef build(x):\n    return 'SELECT ' + x\n@app.get('/x')\ndef h(request: Request):\n    q = build(request.args.get('q'))\n    conn.execute(q)\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef build(x):\n    return 'SELECT ' + x\n@app.get('/x')\ndef h(request: Request):\n    q = build(request.query_params.get('q'))\n    conn.execute(q)\n"
       },
       "expected": [
         {
@@ -1491,7 +1493,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef helper(term, mode='safe'):\n    conn.execute('SELECT ' + term + mode)\n@app.get('/x')\ndef h(request: Request):\n    helper(term=request.args.get('q'))\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef helper(term, mode='safe'):\n    conn.execute('SELECT ' + term + mode)\n@app.get('/x')\ndef h(request: Request):\n    helper(term=request.query_params.get('q'))\n"
       },
       "expected": [
         {
@@ -1509,7 +1511,7 @@
       "lang": "python",
       "label": "ambiguous",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef lookup(q):\n    conn.execute('SELECT ' + q)\n@app.get('/a')\ndef a(request: Request):\n    lookup(request.args.get('q'))\n@app.get('/b')\ndef b(request: Request):\n    u = request.args.get('u')\n    lookup('constant')\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef lookup(q):\n    conn.execute('SELECT ' + q)\n@app.get('/a')\ndef a(request: Request):\n    lookup(request.query_params.get('q'))\n@app.get('/b')\ndef b(request: Request):\n    u = request.query_params.get('u')\n    lookup('constant')\n"
       },
       "expected": [
         {
@@ -1532,7 +1534,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\nclass Repo:\n    def find(self, v):\n        return conn.execute('SELECT ' + v)\nrepo = Repo()\ndef service(q):\n    return repo.find(q)\n@app.get('/x')\ndef h(request: Request):\n    service(request.args.get('q'))\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\nclass Repo:\n    def find(self, v):\n        return conn.execute('SELECT ' + v)\nrepo = Repo()\ndef service(q):\n    return repo.find(q)\n@app.get('/x')\ndef h(request: Request):\n    service(request.query_params.get('q'))\n"
       },
       "expected": [
         {
@@ -1722,23 +1724,26 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n@app.get('/f')\ndef f(request: Request):\n    q = request.args.get('q')\n    conn.execute(f'SELECT {q}')\n    conn.execute('SELECT %s' % q)\n    conn.execute('SELECT {}'.format(q))\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n@app.get('/f')\ndef f(request: Request):\n    q = request.query_params.get('q')\n    conn.execute(f'SELECT {q}')\n    conn.execute('SELECT %s' % q)\n    conn.execute('SELECT {}'.format(q))\n"
       },
       "expected": [
         {
           "route": "GET /f",
           "kind": "sql",
-          "tainted": true
+          "tainted": true,
+          "line": 8
         },
         {
           "route": "GET /f",
           "kind": "sql",
-          "tainted": true
+          "tainted": true,
+          "line": 9
         },
         {
           "route": "GET /f",
           "kind": "sql",
-          "tainted": true
+          "tainted": true,
+          "line": 10
         }
       ],
       "status": "passed-before",
@@ -1750,7 +1755,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef helper(**kw):\n    conn.execute('SELECT ' + kw['q'])\n@app.get('/x')\ndef x(request: Request):\n    helper(**{'q': request.args.get('q')})\n"
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef helper(**kw):\n    conn.execute('SELECT ' + kw['q'])\n@app.get('/x')\ndef x(request: Request):\n    helper(**{'q': request.query_params.get('q')})\n"
       },
       "expected": [
         {
@@ -1768,7 +1773,7 @@
       "lang": "python",
       "label": "vulnerable",
       "files": {
-        "main.py": "from subprocess import run as run_cmd\nfrom fastapi import FastAPI, Request\napp = FastAPI()\n@app.get('/x')\ndef x(request: Request):\n    q = request.args.get('q')\n    run_cmd('ping ' + q, shell=True)\n"
+        "main.py": "from subprocess import run as run_cmd\nfrom fastapi import FastAPI, Request\napp = FastAPI()\n@app.get('/x')\ndef x(request: Request):\n    q = request.query_params.get('q')\n    run_cmd('ping ' + q, shell=True)\n"
       },
       "expected": [
         {

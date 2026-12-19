@@ -517,26 +517,26 @@ def helper(**kw):
 
 @app.get("/dict")
 def d(request: Request):
-    payload = {"q": request.args.get("q")}
+    payload = {"q": request.query_params.get("q")}
     conn.execute("SELECT " + payload["q"])
 
 @app.get("/list")
 def l(request: Request):
-    arr = [request.args.get("q")]
+    arr = [request.query_params.get("q")]
     conn.execute("SELECT " + arr[0])
 
 @app.get("/kwargs")
 def k(request: Request):
-    helper(**{"q": request.args.get("q")})
+    helper(**{"q": request.query_params.get("q")})
 
 @app.get("/tuple")
 def t(request: Request):
-    a, b = request.args.get("q"), "x"
+    a, b = request.query_params.get("q"), "x"
     conn.execute("SELECT " + a)
 
 @app.get("/comp")
 def c(request: Request):
-    vals = [x for x in [request.args.get("q")]]
+    vals = [x for x in [request.query_params.get("q")]]
     conn.execute("SELECT " + vals[0])
 '''
     paths = py({"main.py": src})
@@ -554,7 +554,7 @@ conn = sqlite3.connect(":memory:")
 
 @app.get("/f")
 def f(request: Request):
-    q = request.args.get("q")
+    q = request.query_params.get("q")
     conn.execute(f"SELECT {q}")
     conn.execute("SELECT %s" % q)
     conn.execute("SELECT {}".format(q))
@@ -576,7 +576,7 @@ async def load(x):
 
 @app.get("/await")
 async def a(request: Request):
-    q = await load(request.args.get("q"))
+    q = await load(request.query_params.get("q"))
     conn.execute("SELECT " + q)
 
 @app.get("/closure")
@@ -584,14 +584,14 @@ def c(request: Request):
     q = "safe"
     def set_q():
         nonlocal q
-        q = request.args.get("q")
+        q = request.query_params.get("q")
     set_q()
     conn.execute("SELECT " + q)
 
 @app.get("/global")
 def g(request: Request):
     global G
-    G = request.args.get("q")
+    G = request.query_params.get("q")
     conn.execute("SELECT " + G)
 '''
     paths = py({"main.py": src})
@@ -610,12 +610,12 @@ conn = sqlite3.connect(":memory:")
 
 @app.get("/join")
 def j(request: Request):
-    p = os.path.join("/tmp", request.args.get("f"))
+    p = os.path.join("/tmp", request.query_params.get("f"))
     conn.execute("SELECT " + p)
 
 @app.get("/pathlib")
 def p(request: Request):
-    path = Path(request.args.get("f")) / "x"
+    path = Path(request.query_params.get("f")) / "x"
     conn.execute("SELECT " + str(path))
 
 @app.post("/upload")
@@ -657,7 +657,7 @@ from sqlalchemy.orm import Session
 app = FastAPI()
 
 def handler(session: Session, request: Request):
-    session.execute(text("SELECT * FROM t WHERE q = '" + request.args.get("q") + "'"))
+    session.execute(text("SELECT * FROM t WHERE q = '" + request.query_params.get("q") + "'"))
 
 app.add_api_route("/x", handler)
 '''
@@ -675,35 +675,79 @@ app = FastAPI()
 
 @app.get("/list-safe")
 def a(request: Request):
-    q = request.args.get("q")
+    q = request.query_params.get("q")
     subprocess.run(["ping", q], shell=False)
 
 @app.get("/list-shell")
 def b(request: Request):
-    q = request.args.get("q")
+    q = request.query_params.get("q")
     subprocess.run(["ping " + q], shell=True)
 
 @app.get("/string-shell")
 def c(request: Request):
-    q = request.args.get("q")
+    q = request.query_params.get("q")
     subprocess.run("ping " + q, shell=True)
 
 @app.get("/string-noshell")
 def d(request: Request):
-    q = request.args.get("q")
+    q = request.query_params.get("q")
     subprocess.run("ping " + q, shell=False)
 
 @app.get("/alias")
 def e(request: Request):
-    q = request.args.get("q")
+    q = request.query_params.get("q")
     run_cmd("ping " + q, shell=True)
 
 @app.get("/os-alias")
 def f(request: Request):
-    q = request.args.get("q")
+    q = request.query_params.get("q")
     os.system("ping " + q)
 '''
     paths = py({"main.py": src})
     by = {p.route: p for p in paths}
     assert set(by) == {"/list-shell", "/string-shell", "/alias", "/os-alias"}
     assert all(p.sink.kind == "shell" and p.sink.tainted for p in by.values())
+
+
+# ---------- CodeRabbit review: dependency attribution by mount and by declaring file ----------
+
+def _deps_by_route(paths):
+    out = {}
+    for p in paths:
+        out.setdefault(p.route, set()).update(d.get("dependency") for d in (p.dependencies or []))
+    return out
+
+
+def test_mount_dependency_applies_only_under_its_own_prefix():
+    from proofpatch.pymapper import map_python
+    files = {
+        "items.py": b"from fastapi import APIRouter, Depends\n"
+                    b"def router_dep(): return 1\n"
+                    b"router = APIRouter(dependencies=[Depends(router_dep)])\n"
+                    b"@router.get('/list')\ndef list_items(q: str):\n    cur.execute('SELECT ' + q)\n",
+        "main.py": b"from fastapi import FastAPI, Depends\nfrom items import router\n"
+                   b"def admin_only(): return 1\n"
+                   b"app = FastAPI()\n"
+                   b"app.include_router(router, prefix='/a', dependencies=[Depends(admin_only)])\n"
+                   b"app.include_router(router, prefix='/b')\n",
+    }
+    deps = _deps_by_route(map_python(files))
+    assert "admin_only" in deps["/a/list"] and "router_dep" in deps["/a/list"]
+    assert "admin_only" not in deps["/b/list"] and "router_dep" in deps["/b/list"]
+
+
+def test_dependencies_resolve_in_the_file_that_declares_them():
+    from proofpatch.pymapper import map_python
+    files = {
+        "handlers.py": b"def check(): return 'handlers.check'\n"   # same name, unrelated callable
+                       b"def endpoint(q: str):\n    cur.execute('SELECT ' + q)\n",
+        "main.py": b"from fastapi import FastAPI, Depends, Request\nfrom handlers import endpoint\n"
+                   b"def check(request: Request):\n    cur.execute('SELECT ' + request.query_params['x'])\n"
+                   b"app = FastAPI()\n"
+                   b"app.add_api_route('/e', endpoint, dependencies=[Depends(check)])\n",
+    }
+    paths = map_python(files)
+    deps = [d for p in paths for d in (p.dependencies or []) if d.get("dependency") == "check"]
+    assert deps and all(d["resolved"] for d in deps)
+    # the dependency's own sink (in main.py) is found: it was analysed in its declaring file
+    assert any(p.sink.file == "main.py" and p.sink.kind == "sql" for p in paths)

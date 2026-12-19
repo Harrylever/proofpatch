@@ -93,12 +93,25 @@ def assign_step(val: Val, name: str, file: str, line: int, kind: str = "assignme
                 "symbol": name, "file": file, "line": line, "confidence": "high"}
         steps = _merge_steps(val.steps, (step,))
         trace = f"{val.trace} -> {name} ({file}:{line})" if val.trace else f"{name} ({file}:{line})"
-        return replace(val, trace=trace, steps=steps)
+        return replace(val, trace=bound_trace(trace), steps=steps)
     if val.unknown:
         return replace(val, steps=_merge_steps(val.steps, (
             {"kind": kind, "detail": f"{name} <- unresolved expression", "symbol": name,
              "file": file, "line": line, "confidence": "low"},)))
     return replace(val, trace="", steps=())
+
+
+MAX_TRACE_CHARS = 600  # the legacy trace string; structured `steps` are bounded by MAX_STEPS
+
+
+def bound_trace(trace: str, limit: int = MAX_TRACE_CHARS) -> str:
+    """Keep the source end and the recent end of a long legacy trace. Joining two arms that both
+    carry the full predecessor trace otherwise doubles the string at every branch join."""
+    if len(trace) <= limit:
+        return trace
+    head = limit // 3
+    tail = limit - head - 5
+    return f"{trace[:head]} ... {trace[-tail:]}"
 
 
 def transform(val: Val, detail: str, file: str = "", line: int = 0, kind: str = "transformation") -> Val:
@@ -139,7 +152,7 @@ def join(a: Val | None, b: Val | None) -> Val:
     b = b or SAFE
     if a.tainted and b.tainted:
         steps = _merge_steps(a.steps, b.steps)
-        trace = a.trace if a.trace == b.trace else " | ".join(t for t in (a.trace, b.trace) if t)
+        trace = a.trace if a.trace == b.trace else bound_trace(" | ".join(t for t in (a.trace, b.trace) if t))
         return Val(True, trace, steps, False, dynamic=a.dynamic or b.dynamic,
                    numeric=a.numeric and b.numeric)
     if a.tainted:
@@ -242,8 +255,10 @@ def flow_confidence(tainted: bool, certainty: str, via: bool = False, resolved: 
 def mitigation_confidence(sink_kind: str, dynamic: bool, tainted: bool, certainty: str,
                           safe_fields: bool = False) -> str:
     """Confidence that an applicable control stops this sink. `none_found` when nothing applies."""
-    if sink_kind == "sql" and not dynamic and not tainted:
-        return "high"  # query text is a literal: values are bound parameters
+    if sink_kind == "sql" and not dynamic and not tainted and certainty == "untainted":
+        # positive evidence only: the analyzer resolved the query text to a literal. An unresolved
+        # (`unknown`) argument is never reported as a control.
+        return "high"
     if not tainted and certainty != "unknown" and safe_fields:
         return "medium"  # a validated/coerced DTO field: validation, not universal sanitization
     return "none_found"

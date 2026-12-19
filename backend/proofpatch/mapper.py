@@ -7,6 +7,7 @@ another file (`app.post('/x', handler.method)`). One hop into data-access method
 pass records whether request input reaches each risky call, and the chain it took."""
 import json
 import posixpath
+import copy
 import re
 from itertools import pairwise
 from dataclasses import dataclass, field, asdict
@@ -387,10 +388,11 @@ class RepoIndex:
                     if name in tfi.classes:
                         return target, tfi.classes[name], name
                     ex = self.exports_for(target).get("default")
-                    node = self._export_node(target, ex)
+                    found = self._export_target(target, ex)
+                    node = found[1] if found else None
                     if node is not None and node.type == "class_declaration":
                         nm = node.child_by_field_name("name")
-                        return target, node, _text(nm) if nm is not None else name
+                        return found[0], node, _text(nm) if nm is not None else name
             return None
         if expr.type == "member_expression":
             spec = _require_spec(expr)
@@ -845,14 +847,28 @@ class RepoIndex:
         return self._exports_cache[rel]
 
     def _export_node(self, rel: str, val) -> Node | None:
+        hit = self._export_target(rel, val)
+        return hit[1] if hit else None
+
+    def _export_target(self, rel: str, val, _seen: frozenset = frozenset()) -> tuple[str, Node] | None:
+        """(file that defines it, function node) for an export value. The file follows CommonJS
+        forwarding (`module.exports = require('./b')`), so line numbers point into the right
+        file. `_seen` holds the export identities already followed: forwarding can cycle back,
+        and each hop starts a fresh `export_of` lookup whose own depth guard does not cover it."""
+        ident = (rel, val if isinstance(val, str) else getattr(val, "start_byte", id(val)))
+        if ident in _seen:
+            return None  # a forwarding cycle: unresolved, never a RecursionError
+        _seen = _seen | {ident}
         if isinstance(val, str):
-            return self.idx[rel].funcs.get(val) if rel in self.idx else None
+            node = self.idx[rel].funcs.get(val) if rel in self.idx else None
+            return (rel, node) if node is not None else None
         if val is None:
             return None
         if val.type in FUNC_TYPES:
-            return val
+            return rel, val
         if val.type == "identifier":
-            return self.idx[rel].funcs.get(_text(val))
+            node = self.idx[rel].funcs.get(_text(val)) if rel in self.idx else None
+            return (rel, node) if node is not None else None
         if val.type == "call_expression":
             spec = _require_spec(val)
             if spec:
@@ -860,7 +876,7 @@ class RepoIndex:
                 if target:
                     hit = self.resolver.export_of(target, "default", self.exports_for, "default")
                     if hit is not None:
-                        return self._export_node(hit[0], hit[1])
+                        return self._export_target(hit[0], hit[1], _seen)
         if val.type == "member_expression":
             # `module.exports = require('./x').fn`-style: resolve the required module member
             spec = _require_spec(val)
@@ -870,7 +886,7 @@ class RepoIndex:
                 if target:
                     hit = self.resolver.export_of(target, _text(prop), self.exports_for, "named")
                     if hit is not None:
-                        return self._export_node(hit[0], hit[1])
+                        return self._export_target(hit[0], hit[1], _seen)
         return None
 
     def resolve_imported(self, rel: str, local: str) -> tuple[str, Node] | None:
@@ -889,9 +905,7 @@ class RepoIndex:
         hit = self.resolver.export_of(target, name, self.exports_for, "default" if kind == "default" else "named")
         if hit is None:
             return None
-        trel, val = hit
-        node = self._export_node(trel, val)
-        return (trel, node) if node is not None else None
+        return self._export_target(hit[0], hit[1])
 
     def resolve_namespace_member(self, rel: str, obj: str, prop: str) -> tuple[str, Node] | None:
         """`ns.fn(...)` / `defaultExport.fn(...)` where ns/defaultExport is an imported module."""
@@ -906,9 +920,7 @@ class RepoIndex:
         hit = self.resolver.export_of(target, prop, self.exports_for, "named")
         if hit is None:
             return None
-        trel, val = hit
-        node = self._export_node(trel, val)
-        return (trel, node) if node is not None else None
+        return self._export_target(hit[0], hit[1])
 
     def lookup_member(self, rel: str, var: str, prop: str) -> tuple[str, Node] | None:
         """Resolve `var.prop` to a function body, via `new Class()` and/or require()."""
@@ -3162,6 +3174,13 @@ def _trace_hops(ri: RepoIndex, hfile: str, handler: Node, htaint: dict[str, str]
             if records is not None:
                 vals, fields = _bind_js_call_args(tnode, records, result.call_fields.get(call.id, {}),
                                                   file, _line(call), tfile)
+            elif result is not None:
+                # the analyzer never reached this call (an earlier return, or code it could not
+                # run): it is not an observed hop. If the analysis itself stopped at a limit, keep
+                # the route partial instead of guessing.
+                if result.info.get("partial"):
+                    truncated = True
+                continue
             else:
                 vals, fields = _legacy_js_bind(tnode, call, taint, file)
             dres, reason = _analyze_callee_js(ri, tfile, tnode, vals, fields, file, _line(call), depth)
@@ -3190,7 +3209,7 @@ def _dimensions(sink: Sink, discovery: str, via: str, unresolved: list, safe_fie
     mitigations: list[dict] = []
     if mit == "high":
         mitigations.append({"kind": "query_parameterisation", "families": ["sql"], "confidence": "high",
-                            "detail": "SQL text is a literal; values are bound separately as parameters"})
+                            "detail": "SQL query text resolves to a literal (no request input reaches it); any values are passed separately"})
     elif mit == "medium":
         mitigations.append({"kind": "input_validation", "families": ["sql", "nosql", "shell", "path", "eval"],
                             "confidence": "medium",
@@ -3281,12 +3300,18 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         candidates += [(via, dfile, s, dsnip, chain_unresolved, safe_fields) for s in dsinks
                        if s.call not in deeper and not _is_service_call(s.call, injected_d)]
     if truncated:
+        # route-level truncation goes on a COPY: callee sinks come from the context cache and are
+        # shared with other routes that reach the same helper without truncating
         reason = f"call chain truncated (MAX_HOPS={MAX_HOPS} / call budget); deeper calls were not analysed"
-        for _via, _sfile, s, _snip, _unres, _sf in candidates:
-            if not s.analysis_partial:
-                s.analysis_partial = True
+        marked = []
+        for via, sfile, s, snip, unres, sf in candidates:
+            s = copy.copy(s)
+            s.partial_reasons = list(s.partial_reasons or [])  # the callee's own reasons are kept
+            s.analysis_partial = True
             if reason not in s.partial_reasons:
                 s.partial_reasons.append(reason)
+            marked.append((via, sfile, s, snip, unres, sf))
+        candidates = marked
     from .ir import fingerprint_path
     for i, (via, sfile, s, snip, unres, sf) in enumerate(candidates):
         p = Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
@@ -3368,12 +3393,16 @@ def group_paths(paths: list[Path_]) -> list[Path_]:
     kind, call and DAO hop (for example three eval() calls in one handler). The first path
     represents the group and lists every sink line."""
     groups: dict[tuple, Path_] = {}
+    members: dict[tuple, list[Path_]] = {}
     for p in paths:
         key = (p.method, p.route, p.file, p.sink.file, p.sink.kind, p.sink.call, p.via, p.condition)
         if key not in groups:
             p.lines = [p.sink.line]
             groups[key] = p
+            # a snapshot of the facts the merge below may change, per member
+            members[key] = [{"mitigations": list(p.mitigations or []), "confidence": p.mitigation_confidence}]
         else:
+            members[key].append({"mitigations": list(p.mitigations or []), "confidence": p.mitigation_confidence})
             g = groups[key]
             g.lines = sorted(set(g.lines) | {p.sink.line})
             if p.sink.tainted and not g.sink.tainted:
@@ -3386,4 +3415,20 @@ def group_paths(paths: list[Path_]) -> list[Path_]:
             g.sink.trace = g.sink.trace or p.sink.trace
             if not g.sink.provenance:
                 g.sink.provenance = list(p.sink.provenance)
+    for key, g in groups.items():
+        if len(members[key]) < 2:
+            continue
+        # derive the group's confidence and controls from the MERGED evidence: a control stays
+        # only when every represented call carries it
+        certainty = g.sink.taint_certainty or ("tainted" if g.sink.tainted else "untainted")
+        if g.flow_confidence:
+            g.flow_confidence = flow_confidence(g.sink.tainted, certainty, via=bool(g.via),
+                                                resolved=not g.unresolved)
+        kinds = [{m.get("kind") for m in mem["mitigations"]} for mem in members[key]]
+        common = set.intersection(*kinds) if kinds else set()
+        g.mitigations = [m for m in members[key][0]["mitigations"] if m.get("kind") in common]
+        if g.mitigation_confidence:
+            confs = [mem["confidence"] for mem in members[key]]
+            g.mitigation_confidence = (confs[0] if g.mitigations and len(set(confs)) == 1
+                                       else "medium" if g.mitigations else "none_found")
     return list(groups.values())
