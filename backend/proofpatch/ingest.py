@@ -8,7 +8,7 @@ from pathlib import Path
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", "coverage", ".next", ".venv", "venv", "__pycache__",
              "site-packages", "migrations", "tests", "test"}
 JS_EXTS = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
-SCAN_EXTS = JS_EXTS | {".py"}  # Python is mapped and triaged; only JS is ever patched
+SCAN_EXTS = JS_EXTS | {".py", ".php"}  # every mapped language is also the one the patch step edits
 MAX_FILE_BYTES = 200_000
 
 
@@ -81,6 +81,12 @@ def _file_priority(rel: str) -> int:
     if stem in {"enum", "enums", "constants", "routes"}:  # route-path enums and constants live here
         return 2
     if ".service." in name or ".repository." in name:
+        return 3
+    if name == "composer.json":
+        return 1
+    if rel in {"routes/web.php", "routes/api.php"} or "/http/controllers/" in f"/{rel.lower()}":
+        return 2  # Laravel routes and controllers
+    if rel.lower().startswith("app/http/middleware/") or rel == "bootstrap/app.php":
         return 3
     return 4
 

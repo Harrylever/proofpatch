@@ -12,6 +12,9 @@ import { type Health, type Mode, normalizeRepoUrl, startRun } from "@/lib/api";
 const EXAMPLES = [
   { label: "Demo app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express" },
   { label: "NestJS app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest" },
+  { label: "Next.js app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-next" },
+  { label: "Django app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-django" },
+  { label: "Laravel app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-laravel" },
   { label: "OWASP NodeGoat", url: "https://github.com/OWASP/NodeGoat" },
 ];
 

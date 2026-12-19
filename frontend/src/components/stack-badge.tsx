@@ -13,6 +13,7 @@ import {
   siJavascript,
   siKoa,
   siKotlin,
+  siLaravel,
   siLoopback,
   siNestjs,
   siNextdotjs,
@@ -44,6 +45,7 @@ const FRAMEWORK: Record<string, SimpleIcon> = {
   FastAPI: siFastapi,
   Flask: siFlask,
   Django: siDjango,
+  Laravel: siLaravel,
   Fastify: siFastify,
   Koa: siKoa,
   Hono: siHono,
@@ -146,4 +148,7 @@ export const SUPPORTED: StackApp[] = [
   { path: ".", framework: "NestJS", language: "TypeScript", support: "full" },
   { path: ".", framework: "FastAPI", language: "Python", support: "full" },
   { path: ".", framework: "Flask", language: "Python", support: "full" },
+  { path: ".", framework: "Next.js", language: "TypeScript", support: "full" },
+  { path: ".", framework: "Django", language: "Python", support: "full" },
+  { path: ".", framework: "Laravel", language: "PHP", support: "full" },
 ];

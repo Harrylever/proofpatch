@@ -44,7 +44,7 @@ def test_unsupported_stacks_say_so(tmp_path):
     dj = tmp_path / "dj"
     dj.mkdir()
     (dj / "requirements.txt").write_text("Django==5.0\n")
-    assert [(a["framework"], a["support"]) for a in detect(dj)["apps"]] == [("Django", "none")]
+    assert [(a["framework"], a["support"]) for a in detect(dj)["apps"]] == [("Django", "full")]
 
 
 def test_monorepo_lists_each_app(tmp_path):

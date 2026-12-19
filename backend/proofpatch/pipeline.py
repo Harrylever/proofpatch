@@ -244,8 +244,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     if exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
                                          settings.runs_dir / "remote_sandboxes.json", candidates=len(paths),
-                                         all_findings=all_findings,
-                                         python_only=bool(paths) and all(p.lang == "python" for p in paths))
+                                         all_findings=all_findings, lang=pick_lang(paths))
     elif exploit:
         result["exploit"] = plan_leads(ranked, ing, nexus, emit, candidates=len(paths))
     else:
@@ -319,8 +318,23 @@ def _nothing_to_prove(candidates: int | None) -> str:
     return "no finding was rated exploitable"
 
 
-MIXED_PYTHON_NOTE = ("Python findings stay \"found, not yet proven\" in a repo that also has JavaScript "
-                     "findings: the sandbox runs the JavaScript app")
+LANG_NAMES = {"js": "JavaScript", "python": "Python", "php": "PHP"}
+
+
+def pick_lang(paths: list) -> str:
+    """Which stack's sandbox a repo runs in: its only mapped language; a mixed repo runs JavaScript,
+    the historical default, and the other languages' findings stay "found, not yet proven"."""
+    langs = {p.lang for p in paths}
+    return next(iter(langs)) if len(langs) == 1 else "js"
+
+
+def _mixed_note(lang: str, others: set[str], has_targets: bool) -> str:
+    names = ", ".join(LANG_NAMES.get(o, o) for o in sorted(others))
+    mine = LANG_NAMES.get(lang, lang)
+    policy = f"a repo with more than one language is proven in its {mine} sandbox only"
+    if has_targets:
+        return f"{names} findings stay \"found, not yet proven\": {policy}"
+    return f"{names} findings stay \"found, not yet proven\": {policy}, and no {mine} finding is exploitable"
 
 
 def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,
@@ -351,23 +365,36 @@ def _on(spec, docker_env: dict | None):
 def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: Path, top: int,
                  patch: bool = False, emit=_quiet, prebuilt: dict | None = None, remote: bool = False,
                  ledger_path: Path | None = None, candidates: int | None = None,
-                 all_findings: bool = False, python_only: bool | None = None) -> dict:
+                 all_findings: bool = False, lang: str | None = None,
+                 python_only: bool | None = None) -> dict:
     """Try the top `top` exploitable findings in one sandbox; stop at the first one proven. With
     `all_findings` (a benchmark count), try every exploitable finding and record each proof in
     `proven_all`. With `patch`, fix the first proof while the original app is still up (its
     normal-use check is validated there)."""
-    # a repo whose mapped candidates are all Python runs in the Python sandbox; in a mixed repo the
-    # JavaScript app runs and Python leads stay "found, not yet proven". `audit` passes the answer
-    # from ALL mapped candidates (the triaged subset may be all Python in a mixed repo).
-    py_only = python_only if python_only is not None else (
-        bool(ranked) and all(f["path"].get("lang") == "python" for f in ranked))
+    # a repo whose mapped candidates are all one language runs in that language's sandbox; in a
+    # mixed repo the JavaScript app runs and other languages' leads stay "found, not yet proven".
+    # `audit` passes the answer from ALL mapped candidates (the triaged subset may be all one
+    # language in a mixed repo). `python_only` is the older two-language spelling of `lang`.
+    if lang is None:
+        if python_only is not None:
+            lang = "python" if python_only else "js"
+        else:
+            langs = {f["path"].get("lang", "js") for f in ranked}
+            lang = next(iter(langs)) if len(langs) == 1 else "js"
     exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]
-                   and (py_only or f["path"].get("lang") != "python")]
+                   and f["path"].get("lang", "js") == lang and f["path"].get("provable", True)]
     targets = exploitable if all_findings else exploitable[:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": [],
                  "error_kind": None, "failure_kind": None}
-    if not py_only and any(f["parsed"] and f["exploitable"] and f["path"].get("lang") == "python" for f in ranked):
-        out["note"] = MIXED_PYTHON_NOTE
+    others = {f["path"].get("lang", "js") for f in ranked
+              if f["parsed"] and f["exploitable"] and f["path"].get("lang", "js") != lang}
+    if others:
+        out["note"] = _mixed_note(lang, others, bool(targets))
+    unprovable = [f for f in ranked if f["parsed"] and f["exploitable"] and not f["path"].get("provable", True)]
+    if unprovable:
+        note = (f"{len(unprovable)} finding(s) on Next.js Server Actions have no URL to fire at "
+                "(Next.js invokes them with a build-generated Next-Action id): they stay \"found, not yet proven\"")
+        out["note"] = f"{out['note']} {note}" if out.get("note") else note
     if not targets:
         out["error"] = out.get("note") or _nothing_to_prove(candidates)
         out["error_kind"] = "no_targets"
@@ -379,7 +406,7 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     host = RemoteDocker(Ledger(ledger_path or run_dir / "remote_sandboxes.json"), emit) if remote else nullcontext()
     try:
         src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
-        spec = detect_spec(src, lang="python" if py_only else "js")
+        spec = detect_spec(src, lang=lang)
         spec.prebuilt = prebuilt
         if any((f["path"].get("sink") or {}).get("kind") == "ssrf" for f in targets):
             # SSRF proofs target only this canary on the sandbox's internal network (families.py)

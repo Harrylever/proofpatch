@@ -23,7 +23,7 @@ from .sandbox import Sandbox, SandboxError
 from .families import HARNESS_KINDS, family_hits
 from .verification import classify_outcome, payload_variants
 
-SOURCE_EXTS = JS_EXTS | {".py"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
+SOURCE_EXTS = JS_EXTS | {".py", ".php"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
 NOT_EDITABLE = {"setup.py", "conftest.py", "sitecustomize.py"}  # Python files that run at build or import time
 PATCH_TOKENS = 8000
 MAX_EDITS = 6
@@ -45,16 +45,21 @@ SYSTEM = (
     "never a word like 'user' that also sits in a field name you send."
 )
 PYTHON_NOTE = (
-    "This app is Python (FastAPI or Flask): fix the root cause the standard way (parameterized queries with "
-    "placeholders such as ? for sqlite3 or %s for psycopg, argument lists or shlex.quote instead of "
+    "This app is Python (FastAPI, Flask or Django): fix the root cause the standard way (parameterized queries "
+    "with placeholders such as ? for sqlite3 or %s for psycopg, argument lists or shlex.quote instead of "
     "os.system/shell=True, int() or an allowlist instead of eval/exec on input)."
+)
+PHP_NOTE = (
+    "This app is PHP (Laravel): fix the root cause the standard way (query builder bindings such as "
+    "where('id', $id) or parameter arrays instead of DB::raw/whereRaw with interpolation, escapeshellarg or an "
+    "argument array instead of shell_exec/exec with input, an allowlist instead of eval/unserialize on input)."
 )
 STRICT = " Output the JSON object only: no prose, no markdown fences."
 
 
 def system(lang: str = "js") -> str:
     """The fix system prompt for the app's stack."""
-    return SYSTEM + (" " + PYTHON_NOTE if lang == "python" else "")
+    return SYSTEM + {"python": " " + PYTHON_NOTE, "php": " " + PHP_NOTE}.get(lang, "")
 
 
 class PatchError(RuntimeError):
