@@ -286,6 +286,30 @@ def write_report_files(run_dir: Path, report: dict) -> None:
         (run_dir / "fix-prompt.md").write_text(report["agent_prompt"])
 
 
+def _related_routes(findings: list[dict], proven_path: dict) -> list[dict]:
+    """Other mapped routes that share the proven finding's handler file or sink file (same root
+    cause / same handler). Tested for reachability after the patch."""
+    sink_file = (proven_path.get("sink") or {}).get("file") or ""
+    handler_file = proven_path.get("file") or ""
+    seen: set[tuple[str, str]] = set()
+    out: list[dict] = []
+    for f in findings:
+        p = f.get("path") or {}
+        if p.get("id") == proven_path.get("id"):
+            continue
+        sf = (p.get("sink") or {}).get("file") or ""
+        hf = p.get("file") or ""
+        if not ((sink_file and sf == sink_file) or (handler_file and hf == handler_file)):
+            continue
+        key = (p.get("method", ""), p.get("route", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"method": p.get("method", "GET"), "route": p.get("route", "/"),
+                    "file": hf, "sink_file": sf, "kind": (p.get("sink") or {}).get("kind", "")})
+    return out
+
+
 def _nothing_to_prove(candidates: int | None) -> str:
     if candidates == 0:
         return "no candidate path: no risky call reachable from user input was found"
@@ -390,7 +414,9 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
             else:
                 emit("step", step="patch", status="start")
                 f = next(f for f in targets if f["path"]["id"] == out["proven"]["finding_id"])
-                out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work", emit=emit)
+                related = _related_routes(ranked, f["path"])
+                out["patch"] = patch_and_reprove(f, out["proven"], sb, nexus, src, ing.files, run_dir / "work",
+                                                 emit=emit, related_routes=related)
                 emit("step", step="patch", status="done", fixed=out["patch"]["fixed"], diff=out["patch"].get("diff"),
                      explanation=out["patch"].get("explanation"))
                 done_steps.add("patch")

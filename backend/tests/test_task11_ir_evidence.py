@@ -172,3 +172,26 @@ def test_pipeline_result_carries_ir_fingerprints_and_evidence_states(tmp_path):
     assert "verification" in res and res["verification"]["outcome"] is None
     saved = json.loads((tmp_path / "run" / "result.json").read_text())
     assert saved["ir"]["finding_candidates"][0]["candidate_id"]
+
+
+def test_judged_proof_is_inconclusive_in_run_annotation():
+    from proofpatch.pipeline import _annotate_evidence
+    path = {"id": "P", "sink": {"kind": "sql", "tainted": True, "call": "db.query", "line": 1},
+            "discovery_confidence": "high", "flow_confidence": "high", "sink_confidence": "high"}
+    result = {"findings": [{"path": path}]}
+    exploit_out = {"proven": {"finding_id": "P", "proof": "judged"},
+                   "tried": [{"finding_id": "P", "confirmed": True, "proof": "judged"}], "patch": {}}
+    _annotate_evidence(result, exploit_out)
+    assert path["evidence_state"] == "inconclusive"
+
+
+def test_ir_has_callee_function_records_for_via_chains():
+    files = {"routes.js": b"const users = require('./users');\nconst app = require('express')();\n"
+                          b"app.get('/u/:id', (req, res) => users.show(req.params.id));\n",
+             "users.js": b"function show(id) { return db.query('SELECT * FROM users WHERE id = ' + id); }\nmodule.exports = { show };\n"}
+    paths = map_sources(files)
+    ir = build_ir(paths, source_label="repo", files=2)
+    roles = {f["role"]: f for f in ir["functions"]}
+    assert "handler" in roles and "callee" in roles
+    assert roles["callee"]["via"] == "users.show"
+    assert ir["routes"][0]["function_ids"] and len(ir["routes"][0]["function_ids"]) == 2

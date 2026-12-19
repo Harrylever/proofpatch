@@ -157,8 +157,43 @@ def _quiet(*_a, **_k) -> None:
     pass
 
 
+def _probe_path(route: str) -> str:
+    """A benign concrete path for a related route: path parameters (`:id`, `{id}`, `<int:id>`)
+    become `1`."""
+    out = []
+    for seg in route.split("/"):
+        if seg.startswith(":") or (seg.startswith("{") and seg.endswith("}")) \
+                or (seg.startswith("<") and seg.endswith(">")):
+            out.append("1")
+        else:
+            out.append(seg)
+    return "/".join(out) or "/"
+
+
+def _related_route_checks(sb: Sandbox, related_routes: list[dict] | None) -> list[dict]:
+    """Related routes/handlers that share the proven root cause: after the patch they must still
+    exist and answer (not 404/410, no probe error) — a patch that deletes or breaks them is a
+    functional regression, not a fix."""
+    out: list[dict] = []
+    for r in related_routes or []:
+        method = str(r.get("method") or "GET").upper()
+        route = str(r.get("route") or "/")
+        step = {"method": method, "path": _probe_path(route), "headers": {}, "body": None, "form": False}
+        try:
+            resp = sb.fire([step])
+            first = resp[0] if resp else {}
+        except Exception as e:  # sandbox/probe failure on this probe
+            first = {"error": f"{type(e).__name__}: {e}"}
+        status = first.get("status")
+        reachable = bool(status is not None and status not in {404, 410} and "error" not in first)
+        out.append({"route": f"{method} {route}", "probe": step["path"], "status": status,
+                    "error": first.get("error"), "reachable": reachable})
+    return out
+
+
 def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nexus, src: Path,
-                      files: list[str], work: Path, attempts: int = 2, emit=_quiet) -> dict:
+                      files: list[str], work: Path, attempts: int = 2, emit=_quiet,
+                      related_routes: list[dict] | None = None) -> dict:
     """`original` must still be up (the normal-use check is validated against it). Each attempt
     patches a fresh copy of `src` in `work/patched`, rebuilds it, and fires the same exploit."""
     plan = proven["plan"]
@@ -229,6 +264,7 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
                         variant_results.append({"name": v["name"], "steps": v["steps"], "marker": v["marker"],
                                                 "found": found, "blocked": not found,
                                                 "responses": trim(vr, v["marker"])})
+                related_results = _related_route_checks(sb, related_routes)
                 att["logs_after"] = sb.logs()
         except SandboxError as e:  # e.g. the patch broke the build or the app no longer starts
             att["problem"] = f"patched app did not run: {e}"
@@ -250,13 +286,17 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
             "notes": "source-only edits; normal-use request reaches the same route and succeeds"
             if att["still_works"] and status_ok else "route not usable for normal use after the patch",
         }
+        att["related_routes"] = related_results
         att["regression"] = {
             "normal_use_passed": bool(att["still_works"]),
             "vulnerable_operation_retested": bool(att["exploit_blocked"]),
             "payload_variants_total": len(variant_results),
             "payload_variants_blocked": sum(v["blocked"] for v in variant_results),
-            "related_routes_tested": False,
+            "related_routes_tested": bool(related_results),
+            "related_routes": related_results,
         }
+        if related_results:
+            record["not_tested"] = []
         att["outcome"] = classify_outcome(att)
         att["root_cause_verified"] = att["outcome"] == "root_cause_verified"
         emit("attempt", stage="reprove", finding_id=proven["finding_id"], n=n + 1, diff=att["diff"],

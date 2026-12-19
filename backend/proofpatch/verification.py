@@ -15,12 +15,15 @@ ATTACKISH = set("'\"`;|$()<>{}\\/%*= ")
 
 # (payload, marker_override or None): None reuses the proven plan's marker (same injected result)
 VARIANTS = {
-    "sql": [("' OR '1'='1' -- ", None), ('" OR "1"="1" -- ', None), ("'/**/OR/**/1=1--", None)],
-    "nosql": [({"$ne": None}, None), ({"$gt": ""}, None), ({"$regex": ".*"}, None)],
-    "eval": [("7*191", "1337"), ("6*193", "1158"), ("32*64", "2048")],
-    "shell": [("; echo $((7*191))", "1337"), ("| echo $((6*193))", "1158"), ("$(echo $((32*64)))", "2048")],
-    "path": [("..%2f", None), ("....//", None), ("..\\", None)],
+    "sql": [("' OR '1'='1' -- ", None), ('" OR "1"="1" -- ', None), ("'/**/OR/**/1=1--", None),
+            ("' OR 1=1--", None), ("') OR ('1'='1", None)],
+    "nosql": [({"$ne": None}, None), ({"$gt": ""}, None), ({"$regex": ".*"}, None), ({"$exists": True}, None)],
+    "eval": [("7*191", "1337"), ("6*193", "1158"), ("32*64", "2048"), ("process.version?7*191:0", "1337")],
+    "shell": [("; echo $((7*191))", "1337"), ("| echo $((6*193))", "1158"), ("$(echo $((32*64)))", "2048"),
+              ("&& echo $((7*191))", "1337")],
+    "path": [("..%2f", None), ("....//", None), ("..\\", None), ("%2e%2e%2f", None), ("%2e%2e/", None)],
 }
+TRAVERSAL_PAYLOADS = {"..%2f", "....//", "..\\", "%2e%2e%2f", "%2e%2e/"}
 
 
 def _looks_attackish(v) -> bool:
@@ -40,13 +43,21 @@ def _mutate_values(obj, payload):
 
     if isinstance(obj, dict):
         out = {}
+        last_key = None
         for k, v in obj.items():
+            if isinstance(v, str):
+                last_key = k
             if isinstance(v, dict):
                 out[k] = {k2: one(v2) for k2, v2 in v.items()}
             elif isinstance(v, list):
                 out[k] = [one(x) for x in v]
             else:
                 out[k] = one(v)
+        if not changed and last_key is not None:
+            # no obviously attack-shaped value (e.g. an opaque id): mutate the last string field
+            v = obj[last_key]
+            out[last_key] = copy.deepcopy(payload) if isinstance(payload, dict) else str(payload)
+            changed = True
         return out, changed
     if isinstance(obj, list):
         out = []
@@ -75,12 +86,16 @@ def _path_variant(path: str, payload):
             k, _, v = pair.partition("=")
             if _looks_attackish(v):
                 changed = True
-                if isinstance(payload, str) and payload in {"..%2f", "....//", "..\\"}:
+                if isinstance(payload, str) and payload in TRAVERSAL_PAYLOADS:
                     out.append(f"{k}={v.replace('../', payload, 1) if '../' in v else payload + v}")
                 else:
                     out.append(f"{k}={payload}")
             else:
                 out.append(pair)
+        if not changed and pairs:
+            k, _, v = pairs[-1].partition("=")
+            out[-1] = f"{k}={payload}"
+            changed = True
         return base + ("?" + "&".join(out) if changed else "?" + query), changed
     segs = path.split("/")
     out = []
@@ -88,12 +103,15 @@ def _path_variant(path: str, payload):
     for seg in segs:
         if seg and not SAFE_SEGMENT.match(seg):
             changed = True
-            if isinstance(payload, str) and payload in {"..%2f", "....//", "..\\"}:
+            if isinstance(payload, str) and payload in TRAVERSAL_PAYLOADS:
                 out.append(seg.replace("../", payload, 1) if "../" in seg else payload + seg)
             else:
                 out.append(str(payload))
         else:
             out.append(seg)
+    if not changed and len(segs) > 1 and isinstance(payload, str) and payload in TRAVERSAL_PAYLOADS:
+        out[-1] = str(payload)  # a traversal variant for a route with a plain file segment
+        changed = True
     return "/".join(out), changed
 
 
@@ -146,6 +164,9 @@ def classify_outcome(att: dict) -> str:
         return "exploit_still_reproduces"
     if not att.get("still_works"):
         return "functional_regression_failed"
+    related = att.get("related_routes") or []
+    if related and any(not r.get("reachable") for r in related):
+        return "functional_regression_failed"  # a route sharing the root cause was broken/removed
     review = att.get("diff_review") or {}
     if att.get("payload_variants_blocked") and review.get("route_usable") and review.get("diff_nonempty"):
         return "root_cause_verified"

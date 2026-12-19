@@ -131,9 +131,10 @@ class TargetSpec:
 
 MONGO = Service(
     name="mongo", image="mongo:4.4", alias="mongo",
-    args=["--memory", "512m", *HARDEN, "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "CHOWN",
-          "--cap-add", "DAC_OVERRIDE", "--read-only", "--tmpfs", "/data/db:uid=999,gid=999",
-          "--tmpfs", "/data/configdb:uid=999,gid=999", "--tmpfs", "/tmp"],
+    args=["--memory", "512m", "--memory-swap", "512m", *HARDEN, "--cap-add", "SETUID", "--cap-add", "SETGID",
+          "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--read-only",
+          "--tmpfs", "/data/db:uid=999,gid=999,size=256m",
+          "--tmpfs", "/data/configdb:uid=999,gid=999,size=64m", "--tmpfs", "/tmp:rw,size=64m"],
     ready_cmd=["mongo", "--quiet", "--eval", "db.runCommand({ping:1}).ok"],
 )
 
@@ -556,8 +557,8 @@ class Sandbox:
                            f"{svc.name} did not become ready")
         env = [a for k, v in self.spec.env.items() for a in ("-e", f"{k}={v}")]
         self._d("run", "-d", "--name", self.app, "--network", self.net, "--network-alias", "target",
-                "--memory", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp:rw,size=64m", *env,
-                self.image, *self.spec.cmd)
+                "--memory", "256m", "--memory-swap", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp:rw,size=64m",
+                *env, self.image, *self.spec.cmd)
         self.containers.append(self.app)
         self._wait_healthy()
         self.up_s = round(time.time() - t_up, 2)
@@ -609,8 +610,9 @@ class Sandbox:
     def _probe(self, plan: dict, timeout: int = PROBE_TIMEOUT_S) -> list[dict]:
         try:
             r = subprocess.run(
-                ["docker", "run", "--rm", "--network", self.net, "--memory", "128m", *HARDEN, "--read-only",
-                 "--user", "1000:1000", "-e", "PLAN=" + json.dumps(plan), PROBE_IMG, "node", "-e", PROBE_JS],
+                ["docker", "run", "--rm", "--network", self.net, "--memory", "128m", "--memory-swap", "128m",
+                 *HARDEN, "--read-only", "--user", "1000:1000", "-e", "PLAN=" + json.dumps(plan),
+                 PROBE_IMG, "node", "-e", PROBE_JS],
                 capture_output=True, text=True, timeout=timeout, env={**os.environ, **self.env} if self.env else None)
         except subprocess.TimeoutExpired:
             return [{"error": f"probe timed out after {timeout}s"}]

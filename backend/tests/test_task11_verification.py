@@ -85,7 +85,7 @@ def use_patched(monkeypatch, app):
 
 def test_sql_payload_variants_mutate_the_attack_value_and_keep_the_marker():
     variants = payload_variants(PLAN, "sql", [1])
-    assert len(variants) == 3
+    assert len(variants) == 5
     for v in variants:
         assert v["marker"] == PLAN["marker"]
         body = v["steps"][0]["body"]
@@ -96,15 +96,15 @@ def test_sql_payload_variants_mutate_the_attack_value_and_keep_the_marker():
 def test_eval_shell_and_path_variants_have_their_own_markers():
     ev = payload_variants({"steps": [{"method": "POST", "path": "/calc", "headers": {}, "body": {"expr": "7*191"}, "form": False}],
                            "marker": "1337"}, "eval", [1])
-    assert [v["marker"] for v in ev] == ["1337", "1158", "2048"]
+    assert [v["marker"] for v in ev] == ["1337", "1158", "2048", "1337"]
     assert ev[1]["steps"][0]["body"]["expr"] == "6*193"
     sh = payload_variants({"steps": [{"method": "GET", "path": "/ping?host=;id", "headers": {}, "body": None, "form": False}],
                            "marker": "uid="}, "shell", [1])
-    assert len(sh) == 3 and all(v["marker"] in {"1337", "1158", "2048"} for v in sh)
+    assert len(sh) == 4 and all(v["marker"] in {"1337", "1158", "2048"} for v in sh)
     pa = payload_variants({"steps": [{"method": "GET", "path": "/files?f=../../etc/passwd", "headers": {}, "body": None, "form": False}],
                            "marker": "root:"}, "path", [1])
-    assert len(pa) == 3 and all("..%2f" in v["steps"][0]["path"] or "....//" in v["steps"][0]["path"]
-                                or "..\\" in v["steps"][0]["path"] for v in pa)
+    assert len(pa) == 5 and all(any(tok in v["steps"][0]["path"] for tok in ("..%2f", "....//", "..\\", "%2e%2e"))
+                                for v in pa)
     assert payload_variants(PLAN, "env_route", [1]) == []
 
 
@@ -127,7 +127,7 @@ def test_patch_verified_at_root_cause_records_variants_regression_and_diff_revie
     nx = scripted_nexus(tmp_path, [json.dumps(GOOD_FIX)])
     rec = patch_and_reprove(FINDING, PROVEN, App(), nx, src, ["server.js"], tmp_path / "work")
     assert rec["fixed"] and rec["outcome"] == "root_cause_verified" and rec["root_cause_verified"]
-    assert rec["payload_variants_blocked"] and len(rec["payload_variants"]) == 3
+    assert rec["payload_variants_blocked"] and len(rec["payload_variants"]) == 5
     assert all(v["blocked"] for v in rec["payload_variants"])
     assert rec["regression"]["normal_use_passed"] and rec["regression"]["related_routes_tested"] is False
     assert rec["diff_review"]["route_usable"] and rec["diff_review"]["diff_nonempty"]
@@ -247,3 +247,93 @@ def test_pipeline_marks_sandbox_error_kind_on_build_failure(tmp_path, monkeypatc
                "sink": {"kind": "path", "call": "res.sendFile", "line": 1, "dynamic": True, "file": ""}}}
     out = pipeline.run_exploits([finding], ing, object(), tmp_path / "run", 1, patch=True)
     assert out["error_kind"] == "sandbox" and out["failure_kind"] is None
+
+
+# ---------- related-route regression tests (open Task 11 item) ----------
+
+class RouteStatusApp(App):
+    def __init__(self, related_status=200, **kw):
+        super().__init__(**kw)
+        self.related_status = related_status
+
+    def fire(self, steps):
+        out = []
+        for s in steps:
+            if s["path"].startswith("/users/"):
+                out.append({"method": s["method"], "path": s["path"], "status": self.related_status, "body": "ok"})
+            else:
+                out.extend(super().fire([s]))
+        return out
+
+
+def test_related_routes_sharing_the_root_cause_are_tested_and_pass(tmp_path, src, monkeypatch):
+    use_patched(monkeypatch, RouteStatusApp(vulnerable=False, works=True))
+    nx = scripted_nexus(tmp_path, [json.dumps(GOOD_FIX)])
+    rec = patch_and_reprove(FINDING, PROVEN, App(), nx, src, ["server.js"], tmp_path / "work",
+                            related_routes=[{"method": "GET", "route": "/users/:id"}])
+    assert rec["outcome"] == "root_cause_verified" and rec["root_cause_verified"]
+    assert rec["regression"]["related_routes_tested"] is True
+    rel = rec["regression"]["related_routes"][0]
+    assert rel["route"] == "GET /users/:id" and rel["probe"] == "/users/1" and rel["reachable"] is True
+    assert rec["not_tested"] == []
+
+
+def test_a_related_route_broken_by_the_patch_is_a_functional_regression(tmp_path, src, monkeypatch):
+    use_patched(monkeypatch, RouteStatusApp(related_status=404, vulnerable=False, works=True))
+    nx = scripted_nexus(tmp_path, [json.dumps(GOOD_FIX)])
+    rec = patch_and_reprove(FINDING, PROVEN, App(), nx, src, ["server.js"], tmp_path / "work",
+                            related_routes=[{"method": "GET", "route": "/users/{id}"}])
+    assert rec["outcome"] == "functional_regression_failed" and not rec["root_cause_verified"]
+    assert rec["regression"]["related_routes"][0]["reachable"] is False
+
+
+def test_related_routes_are_derived_from_shared_handler_or_sink_files():
+    from proofpatch.pipeline import _related_routes
+    proven = {"id": "A", "file": "users.controller.ts", "route": "/users/:id", "method": "GET",
+              "sink": {"file": "users.repository.ts", "kind": "sql", "call": "db.query"}}
+    findings = [
+        {"path": proven},
+        {"path": {"id": "B", "file": "users.controller.ts", "route": "/users", "method": "POST",
+                  "sink": {"file": "other.ts", "kind": "sql", "call": "db.query"}}},
+        {"path": {"id": "C", "file": "other.controller.ts", "route": "/other", "method": "GET",
+                  "sink": {"file": "users.repository.ts", "kind": "sql", "call": "db.query"}}},
+        {"path": {"id": "D", "file": "unrelated.ts", "route": "/unrelated", "method": "GET",
+                  "sink": {"file": "unrelated.ts", "kind": "sql", "call": "db.query"}}},
+    ]
+    assert [(r["method"], r["route"]) for r in _related_routes(findings, proven)] == [
+        ("POST", "/users"), ("GET", "/other")]
+
+
+# ---------- expanded variants ----------
+
+def test_variant_fallback_mutates_an_opaque_value():
+    plan = {"steps": [{"method": "POST", "path": "/item", "headers": {}, "body": {"id": "12345"}, "form": False}],
+            "marker": "admin"}
+    vs = payload_variants(plan, "sql", [1])
+    assert vs and all(v["steps"][0]["body"]["id"] != "12345" for v in vs)
+
+
+# ---------- strict nonce binding for code execution ----------
+
+def test_code_execution_requires_nonce_bound_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(exploit_mod, "nonce_challenge", lambda: {"a": 123, "b": 456, "result": "56088"})
+    eval_finding = {"vuln_type": "eval injection", "reason": "eval",
+                    "path": {**FINDING["path"], "sink": {**FINDING["path"]["sink"], "kind": "eval", "call": "eval"}}}
+    legacy = {"steps": [{"method": "POST", "path": "/calc", "headers": {}, "body": {"expr": "7*191"}, "form": False}],
+              "marker": "pp1337", "explanation": "server computes 1337"}
+    bound = {"steps": [{"method": "POST", "path": "/calc", "headers": {}, "body": {"expr": "123*456"}, "form": False}],
+             "marker": "pp56088", "explanation": "server computes the nonce"}
+    nx = scripted_nexus(tmp_path, [json.dumps(legacy), json.dumps(bound)])
+    sb = FakeSandbox(["pp56088", "nothing"])
+    rec = prove(eval_finding, sb, nx, TARGET, ["server.js"])
+    assert rec["confirmed"] and rec["proof_binding"] == "nonce" and rec["nonce_bound"] is True
+    assert len(rec["attempts"]) == 2
+    assert "nonce" in (rec["attempts"][0]["problem"] or "")
+    assert len(sb.fired) == 1  # the non-nonce-bound plan was never fired
+
+
+def test_data_injection_families_keep_marker_baseline_fallback(tmp_path):
+    nx = scripted_nexus(tmp_path, [json.dumps(SQLI_PLAN)])
+    sb = FakeSandbox(['{"users":[{"role":"admin"}]}', '{"error":"invalid credentials"}'])
+    rec = prove(FINDING, sb, nx, TARGET, ["server.js"])
+    assert rec["confirmed"] and rec["proof_binding"] == "marker_baseline"

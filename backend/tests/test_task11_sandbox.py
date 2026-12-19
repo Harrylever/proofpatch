@@ -127,3 +127,17 @@ def test_marker_spoofing_control_is_the_baseline_and_nonce():
     assert "def baseline_check" in src and "fresh()" in src
     assert "def nonce_challenge" in src and "secrets.randbelow" in src
     assert "nonce_bound" in src and "proof_binding" in src
+
+
+def test_memory_swap_is_disabled_and_service_tmpfs_is_size_limited(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sandbox, "_docker", lambda *a, **k: calls.append(a) or _fake_proc())
+    monkeypatch.setattr(Sandbox, "_wait_healthy", lambda self: None)
+    monkeypatch.setattr(Sandbox, "build", lambda self: None)
+    sb = Sandbox(tmp_path, TargetSpec("demo", 3000, services=[MONGO]), tag="swap")
+    sb.up()
+    app = next(c for c in calls if tuple(c[:2]) == ("run", "-d") and sb.app in c)
+    mongo = next(c for c in calls if "run" in c and "mongo" in " ".join(c) and sb.app not in c)
+    assert "--memory-swap" in app and app[app.index("--memory-swap") + 1] == "256m"
+    assert "--memory-swap" in mongo and mongo[mongo.index("--memory-swap") + 1] == "512m"
+    assert any(str(x).startswith("/data/db") and "size=" in str(x) for x in mongo)

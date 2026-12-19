@@ -117,6 +117,18 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
             "function_id": handler_fn, "file": file, "line": p.get("handler_line"), "language": p.get("lang") or "js",
             "route_id": route_id, "role": "handler", "adapter": adapter, "via": "",
         })
+        fn_ids = [handler_fn]
+        for hop in [h.strip() for h in str(p.get("via") or "").split("->") if h.strip()]:
+            fid_hop = stable_id("fn", method, route, file, hop)
+            functions.setdefault(fid_hop, {
+                "function_id": fid_hop, "file": "", "line": None, "language": p.get("lang") or "js",
+                "route_id": route_id, "role": "callee", "adapter": adapter, "via": hop,
+            })
+            fn_ids.append(fid_hop)
+        routes[route_id].setdefault("function_ids", [])
+        for fid_hop in fn_ids:
+            if fid_hop not in routes[route_id]["function_ids"]:
+                routes[route_id]["function_ids"].append(fid_hop)
         sink_file = sink.get("file") or file
         sink_id = stable_id("sink", fp)
         sinks[sink_id] = {
