@@ -16,8 +16,10 @@ from .benchmarks import score
 from .config import Settings
 from .dataflow import SCHEMA_VERSION
 from .detect import detect
+from .evidence import finding_state, verification_summary
 from .exploit import plan_only, prove
 from .ingest import IngestResult, collect_files, ingest, save_paste
+from .ir import build_ir
 from .mapper import map_repo
 from .nexus import Nexus, NexusError
 from .patch import patch_and_reprove
@@ -121,24 +123,32 @@ def _accumulate_model(metrics: dict, row: dict) -> None:
 
 
 def _annotate_evidence(result: dict, exploit_out: dict) -> None:
-    """Set execution_status / fix_status on each finding's path (additive, never a verdict)."""
+    """Set execution_status / fix_status / evidence_state on each finding (additive, never a
+    verdict). The evidence state machine separates proven (marker) from judged (inconclusive) and
+    exploit_blocked from fix_verified."""
     proven_id = (exploit_out.get("proven") or {}).get("finding_id")
-    tried_ids = {t.get("finding_id") for t in exploit_out.get("tried") or []}
+    proven_proof = (exploit_out.get("proven") or {}).get("proof")
+    tried = {t.get("finding_id"): t for t in exploit_out.get("tried") or []}
     patch = exploit_out.get("patch") or {}
     for f in result.get("findings", []):
         p = f.get("path") or {}
         fid = p.get("id")
+        tr = tried.get(fid)
+        marker_proven = fid == proven_id and proven_proof == "marker"
         if fid == proven_id:
             p["execution_status"] = "proven"
             if patch.get("fixed"):
                 p["fix_status"] = "fix_verified"
             elif patch and not patch.get("skipped"):
                 p["fix_status"] = "attempted"
-        elif fid in tried_ids:
+        elif fid in tried:
             p["execution_status"] = "inconclusive"
         else:
             p.setdefault("execution_status", "not_attempted")
         p.setdefault("fix_status", "not_attempted")
+        p["evidence_state"] = finding_state(p, tr, proven=marker_proven,
+                                            patch=patch if marker_proven else None)
+        f["evidence_state"] = p["evidence_state"]
 
 
 def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
@@ -198,6 +208,9 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
                   "truncated": ing.truncated, "candidates": 0, "triaged": 0, "findings": [],
                   "run_dir": str(run_dir), "stack": stack, "unsupported": stack["message"], "metrics": metrics}
+        result["verification"] = verification_summary(None)
+        result["ir"] = build_ir([], source_label=source, files=len(ing.files), truncated=ing.truncated,
+                                stack=stack, findings=[], exploit={}, metrics=metrics)
         emit("step", step="report", status="start")
         t_phase = time.perf_counter()
         report = build_report(result, nexus)  # nothing proven, so no model call
@@ -236,11 +249,17 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason="not requested")
     metrics["phases_ms"]["exploit"] = round((time.perf_counter() - t_phase) * 1000, 2)
+    _annotate_evidence(result, result.get("exploit") or {})
     if result.get("exploit"):
-        _annotate_evidence(result, result["exploit"])
         sbx = result["exploit"].get("sandbox") or {}
         if sbx.get("timings_s"):
             metrics["sandbox"] = sbx["timings_s"]
+    proven_id = ((result.get("exploit") or {}).get("proven") or {}).get("finding_id")
+    patch_rec = (result.get("exploit") or {}).get("patch") if proven_id else None
+    result["verification"] = verification_summary(patch_rec)
+    result["ir"] = build_ir(paths, source_label=source, files=len(ing.files), truncated=ing.truncated,
+                            stack=stack, findings=result.get("findings") or [],
+                            exploit=result.get("exploit"), metrics=metrics)
 
     if _is_nodegoat(ing.root):  # score the run against NodeGoat's documented flaws
         result["benchmark"] = score(result)
@@ -318,11 +337,13 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]
                    and (py_only or f["path"].get("lang") != "python")]
     targets = exploitable if all_findings else exploitable[:top]
-    out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": []}
+    out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": [],
+                 "error_kind": None, "failure_kind": None}
     if not py_only and any(f["parsed"] and f["exploitable"] and f["path"].get("lang") == "python" for f in ranked):
         out["note"] = MIXED_PYTHON_NOTE
     if not targets:
         out["error"] = out.get("note") or _nothing_to_prove(candidates)
+        out["error_kind"] = "no_targets"
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason=out["error"])
         return out
@@ -375,10 +396,14 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
                 done_steps.add("patch")
     except (SandboxError, NexusError, RemoteError) as e:  # recorded, so the run file and report are still written
         out["error"] = f"{type(e).__name__}: {e}"
+        out["error_kind"] = "sandbox" if isinstance(e, (SandboxError, RemoteError)) else "model"
         emit("step", step=step, status="error", error=out["error"])
         why = "sandbox build failed" if "image build failed" in out["error"] or "not in this folder" in out["error"] \
             else "the sandbox failed before this step"
         for s in ("exploit", "verify", "patch"):
             if s != step and s not in done_steps:
                 emit("step", step=s, status="skipped", reason=why)
+    if not out["proven"] and out["tried"]:
+        out["failure_kind"] = ("sandbox" if all(t.get("failure_kind") == "sandbox" for t in out["tried"])
+                               else "exploit_not_proven")
     return out

@@ -35,7 +35,7 @@ def test_path_and_sink_serialize_old_keys_plus_versioned_new_ones():
     for key in ("sink",):
         for old in ("kind", "call", "line", "dynamic", "file", "tainted", "trace"):
             assert old in d[key], old
-    assert d["schema_version"] == "1.1" and d["sink"]["schema_version"] == "1.1"
+    assert d["schema_version"] == "1.2" and d["sink"]["schema_version"] == "1.2"
     assert d["provenance"] and d["sink"]["provenance"]
     assert d["sink"]["taint_certainty"] == "tainted" and d["sink"]["sink_confidence"] in {"high", "medium", "low"}
     for key in ("discovery_confidence", "flow_confidence", "sink_confidence", "mitigation_confidence",

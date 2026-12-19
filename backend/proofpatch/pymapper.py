@@ -2982,14 +2982,17 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
             if reason not in s.partial_reasons:
                 s.partial_reasons.append(reason)
     unres = ["dynamic route path (not a literal)"] if dynamic_path else []
+    from .ir import fingerprint_path
     out = []
     for method in methods:
         for i, (via, sfile, s, snip) in enumerate(candidates):
-            out.append(Path_(id=f"{method} {full}:{sfile}:{s.line}:{i}", file=rel, route=full, method=method,
-                             handler_line=_line(fn), sources=sources, sink=s, route_file=rel, via=via,
-                             snippet=snip, lang="python", unresolved=list(unres), dependencies=list(deps),
-                             confidence="low" if dynamic_path else "high",
-                             **_py_dimensions(s, via, False, dynamic_path)))
+            p = Path_(id=f"{method} {full}:{sfile}:{s.line}:{i}", file=rel, route=full, method=method,
+                      handler_line=_line(fn), sources=sources, sink=s, route_file=rel, via=via,
+                      snippet=snip, lang="python", unresolved=list(unres), dependencies=list(deps),
+                      confidence="low" if dynamic_path else "high",
+                      **_py_dimensions(s, via, False, dynamic_path))
+            p.fingerprint = fingerprint_path(p.to_dict())
+            out.append(p)
     return out
 
 

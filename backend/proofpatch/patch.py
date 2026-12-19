@@ -20,6 +20,7 @@ from .exploit import _json_obj, _summary, build_context, marker_hits, parse_plan
 from .ingest import JS_EXTS
 from .nexus import Nexus
 from .sandbox import Sandbox, SandboxError
+from .verification import classify_outcome, payload_variants
 
 SOURCE_EXTS = JS_EXTS | {".py"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
 NOT_EDITABLE = {"setup.py", "conftest.py", "sitecustomize.py"}  # Python files that run at build or import time
@@ -162,7 +163,16 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
     patches a fresh copy of `src` in `work/patched`, rebuilds it, and fires the same exploit."""
     plan = proven["plan"]
     context = build_context(finding["path"], src, files)
-    record: dict = {"finding_id": proven["finding_id"], "fixed": False, "attempts": []}
+    record: dict = {"finding_id": proven["finding_id"], "fixed": False, "attempts": [],
+                    "outcome": None, "root_cause_verified": False, "payload_variants_blocked": False,
+                    "regression": None, "diff_review": None,
+                    "not_tested": ["related routes/handlers sharing the root cause"]}
+    hit_steps = None
+    for a in reversed(proven.get("attempts") or []):
+        if a.get("marker_found_in_steps"):
+            hit_steps = a["marker_found_in_steps"]
+            break
+    sink_kind = (finding.get("path", {}).get("sink") or {}).get("kind", "")
     feedback = ""
     sys_prompt = system(finding["path"].get("lang", "js"))
     for n in range(attempts):
@@ -205,26 +215,64 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
             feedback = f"Your edits could not be applied: {e}"
             continue
         att["diff"] = unified_diff(texts)
+        variants = payload_variants(plan, sink_kind, hit_steps)
+        variant_results: list[dict] = []
         try:
             with Sandbox(patched, original.spec) as sb:
                 exploit_after = sb.fire(plan["steps"])
                 check_after = sb.fire(fix["check"]["steps"])
+                exploit_blocked = not marker_hits(exploit_after, plan["marker"])
+                if exploit_blocked:  # only meaningful when the original payload is blocked
+                    for v in variants:
+                        vr = sb.fire(v["steps"])
+                        found = bool(marker_hits(vr, v["marker"]))
+                        variant_results.append({"name": v["name"], "steps": v["steps"], "marker": v["marker"],
+                                                "found": found, "blocked": not found,
+                                                "responses": trim(vr, v["marker"])})
                 att["logs_after"] = sb.logs()
         except SandboxError as e:  # e.g. the patch broke the build or the app no longer starts
             att["problem"] = f"patched app did not run: {e}"
+            att["outcome"] = classify_outcome(att)
+            record["outcome"] = att["outcome"]
             emit("attempt", stage="patch_problem", finding_id=proven["finding_id"], n=n + 1, problem=att["problem"])
             feedback = f"The patched app did not build or start: {e}"
             continue
-        att["exploit_blocked"] = not marker_hits(exploit_after, plan["marker"])
+        att["exploit_blocked"] = exploit_blocked
         att["still_works"] = _passes(check_after, fix["check"]["marker"])
         att["exploit_after"] = trim(exploit_after, plan["marker"])
         att["check_after"] = trim(check_after, fix["check"]["marker"])
+        att["payload_variants"] = variant_results
+        att["payload_variants_blocked"] = bool(variant_results) and all(v["blocked"] for v in variant_results)
+        status_ok = all(r.get("status") not in {404, 410} for r in check_after) if check_after else False
+        att["diff_review"] = {
+            "files": sorted(texts.keys()), "diff_nonempty": bool(att["diff"].strip()),
+            "route_usable": bool(att["still_works"] and status_ok),
+            "notes": "source-only edits; normal-use request reaches the same route and succeeds"
+            if att["still_works"] and status_ok else "route not usable for normal use after the patch",
+        }
+        att["regression"] = {
+            "normal_use_passed": bool(att["still_works"]),
+            "vulnerable_operation_retested": bool(att["exploit_blocked"]),
+            "payload_variants_total": len(variant_results),
+            "payload_variants_blocked": sum(v["blocked"] for v in variant_results),
+            "related_routes_tested": False,
+        }
+        att["outcome"] = classify_outcome(att)
+        att["root_cause_verified"] = att["outcome"] == "root_cause_verified"
         emit("attempt", stage="reprove", finding_id=proven["finding_id"], n=n + 1, diff=att["diff"],
              exploit_blocked=att["exploit_blocked"], still_works=att["still_works"],
-             exploit_after=att["exploit_after"], check_after=att["check_after"])
+             exploit_after=att["exploit_after"], check_after=att["check_after"],
+             outcome=att["outcome"], root_cause_verified=att["root_cause_verified"],
+             payload_variants=variant_results)
         if att["exploit_blocked"] and att["still_works"]:
-            record.update(fixed=True, diff=att["diff"], explanation=fix["explanation"])
+            record.update(fixed=True, diff=att["diff"], explanation=fix["explanation"],
+                          outcome=att["outcome"], root_cause_verified=att["root_cause_verified"],
+                          payload_variants_blocked=att["payload_variants_blocked"],
+                          payload_variants=variant_results, regression=att["regression"],
+                          diff_review=att["diff_review"])
             break
+        record["outcome"] = att["outcome"]
+        record["root_cause_verified"] = False
         feedback = ("The exploit marker still appeared after your fix.\n" if not att["exploit_blocked"] else "") + \
                    ("Normal use broke after your fix (check marker missing).\n" if not att["still_works"] else "") + \
                    f"Exploit responses after the fix:\n{_summary(exploit_after)}\n" \

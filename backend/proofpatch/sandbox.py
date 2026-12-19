@@ -556,7 +556,7 @@ class Sandbox:
                            f"{svc.name} did not become ready")
         env = [a for k, v in self.spec.env.items() for a in ("-e", f"{k}={v}")]
         self._d("run", "-d", "--name", self.app, "--network", self.net, "--network-alias", "target",
-                "--memory", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp", *env,
+                "--memory", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp:rw,size=64m", *env,
                 self.image, *self.spec.cmd)
         self.containers.append(self.app)
         self._wait_healthy()
@@ -610,7 +610,7 @@ class Sandbox:
         try:
             r = subprocess.run(
                 ["docker", "run", "--rm", "--network", self.net, "--memory", "128m", *HARDEN, "--read-only",
-                 "-e", "PLAN=" + json.dumps(plan), PROBE_IMG, "node", "-e", PROBE_JS],
+                 "--user", "1000:1000", "-e", "PLAN=" + json.dumps(plan), PROBE_IMG, "node", "-e", PROBE_JS],
                 capture_output=True, text=True, timeout=timeout, env={**os.environ, **self.env} if self.env else None)
         except subprocess.TimeoutExpired:
             return [{"error": f"probe timed out after {timeout}s"}]

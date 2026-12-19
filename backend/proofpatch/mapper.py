@@ -118,6 +118,8 @@ class Path_:
     analysis_partial: bool = False                   # analysis incomplete (budget / non-convergence)
     partial_reasons: list = field(default_factory=list)
     dependencies: list = field(default_factory=list)  # FastAPI Depends/Security facts (Task 9)
+    fingerprint: str = ""  # stable finding fingerprint, independent of line numbers (Task 11)
+    evidence_state: str = ""  # evidence state machine state (Task 11; set from run records)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -3285,10 +3287,13 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
                 s.analysis_partial = True
             if reason not in s.partial_reasons:
                 s.partial_reasons.append(reason)
+    from .ir import fingerprint_path
     for i, (via, sfile, s, snip, unres, sf) in enumerate(candidates):
-        out.append(Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
-                         via=via, snippet=snip, unresolved=list(unres),
-                         **_dimensions(s, fr.confidence, via, unres, sf), **common))
+        p = Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
+                  via=via, snippet=snip, unresolved=list(unres),
+                  **_dimensions(s, fr.confidence, via, unres, sf), **common)
+        p.fingerprint = fingerprint_path(p.to_dict())
+        out.append(p)
     if not ri.nosql:  # NoSQL calls are only risky where the repo actually uses MongoDB/mongoose
         out = [p for p in out if p.sink.kind != "nosql"]
     return out

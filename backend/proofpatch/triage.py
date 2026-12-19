@@ -126,7 +126,9 @@ def triage(paths: list[Path_], nexus: Nexus, limit: int = 15, effort: str | None
             v = parse_verdict(nexus.chat("triage_retry", SYSTEM + STRICT, prompt, max_tokens=3000, reasoning_effort=effort))
         if p.unresolved and v["parsed"]:
             v["score"] = min(v["score"], 7)  # the deciding service body was never shown
-        results.append({"path": p.to_dict() | {"snippet": None}, **v, "retried": retried})
+        pdict = p.to_dict() | {"snippet": None}
+        results.append({"path": pdict, "fingerprint": pdict.get("fingerprint") or p.fingerprint, **v,
+                        "retried": retried})
     # scored findings first by exploitability and score; unscored ones after, never mixed in as "unlikely"
     results.sort(key=lambda r: (r["parsed"], r["exploitable"], r["score"]), reverse=True)
     return results

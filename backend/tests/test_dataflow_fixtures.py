@@ -74,7 +74,7 @@ def test_two_source_branch_keeps_both_sources_in_provenance(tmp_path):
     assert p.sink.tainted and p.sink.taint_certainty == "tainted"
     details = " ".join(s.get("detail", "") for s in p.sink.provenance)
     assert "req.body.a" in details and "req.query.b" in details
-    assert p.schema_version == p.sink.schema_version == "1.1"
+    assert p.schema_version == p.sink.schema_version == "1.2"
     assert p.sink.sink_confidence in {"high", "medium", "low"}
     assert p.sink.rule
     assert p.discovery_confidence in {"high", "low"} and p.flow_confidence in {"high", "medium"}

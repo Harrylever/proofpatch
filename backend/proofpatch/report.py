@@ -8,7 +8,10 @@ facts is used instead, so a report always comes out and never contains invented 
 import json
 import re
 
+from .dataflow import SCHEMA_VERSION
+from .evidence import verification_summary
 from .exploit import _json_obj, visible
+from .ir import migrate_result
 from .nexus import Nexus, NexusError
 from .standards import tags_for
 
@@ -67,14 +70,19 @@ def _evidence(responses: list[dict], steps: list[int]) -> dict:
 
 
 def build_facts(result: dict) -> dict:
-    """The report's facts, all taken from the run record."""
+    """The report's facts, all taken from the run record (old saved runs are migrated on read)."""
+    if result.get("schema_version") != SCHEMA_VERSION or "ir" not in result:
+        result = migrate_result(result)
     ex = result.get("exploit") or {}
     proven = ex.get("proven")
     findings = result["findings"]
+    patch_rec = ex.get("patch") if proven else None
     facts: dict = {"source": result["source"], "files": result["files"], "candidates": result["candidates"],
                    "triaged": result["triaged"], "sandbox": ex.get("sandbox"), "proven": None, "others": [],
                    "mode": ex.get("mode") or result.get("mode") or "full", "planned": [],
-                   "metrics": result.get("metrics") or None}
+                   "metrics": result.get("metrics") or None,
+                   "verification": result.get("verification") or verification_summary(patch_rec),
+                   "schema_version": result.get("schema_version")}
     for rec in ex.get("planned", []):
         if rec.get("plan"):
             facts["planned"].append({"finding_id": rec["finding_id"], "steps": [_step_text(s) for s in rec["plan"]["steps"]],
@@ -88,7 +96,9 @@ def build_facts(result: dict) -> dict:
                  "confidence": _confidence(p), "unresolved": p.get("unresolved") or [],
                  "partial_reasons": p.get("partial_reasons") or [],
                  "dependencies": p.get("dependencies") or [],
-                 "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or ""}
+                 "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or "",
+                 "fingerprint": p.get("fingerprint") or f.get("fingerprint") or "",
+                 "evidence_state": p.get("evidence_state") or f.get("evidence_state") or ""}
         if p["id"] == proven_id:
             continue
         entry["status"] = "found, not yet proven" if f["exploitable"] else "judged unlikely"
@@ -112,6 +122,9 @@ def build_facts(result: dict) -> dict:
             "partial_reasons": p.get("partial_reasons") or [],
             "dependencies": p.get("dependencies") or [],
             "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or "",
+            "fingerprint": p.get("fingerprint") or f.get("fingerprint") or "",
+            "evidence_state": p.get("evidence_state") or f.get("evidence_state") or "",
+            "proof_binding": proven.get("proof_binding") or ("nonce" if proven.get("nonce_bound") else "marker_baseline"),
         }
         pt = ex.get("patch")
         if pt and pt.get("skipped"):
@@ -289,11 +302,17 @@ def to_markdown(report: dict) -> str:
             out.append("- **Dependencies:** " + "; ".join(
                 f"{d.get('dependency')} ({d.get('kind')}"
                 + ("" if d.get("resolved", True) else ", unresolved") + ")" for d in pf["dependencies"]))
+        if pf.get("evidence_state"):
+            out.append(f"- **Evidence state:** `{pf['evidence_state']}`")
+        if pf.get("fingerprint"):
+            out.append(f"- **Fingerprint:** `{pf['fingerprint']}`")
         out += ["", "### What was wrong", "", prose["what_was_wrong"], "",
                 "### How it was proven", "", prose["how_it_was_proven"], "",
                 f"Proof: **{pf['proof']}**"
-                + (f" (the response contained `{pf['marker']}`, text that is not in the request)" if pf["proof"] == "marker"
-                   else " (no marker appeared; a model judged the responses and logs)")
+                + (f" (the response contained `{pf['marker']}`, text that is not in the request"
+                   + (f"; nonce-bound: {pf.get('proof_binding')}" if pf.get("proof_binding") else "") + ")"
+                   if pf["proof"] == "marker"
+                   else " (no marker appeared; a model judged the responses and logs; not deterministic proof)")
                 + f", after {pf['attempts']} attempt(s), in a sandbox with no internet access.", "",
                 "```http", *pf["steps"], "```", "",
                 f"Response to step {pf['evidence']['step']} (HTTP {pf['evidence']['status']}):", "",
@@ -321,8 +340,8 @@ def to_markdown(report: dict) -> str:
     if f["others"]:
         out += ["## Other findings", "",
                 "These were found in the code but not proven here, so treat them as leads, not facts.", "",
-                "| Route | Where | Class | Standards | Score | Status | Confidence | Unknown |",
-                "|---|---|---|---|---|---|---|---|"]
+                "| Route | Where | Class | Standards | Score | Status | Confidence | Unknown | Evidence |",
+                "|---|---|---|---|---|---|---|---|---|"]
         for o in f["others"]:
             tag = f"{o['tags']['cwe']['id']}, ASVS {o['tags']['asvs']['id']}" if o["tags"] else "-"
             cls = o["tags"]["title"] if o["tags"] else o["kind"]
@@ -333,8 +352,19 @@ def to_markdown(report: dict) -> str:
                                    + ("" if d.get("resolved", True) else " (unresolved)")
                                    for d in (o.get("dependencies") or [])]) or "-"
             out.append(f"| `{o['route']}` | `{o['where']}` | {cls} | {tag} | {o['score']}/10 | {o['status']} "
-                       f"| {conf} | {unknown} |")
+                       f"| {conf} | {unknown} | {o.get('evidence_state') or '-'} |")
         out.append("")
+    v = f.get("verification")
+    if v:
+        out += ["## Verification", "",
+                f"- Outcome: `{v.get('outcome') or 'not_attempted'}`; root cause verified: "
+                f"{'yes' if v.get('root_cause_verified') else 'no'}",
+                f"- Original payload blocked: {'yes' if v.get('original_payload_blocked') else 'no'}; "
+                f"payload variants blocked: {'yes' if v.get('payload_variants_blocked') else 'no'}; "
+                f"normal use passed: {'yes' if v.get('normal_use_passed') else 'no'}; "
+                f"route still usable: {'yes' if v.get('route_still_usable') else 'no'}",
+                f"- Not tested: {', '.join(v.get('not_tested') or ['related routes/handlers sharing the root cause'])}",
+                ""]
     if f.get("metrics"):
         m = f["metrics"]
         phases = ", ".join(f"{k} {v} ms" for k, v in (m.get("phases_ms") or {}).items())
