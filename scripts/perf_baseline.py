@@ -87,8 +87,10 @@ def compare(baseline: dict, current: dict) -> list[str]:
     problems = []
     tol = baseline.get("time_tolerance", TIME_TOLERANCE)
     slack = baseline.get("time_slack_ms", TIME_SLACK_MS)
+    # capture() returns the whole document ({"schema_version", ..., "repos": {...}}); compare repos
+    current_repos = current.get("repos", current) if isinstance(current.get("repos"), dict) else current
     for name, base in baseline.get("repos", {}).items():
-        cur = current.get(name)
+        cur = current_repos.get(name)
         if cur is None:
             continue  # repo not checked out here (CI has the targets only)
         base_ms = base.get("map_ms_min", base["map_ms"])
