@@ -809,8 +809,153 @@ class Discovery:
                 self._walk_obj(child, _join(prefix, pfx), seen | {child.id}, True, by_obj, out, served)
 
 
+# ----- Next.js file-based routes: App Router route handlers and Pages Router API routes -----
+NEXT_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+NEXT_APP_ROUTE = re.compile(r"(?:^|/)app/(?:(.+)/)?route\.[cm]?[jt]sx?$")
+NEXT_PAGES_API = re.compile(r"(?:^|/)pages/(api(?:/.*)?)\.[cm]?[jt]sx?$")
+
+
+def is_next_file(rel: str) -> bool:
+    return bool(NEXT_APP_ROUTE.search(rel) or NEXT_PAGES_API.search(rel))
+
+
+def _next_url(segments: list[str]) -> str:
+    """File-system segments -> URL: route groups `(x)`, parallel slots `@x` and private `_x` folders
+    are not in the URL; `[id]` -> `:id`, `[...slug]` -> `*slug`."""
+    out: list[str] = []
+    for s in segments:
+        if not s or (s.startswith("(") and s.endswith(")")) or s.startswith(("@", "_")):
+            continue
+        m = re.fullmatch(r"\[\[\.\.\.(.+)\]\]|\[\.\.\.(.+)\]|\[(.+)\]", s)
+        if m:
+            name = next(g for g in m.groups() if g)
+            out.append("*" + name if "..." in s else ":" + name)
+        else:
+            out.append(s)
+    return "/" + "/".join(out) if out else "/"
+
+
+def _next_app_handlers(sym: "_Syms", root: Node) -> list[tuple[str, Node, int]]:
+    """(METHOD, handler function, line) for each HTTP method a route.ts file exports."""
+    out: list[tuple[str, Node, int]] = []
+    for n in root.named_children:
+        if n.type != "export_statement":
+            continue
+        decl, value = n.child_by_field_name("declaration"), n.child_by_field_name("value")
+        if decl is not None and decl.type == "function_declaration":
+            nm = decl.child_by_field_name("name")
+            if nm is not None and _text(nm) in NEXT_METHODS:
+                out.append((_text(nm), decl, _line(nm)))
+        elif decl is not None and decl.type == "lexical_declaration":
+            for d in decl.named_children:
+                if d.type != "variable_declarator":
+                    continue
+                nm, v = d.child_by_field_name("name"), d.child_by_field_name("value")
+                if nm is None or _text(nm) not in NEXT_METHODS or v is None:
+                    continue
+                fn = sym.funcs.get(_text(v)) if v.type == "identifier" else (v if v.type in FUNC_TYPES else None)
+                if fn is not None:
+                    out.append((_text(nm), fn, _line(nm)))
+        elif value is not None and value.type == "identifier" and _text(value) in NEXT_METHODS \
+                and _text(value) in sym.funcs:
+            out.append((_text(value), sym.funcs[_text(value)], _line(value)))
+        else:
+            for c in n.children:
+                if c.type != "export_clause":
+                    continue
+                for s in c.named_children:
+                    nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
+                    if nm is None:
+                        continue
+                    exported = _text(al or nm)
+                    if exported in NEXT_METHODS and _text(nm) in sym.funcs:
+                        out.append((exported, sym.funcs[_text(nm)], _line(s)))
+    return out
+
+
+def _next_page_handler(sym: "_Syms", root: Node) -> Node | None:
+    for n in root.named_children:
+        if n.type != "export_statement" or not any(c.type == "default" for c in n.children):
+            continue
+        for c in n.named_children:
+            if c.type in FUNC_TYPES:
+                return c
+            if c.type == "identifier":
+                return sym.funcs.get(_text(c))
+            if c.type == "lexical_declaration":
+                for d in c.named_children:
+                    if d.type == "variable_declarator":
+                        v = d.child_by_field_name("value")
+                        if v is not None and v.type in FUNC_TYPES:
+                            return v
+    return None
+
+
+def _method_checks(fn: Node, req: str) -> list[str]:
+    """HTTP methods a Pages API handler branches on: `req.method === 'POST'` or `switch (req.method)`."""
+    found: list[str] = []
+
+    def add(m: str) -> None:
+        if m.upper() in NEXT_METHODS and m.upper() not in found:
+            found.append(m.upper())
+
+    def bare(n: Node) -> str:
+        t = _text(n).strip()
+        while t.startswith("(") and t.endswith(")"):
+            t = t[1:-1].strip()
+        return t
+
+    for n in _walk(fn):
+        if n.type == "binary_expression":
+            op = n.child_by_field_name("operator")
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            # `!==` is the usual guard (`if (req.method !== 'POST') return 405`): the literal is the
+            # method the handler serves, just like `===`
+            if op is None or _text(op) not in {"==", "===", "!=", "!=="} or left is None or right is None:
+                continue
+            if bare(left) == f"{req}.method" and right.type == "string":
+                add(_strval(right))
+            elif bare(right) == f"{req}.method" and left.type == "string":
+                add(_strval(left))
+        elif n.type == "switch_statement":
+            value = n.child_by_field_name("value")
+            if value is not None and bare(value) == f"{req}.method":
+                for c in _walk(n):
+                    if c.type == "switch_case":
+                        v = c.child_by_field_name("value")
+                        if v is not None and v.type == "string":
+                            add(_strval(v))
+    return found
+
+
+def discover_next(ri) -> list[FoundRoute]:
+    """Routes Next.js derives from file paths, as FoundRoutes the JS mapper treats like any other."""
+    out: list[FoundRoute] = []
+    for rel, fi in ri.idx.items():
+        if not is_next_file(rel):
+            continue
+        sym = _Syms(rel, fi.root)
+        if m := NEXT_APP_ROUTE.search(rel):
+            url = _next_url(m.group(1).split("/") if m.group(1) else [])
+            for method, fn, line in _next_app_handlers(sym, fi.root):
+                out.append(FoundRoute(method, url, url, rel, line, [fn], fn, obj_id=f"next:{rel}"))
+        elif m := NEXT_PAGES_API.search(rel):
+            segs = m.group(1).split("/")
+            if segs and segs[-1] == "index":
+                segs = segs[:-1]
+            url = _next_url(segs)
+            fn = _next_page_handler(sym, fi.root)
+            if fn is None:
+                continue
+            params = _param_list(fn)
+            req = params[0] if params and params[0] else "req"
+            for method in _method_checks(fn, req) or ["ANY"]:
+                out.append(FoundRoute(method, url, url, rel, _line(fn), [fn], fn, obj_id=f"next:{rel}"))
+    return out
+
+
 def discover(ri) -> list[FoundRoute]:
     d = Discovery(ri)
     d._bind_params()
     d.scan()
-    return d.found()
+    return d.found() + discover_next(ri)

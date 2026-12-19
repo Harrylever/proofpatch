@@ -122,7 +122,8 @@ class TargetSpec:
     notes: str = ""
     prebuilt: dict | None = None  # {"image", "workdir", "user"}: copy the source onto a prepared image
     docker_env: dict | None = None  # Docker CLI settings for a remote host (a throwaway Railway sandbox)
-    lang: str = "js"  # js | python: which stack prompts and app discovery to use
+    lang: str = "js"  # js | python | php: which stack prompts and app discovery to use
+    tmpfs: list[str] = field(default_factory=list)  # extra writable mounts on the read-only app container
 
     @property
     def base_url(self) -> str:
@@ -417,6 +418,15 @@ def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
                    "password=User1_123 (log in with POST /login as a form, which sets a session cookie "
                    "and redirects to /dashboard). Forms are urlencoded. Cookies carry over between steps."),
         )
+    if "next" in deps:
+        port = _guess_port(root)
+        return TargetSpec(
+            label=pkg.get("name") or root.name, port=port,
+            env={"PORT": str(port), "NODE_ENV": "production", "NEXT_TELEMETRY_DISABLED": "1"},
+            tmpfs=["/app/.next/cache:uid=1000,gid=1000"],  # next start writes its image cache here
+            notes=("The app is a Next.js app: App Router handlers live in app/**/route.ts, Pages API routes "
+                   "in pages/api/**; JSON bodies are read with request.json(), query values with "
+                   "request.nextUrl.searchParams."))
     services, env = [], {}
     if "mongodb" in deps or "mongoose" in deps:
         services.append(MONGO)
@@ -550,8 +560,9 @@ class Sandbox:
                 self._wait(lambda n=name, c=svc.ready_cmd: self._d("exec", n, *c, check=False, timeout=15).returncode == 0,
                            f"{svc.name} did not become ready")
         env = [a for k, v in self.spec.env.items() for a in ("-e", f"{k}={v}")]
+        extra_tmpfs = [a for t in self.spec.tmpfs for a in ("--tmpfs", t)]
         self._d("run", "-d", "--name", self.app, "--network", self.net, "--network-alias", "target",
-                "--memory", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp", *env,
+                "--memory", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp", *extra_tmpfs, *env,
                 self.image, *self.spec.cmd)
         self.containers.append(self.app)
         self._wait_healthy()

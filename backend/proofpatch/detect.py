@@ -4,7 +4,7 @@ cannot map is told so plainly instead of ending in a misleading "nothing to prov
 No model calls: package.json dependencies, Python requirement files, and the manifests of other
 ecosystems (go.mod, pom.xml, Gemfile, ...). A folder without a manifest falls back to the imports
 in its source files. Each app found (a monorepo has several) gets a support level:
-  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS, FastAPI, Flask)
+  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS, Next.js, FastAPI, Flask, Django, Laravel)
   map:  mapped and triaged; findings stay "found, not yet proven"
   none: not supported yet
 """
@@ -27,7 +27,7 @@ JS_FRAMEWORKS = [
     ("@adonisjs/core", "AdonisJS", "none"),
     ("sails", "Sails", "none"),
     ("@loopback/core", "LoopBack", "none"),
-    ("next", "Next.js", "none"),
+    ("next", "Next.js", "full"),
     ("nuxt", "Nuxt", "none"),
     ("@sveltejs/kit", "SvelteKit", "none"),
     ("@remix-run/node", "Remix", "none"),
@@ -63,7 +63,8 @@ SOURCE_HINTS = [  # no manifest at all: what the source imports
     (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "none"),
 ]
 NO_FRAMEWORK = "no server framework found"
-SUPPORTED_TEXT = "proofpatch maps Express, NestJS, FastAPI and Flask (all proven and fixed in a sandbox)"
+SUPPORTED_TEXT = ("proofpatch maps Express, NestJS, Next.js, FastAPI, Flask, Django and Laravel "
+                  "(all proven and fixed in a sandbox)")
 
 
 def _manifests(root: Path) -> list[Path]:
