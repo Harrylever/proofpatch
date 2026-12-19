@@ -191,20 +191,49 @@ class _Syms:
 
     def _export(self, n: Node) -> None:
         value, decl = n.child_by_field_name("value"), n.child_by_field_name("declaration")
+        source = n.child_by_field_name("source") if hasattr(n, "child_by_field_name") else None
+        if source is None:
+            source = next((c for c in n.named_children if c.type == "string"), None)
+        spec = _strval(source) if source is not None else None
         if value is not None:
             self.exports["default"] = value
         if decl is not None:
+            if decl.type in FUNC_TYPES:
+                nm = decl.child_by_field_name("name")
+                if nm is not None:
+                    self.exports[_text(nm)] = _text(nm)
+                    if _text(n).lstrip().startswith("export default"):
+                        self.exports["default"] = _text(nm)
+            elif decl.type == "class_declaration":
+                nm = decl.child_by_field_name("name")
+                if nm is not None:
+                    self.exports[_text(nm)] = _text(nm)
             for d in _walk(decl):
                 if d.type == "variable_declarator":
                     nm, v = d.child_by_field_name("name"), d.child_by_field_name("value")
                     if nm is not None and v is not None and nm.type == "identifier":
                         self.exports[_text(nm)] = v
+        clause = next((c for c in n.children if c.type == "export_clause"), None)
+        if spec is not None and clause is None and "*" in _text(n):
+            # `export * from './x'`: resolver follows the barrel lazily
+            self.exports.setdefault("__star__", []).append(spec)
         for c in n.children:
             if c.type == "export_clause":
                 for s in c.named_children:
-                    nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
-                    if nm is not None:
-                        self.exports[_text(al or nm)] = _text(nm)
+                    if s.type == "export_specifier":
+                        ids = [x for x in s.named_children if x.type == "identifier"]
+                        nm = s.child_by_field_name("name") or (ids[0] if ids else None)
+                        al = s.child_by_field_name("alias") or (ids[1] if len(ids) > 1 else None)
+                    else:
+                        nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
+                    if nm is None:
+                        continue
+                    exported = _text(al or nm)
+                    if spec is not None:
+                        self.exports[exported] = ("reexport", spec, _text(nm),
+                                                  "default" if exported == "default" else "named")
+                    else:
+                        self.exports[exported] = _text(nm)
 
 
 def _pattern_names(pat: Node | None) -> set[str]:
@@ -420,6 +449,18 @@ class Discovery:
         target = self.ri.resolve_module(rel, spec)
         if target is None:
             return None
+        resolver = getattr(self.ri, "resolver", None)
+        if resolver is not None:
+            hit = resolver.export_of(target, "default" if kind == "default" else (prop or ""),
+                                     lambda r: self.syms[r].exports if r in self.syms else {}, kind)
+            if hit is None:
+                return None
+            trel, node = hit
+            if isinstance(node, str):
+                return self._name(trel, node, depth + 1)
+            if node is not None and node.type == "identifier":
+                return self._name(trel, _text(node), depth + 1)
+            return self._expr(trel, node, depth + 1)
         node = self.syms[target].exports.get("default" if kind == "default" else prop or "")
         if isinstance(node, str):
             return self._name(target, node, depth + 1)
@@ -500,6 +541,20 @@ class Discovery:
         target = self.ri.resolve_module(rel, spec)
         if target is None:
             return None
+        resolver = getattr(self.ri, "resolver", None)
+        if resolver is not None:
+            kind = "default" if name == "default" else "named"
+            hit = resolver.export_of(target, name, lambda r: self.syms[r].exports if r in self.syms else {}, kind)
+            if hit is None:
+                return None
+            trel, exp = hit
+            if isinstance(exp, str):
+                node = self.syms[trel].funcs.get(exp)
+            elif exp is not None and exp.type == "identifier":
+                node = self.syms[trel].funcs.get(_text(exp))
+            else:
+                node = exp if exp is not None and exp.type in FUNC_TYPES else None
+            return (trel, node) if node is not None else None
         exp = self.syms[target].exports.get(name)
         if isinstance(exp, str):
             node = self.syms[target].funcs.get(exp)

@@ -181,8 +181,14 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     metrics["budgets"]["hop_cap_hits"] = metrics["mapper"].get("hop_cap_hits", 0)
     metrics["budgets"]["partial_functions"] = metrics["mapper"].get("analysis_partial_functions", 0)
     metrics["budgets"]["analysis_budget_exhausted"] = bool(metrics["mapper"].get("analysis_budget_exhausted"))
-    metrics["budgets"]["analysis_partial"] = (metrics["budgets"]["hop_cap_hits"] > 0
-                                             or metrics["budgets"]["partial_functions"] > 0)
+    metrics["budgets"]["hop_truncated_routes"] = metrics["mapper"].get("hop_truncated_routes", 0)
+    metrics["budgets"]["call_depth_hits"] = metrics["mapper"].get("call_depth_hits", 0)
+    metrics["budgets"]["context_cap_hits"] = metrics["mapper"].get("context_cap_hits", 0)
+    metrics["budgets"]["call_edge_cap_hits"] = metrics["mapper"].get("call_edge_cap_hits", 0)
+    metrics["budgets"]["analysis_partial"] = any(
+        metrics["budgets"].get(k, 0) > 0 for k in (
+            "hop_cap_hits", "partial_functions", "hop_truncated_routes", "call_depth_hits",
+            "context_cap_hits", "call_edge_cap_hits"))
     if not stack["supported"] and not paths:
         # nothing proofpatch maps: say so plainly instead of a misleading "nothing to prove"
         emit("step", step="map", status="skipped", reason=stack["message"])

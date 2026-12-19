@@ -16,8 +16,10 @@ import tree_sitter_javascript as tsjs
 import tree_sitter_typescript as tsts
 from tree_sitter import Language, Node, Parser
 
-from .routes import FoundRoute, _param_list, discover
-from .dataflow import (SCHEMA_VERSION, ANALYSIS_BUDGET, MAX_LOOP_ITERATIONS, ProgramState, Val, SAFE,
+from .jsresolver import ModuleResolver
+from .routes import FoundRoute, _param_list, _Syms, discover
+from .dataflow import (SCHEMA_VERSION, ANALYSIS_BUDGET, MAX_CALL_DEPTH, MAX_CALL_EDGES,
+                       MAX_CONTEXTS_PER_FUNCTION, MAX_HOPS, MAX_LOOP_ITERATIONS, ProgramState, Val, SAFE,
                        assign_step, bound_val, combine, flow_confidence, join, merge_steps,
                        mitigation_confidence, source_val, transform)
 
@@ -28,7 +30,9 @@ TS_PARSERS = {
     ".cts": Parser(Language(tsts.language_typescript())),
     ".tsx": Parser(Language(tsts.language_tsx())),
 }
-MODULE_EXTS = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+# MAX_HOPS stays 3 for sink attribution (the documented product limit); return-value
+# propagation and the call graph use MAX_CALL_DEPTH / MAX_CALL_EDGES / MAX_CONTEXTS_PER_FUNCTION
+# from dataflow.py (brief §3.1).
 
 
 def _parser_for(rel: str) -> Parser:
@@ -200,6 +204,8 @@ class FileIndex:
         self.funcs: dict[str, Node] = {}      # name -> function node
         self.requires: dict[str, str] = {}    # local var -> require spec
         self.imports: dict[str, str] = {}     # local name -> import spec (TS/ESM)
+        # local name -> (spec, kind: default|named|namespace, imported property/original name)
+        self.import_bindings: dict[str, tuple[str, str, str | None]] = {}
         self.instances: dict[str, str] = {}   # var -> class var (`var = new Class(...)`)
         self.node_count = 0
         for n in _walk(self.root):
@@ -230,15 +236,19 @@ class FileIndex:
             for c in clause.children:
                 if c.type == "identifier":
                     self.imports[_text(c)] = spec
+                    self.import_bindings[_text(c)] = (spec, "default", None)
                 elif c.type == "namespace_import":
                     ids = [x for x in c.children if x.type == "identifier"]
                     if ids:
                         self.imports[_text(ids[0])] = spec
+                        self.import_bindings[_text(ids[0])] = (spec, "namespace", None)
                 elif c.type == "named_imports":
                     for s in c.named_children:
                         nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
                         if nm is not None:
-                            self.imports[_text(al or nm)] = spec
+                            local = _text(al or nm)
+                            self.imports[local] = spec
+                            self.import_bindings[local] = (spec, "named", _text(nm))
 
     def _declarator(self, n: Node) -> None:
         name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
@@ -248,10 +258,18 @@ class FileIndex:
         if spec:
             if name.type == "identifier":
                 self.requires[_text(name)] = spec
+                self.import_bindings.setdefault(_text(name), (spec, "default", None))
             elif name.type == "object_pattern":
                 for c in name.named_children:
                     if c.type == "shorthand_property_identifier_pattern":
                         self.requires[_text(c)] = spec
+                        self.import_bindings.setdefault(_text(c), (spec, "named", _text(c)))
+                    elif c.type == "pair_pattern":
+                        k, v = c.child_by_field_name("key"), c.child_by_field_name("value")
+                        if k is not None and v is not None and v.type == "identifier":
+                            local = _text(v)
+                            self.requires[local] = spec
+                            self.import_bindings.setdefault(local, (spec, "named", _string_value(k)))
         elif value.type == "new_expression":
             ctor = value.child_by_field_name("constructor")
             if ctor is not None and name.type == "identifier":
@@ -283,6 +301,13 @@ class RepoIndex:
         self.stats = stats if stats is not None else {}
         self.stats["nodes_visited"] = self.stats.get("nodes_visited", 0) + sum(
             fi.node_count for fi in self.idx.values())
+        # shared module identity for route discovery and mapping (brief §3.3)
+        self.resolver = ModuleResolver(self.files, self.top_dirs)
+        self._exports_cache: dict[str, dict] = {}
+        self._callee_cache: dict = {}       # (file, fn, arg signature) -> _JsResult
+        self._callee_contexts: dict = {}    # (file, fn) -> number of distinct contexts
+        self._active_calls: set = set()     # recursion guard for return propagation
+        self._call_edges = 0
         self.nosql = True  # map_repo turns this off when the repo has no mongodb/mongoose dependency
         # NestJS DI tokens -> (file, class name): { provide: TOKEN, useClass|useExisting: Class }
         self.providers: dict[str, tuple[str, str]] = {}
@@ -335,26 +360,82 @@ class RepoIndex:
                         self.providers.setdefault(token, (target, _text(cls)))
 
     def resolve_module(self, rel: str, spec: str) -> str | None:
-        """A relative import, or a baseUrl-style alias such as `src/enum.js` (a common tsconfig
-        setup: the first segment is a top-level folder of the repo). TypeScript ESM imports name
-        the compiled `.js` file, so `.js` also tries the `.ts` source."""
-        if spec.startswith("."):
-            base = posixpath.normpath(posixpath.join(posixpath.dirname(rel), spec))
-        elif spec.split("/", 1)[0] in self.top_dirs:
-            base = posixpath.normpath(spec)
-        else:
-            return None  # a package from node_modules
-        stems = [base]
-        for js, ts in ((".js", ".ts"), (".jsx", ".tsx"), (".mjs", ".mts"), (".cjs", ".cts")):
-            if base.endswith(js):
-                stems.append(base[: -len(js)] + ts)
-                stems.append(base[: -len(js)])
-        for stem in stems:
-            cands = [stem, *[stem + e for e in MODULE_EXTS], *[stem + "/index" + e for e in MODULE_EXTS]]
-            for cand in cands:
-                if cand in self.files:
-                    return cand
+        """Shared resolver (jsresolver.ModuleResolver): relative imports, baseUrl-style aliases,
+        `.js` specifiers to `.ts` sources, directory index files. Ambiguous candidates are not
+        guessed (None; see `self.resolver.ambiguous`)."""
+        return self.resolver.resolve(rel, spec)
+
+    # ----- imported symbols / exports (shared resolver + routes._Syms export tables) -----
+    def exports_for(self, rel: str) -> dict:
+        if rel not in self._exports_cache:
+            self._exports_cache[rel] = _Syms(rel, self.idx[rel].root).exports if rel in self.idx else {}
+        return self._exports_cache[rel]
+
+    def _export_node(self, rel: str, val) -> Node | None:
+        if isinstance(val, str):
+            return self.idx[rel].funcs.get(val) if rel in self.idx else None
+        if val is None:
+            return None
+        if val.type in FUNC_TYPES:
+            return val
+        if val.type == "identifier":
+            return self.idx[rel].funcs.get(_text(val))
+        if val.type == "call_expression":
+            spec = _require_spec(val)
+            if spec:
+                target = self.resolver.resolve(rel, spec)
+                if target:
+                    hit = self.resolver.export_of(target, "default", self.exports_for, "default")
+                    if hit is not None:
+                        return self._export_node(hit[0], hit[1])
+        if val.type == "member_expression":
+            # `module.exports = require('./x').fn`-style: resolve the required module member
+            spec = _require_spec(val)
+            prop = val.child_by_field_name("property")
+            if spec and prop is not None:
+                target = self.resolver.resolve(rel, spec)
+                if target:
+                    hit = self.resolver.export_of(target, _text(prop), self.exports_for, "named")
+                    if hit is not None:
+                        return self._export_node(hit[0], hit[1])
         return None
+
+    def resolve_imported(self, rel: str, local: str) -> tuple[str, Node] | None:
+        """A function imported by name (`import { f } from './x'`, `const { f } = require('./x')`,
+        `import f from './x'`), following re-exports and barrel files."""
+        if rel not in self.idx:
+            return None
+        binding = self.idx[rel].import_bindings.get(local)
+        if not binding:
+            return None
+        spec, kind, prop = binding
+        target = self.resolver.resolve(rel, spec)
+        if target is None:
+            return None
+        name = "default" if kind == "default" else (prop or local)
+        hit = self.resolver.export_of(target, name, self.exports_for, "default" if kind == "default" else "named")
+        if hit is None:
+            return None
+        trel, val = hit
+        node = self._export_node(trel, val)
+        return (trel, node) if node is not None else None
+
+    def resolve_namespace_member(self, rel: str, obj: str, prop: str) -> tuple[str, Node] | None:
+        """`ns.fn(...)` / `defaultExport.fn(...)` where ns/defaultExport is an imported module."""
+        if rel not in self.idx:
+            return None
+        binding = self.idx[rel].import_bindings.get(obj)
+        if not binding or binding[1] not in {"namespace", "default"}:
+            return None
+        target = self.resolver.resolve(rel, binding[0])
+        if target is None:
+            return None
+        hit = self.resolver.export_of(target, prop, self.exports_for, "named")
+        if hit is None:
+            return None
+        trel, val = hit
+        node = self._export_node(trel, val)
+        return (trel, node) if node is not None else None
 
     def lookup_member(self, rel: str, var: str, prop: str) -> tuple[str, Node] | None:
         """Resolve `var.prop` to a function body, via `new Class()` and/or require()."""
@@ -874,18 +955,38 @@ def _bind_names(pat: Node | None, out: list[str] | None = None) -> list[str]:
     return out
 
 
+@dataclass
+class _JsResult:
+    flat: dict
+    sinks: list
+    return_val: Val = SAFE
+    call_sites: dict = field(default_factory=dict)   # call node id -> [(name, Val)]
+    call_fields: dict = field(default_factory=dict)  # call node id -> arg index -> field map
+    object_fields: dict = field(default_factory=dict)  # object literal node id -> key -> Val
+    sources_seen: list = field(default_factory=list)
+    info: dict = field(default_factory=dict)
+
+
 class _JsAnalyzer:
     """Abstract interpretation of one JS/TS function in statement order. Last write wins; a safe
     constant kills taint; an unresolved call records `unknown`; symbols are (scope, name) pairs."""
 
     def __init__(self, fn_node: Node, initial: dict[str, str] | None, where: str,
-                 ri: "RepoIndex | None" = None, rel: str = ""):
+                 ri: "RepoIndex | None" = None, rel: str = "", initial_vals: dict[str, Val] | None = None,
+                 initial_fields: dict[str, dict[str, Val]] | None = None, call_depth: int = 0):
         self.root = fn_node
         self.where = where
         self.file = rel or where
         self.ri = ri
         self.rel = rel or where
+        self.call_depth = call_depth
         self.initial = dict(initial or {})
+        self.initial_vals = dict(initial_vals or {})
+        self.initial_fields = dict(initial_fields or {})
+        self.call_sites: dict[int, list[tuple[str | None, Val]]] = {}
+        self.call_fields: dict[int, dict[int, dict[str, Val]]] = {}
+        self.object_fields: dict[int, dict[str, Val]] = {}
+        self.return_val: Val = SAFE
         self.state = ProgramState()
         self.sinks: list[Sink] = []
         self.arg_vals: dict[int, Val] = {}
@@ -928,6 +1029,14 @@ class _JsAnalyzer:
                 sym = self.fn_scope.resolve(key) or self.fn_scope.declare(key)
                 val = bound_val(trace, self.where, 0, key, detail=trace) if trace else SAFE
                 self.state.set(sym, val, key)
+        for name, val in self.initial_vals.items():
+            sym = self.fn_scope.resolve(name) or self.fn_scope.declare(name)
+            self.state.set(sym, val, name)
+        for base, fmap in self.initial_fields.items():
+            sym = self.fn_scope.resolve(base) or self.fn_scope.declare(base)
+            self.state.sym_names.setdefault(sym, base)
+            for field_name, val in fmap.items():
+                self.state.set_field(sym, field_name, val)
 
     # --- scopes -------------------------------------------------------------------------
     def _scope_for(self, node: Node, kind: str, parent: _JsScope) -> _JsScope:
@@ -984,9 +1093,20 @@ class _JsAnalyzer:
         if body is None:
             return {}, []
         if body.type == "statement_block":
-            self._exec_block(body, self.fn_scope)
+            self.return_stack.append([])
+            try:
+                self._exec_block(body, self.fn_scope)
+                rets = self.return_stack.pop()
+            except Exception:
+                self.return_stack.pop()
+                raise
+            if rets:
+                rv = rets[0]
+                for r in rets[1:]:
+                    rv = join(rv, r)
+                self.return_val = rv
         else:  # arrow function with an expression body
-            self.eval(body, self.fn_scope)
+            self.return_val = self.eval(body, self.fn_scope)
         return self.state.flatten(self.safe_fields), _dedupe_sinks(self.sinks)
 
     def _exec_block(self, node: Node, scope: _JsScope) -> None:
@@ -1421,6 +1541,7 @@ class _JsAnalyzer:
             return v
         if t == "object":
             vals = []
+            members: dict[str, Val] = {}
             for c in n.named_children:
                 if c.type == "pair":
                     key, value = c.child_by_field_name("key"), c.child_by_field_name("value")
@@ -1429,6 +1550,9 @@ class _JsAnalyzer:
                             self.eval(kc, scope)
                     v = self.eval(value, scope)
                     vals.append(v)
+                    if key is not None and key.type not in {"computed_property_name"}:
+                        kname = _string_value(key) if key.type == "string" else _text(key)
+                        members[kname] = v
                     if key is not None and _string_value(key) == "$where" and value is not None:
                         self._record_where(c, v)
                 elif c.type == "spread_element":
@@ -1437,6 +1561,8 @@ class _JsAnalyzer:
                     continue
                 else:
                     vals.append(self.eval(c, scope))
+            if members:
+                self.object_fields[n.id] = members
             return combine(vals, self.file, _line(n))
         if t == "array":
             return combine([self.eval(c, scope) for c in n.named_children], self.file, _line(n))
@@ -1615,6 +1741,20 @@ class _JsAnalyzer:
             v = self.eval(a, scope)
             self.arg_vals[a.id] = v
             arg_vals.append(v)
+        records = [(None, v) for v in arg_vals]
+        self.call_sites[n.id] = records
+        fmap_args: dict[int, dict[str, Val]] = {}
+        for i, a in enumerate(arg_nodes):
+            if a.type == "identifier":
+                sym = scope.resolve(_text(a))
+                if sym is not None:
+                    fm = {k[1]: v for k, v in self.state.fields.items() if k[0] == sym}
+                    if fm:
+                        fmap_args[i] = fm
+            elif a.type == "object" and a.id in self.object_fields:
+                fmap_args[i] = self.object_fields[a.id]
+        if fmap_args:
+            self.call_fields[n.id] = fmap_args
         fn_val = SAFE
         if fn is not None:
             if fn.type == "member_expression":
@@ -1628,6 +1768,26 @@ class _JsAnalyzer:
             if sym in self.nested_funcs:
                 def_node, def_scope = self.nested_funcs[sym]
                 v = self._call_nested(def_node, def_scope, arg_vals)
+                self.arg_vals[n.id] = v
+                return v
+        if self.ri is not None:
+            resolved = _resolve_js_call(self.ri, self.file, n, self.root)
+            if resolved is not None:
+                _label, tfile, tnode = resolved
+                vals, fields = _bind_js_call_args(tnode, records, fmap_args, self.file, _line(n), tfile)
+                cres, reason = _analyze_callee_js(self.ri, tfile, tnode, vals, fields, self.file, _line(n),
+                                                  self.call_depth + 1)
+                if cres is None:
+                    if reason != "recursion":
+                        self._mark_call_limit(reason)
+                    v = Val(unknown=True)
+                else:
+                    if cres.info.get("partial"):
+                        self.partial = True
+                        for r in cres.info.get("partial_reasons", []):
+                            if r not in self.partial_reasons:
+                                self.partial_reasons.append(r)
+                    v = cres.return_val
                 self.arg_vals[n.id] = v
                 return v
         cls = _classify(n, self.ri, self.rel, self.root)
@@ -1685,6 +1845,16 @@ class _JsAnalyzer:
         v = Val(unknown=True, dynamic=base.dynamic)
         self.arg_vals[n.id] = v
         return v
+
+    def _mark_call_limit(self, reason: str) -> None:
+        msg = {
+            "depth": f"call depth budget (MAX_CALL_DEPTH={MAX_CALL_DEPTH}) reached",
+            "context_cap": f"context budget ({MAX_CONTEXTS_PER_FUNCTION} per function) reached",
+            "edge_cap": f"call edge budget ({MAX_CALL_EDGES}) reached",
+        }.get(reason, f"call analysis limit reached ({reason})")
+        self.partial = True
+        if msg not in self.partial_reasons:
+            self.partial_reasons.append(msg)
 
     def _record_sink(self, call: Node, cls: tuple[str, str, str, str], _arg_nodes: list[Node]) -> None:
         kind, name, conf, rule = cls
@@ -1747,14 +1917,188 @@ def _dedupe_sinks(out: list[Sink]) -> list[Sink]:
     return sorted(best.values(), key=lambda s: s.line)
 
 
-def _analyze(fn_node: Node, initial: dict[str, str] | None = None, where: str = "",
-             ri: "RepoIndex | None" = None, rel: str = "",
-             sources_out: list | None = None,
-             info_out: dict | None = None) -> tuple[dict[str, str], list[Sink]]:
-    analyzer = _JsAnalyzer(fn_node, initial, where, ri, rel)
-    flat, sinks = analyzer.run()
-    if sources_out is not None:
-        sources_out.extend(analyzer.sources_seen)
+def _binding_val(val: Val, name: str, call_file: str, call_line: int) -> Val:
+    """The value a callee parameter receives from a call argument (call edge in the trace)."""
+    if val.tainted:
+        step = {"kind": "argument_binding", "detail": f"{name} <- {val.trace}", "symbol": name,
+                "file": call_file, "line": call_line, "confidence": "high"}
+        steps = merge_steps(val.steps, (step,))
+        trace = f"{val.trace} -> {name} ({call_file}:{call_line})" if val.trace else f"{name} ({call_file}:{call_line})"
+        return Val(True, trace, steps, False, dynamic=val.dynamic, numeric=val.numeric)
+    if val.unknown:
+        step = {"kind": "argument_binding", "detail": f"{name} <- unresolved argument", "symbol": name,
+                "file": call_file, "line": call_line, "confidence": "low"}
+        return Val(False, "", merge_steps(val.steps, (step,)), True, dynamic=val.dynamic)
+    return SAFE
+
+
+def _bind_pat_into(vals: dict[str, Val], fields: dict[str, dict[str, Val]], pat: Node | None,
+                   val: Val, fmap: dict[str, Val] | None, call_file: str, call_line: int) -> None:
+    """Bind one parameter pattern from a call argument: plain name, object destructuring (using
+    the argument object literal's fields when known), array destructuring (conservative), defaults."""
+    if pat is None:
+        return
+    t = pat.type
+    if t in {"identifier", "shorthand_property_identifier_pattern"}:
+        name = _text(pat)
+        vals[name] = _binding_val(val, name, call_file, call_line)
+        if fmap:
+            fields[name] = dict(fmap)
+        return
+    if t == "pair_pattern":
+        key, value = pat.child_by_field_name("key"), pat.child_by_field_name("value")
+        fname = _string_value(key) if key is not None and key.type == "string" else (_text(key) if key is not None else "")
+        sub = fmap.get(fname, val) if fmap else val
+        _bind_pat_into(vals, fields, value, sub, None, call_file, call_line)
+        return
+    if t == "assignment_pattern":
+        left = pat.child_by_field_name("left")
+        _bind_pat_into(vals, fields, left, val, fmap, call_file, call_line)
+        return
+    if t == "rest_pattern":
+        for c in pat.named_children:
+            _bind_pat_into(vals, fields, c, val, None, call_file, call_line)
+        return
+    if t == "object_pattern":
+        for c in pat.named_children:
+            if c.type in {"pair_pattern", "shorthand_property_identifier_pattern"}:
+                _bind_pat_into(vals, fields, c, val, fmap, call_file, call_line)
+            else:
+                _bind_pat_into(vals, fields, c, val, None, call_file, call_line)
+        return
+    if t == "array_pattern":
+        for c in pat.named_children:
+            _bind_pat_into(vals, fields, c, val, None, call_file, call_line)
+        return
+    for name in _bind_names(pat):
+        vals[name] = _binding_val(val, name, call_file, call_line)
+
+
+def _bind_js_call_args(fn_node: Node, arg_records, arg_field_maps, call_file: str, call_line: int,
+                       callee_file: str) -> tuple[dict[str, Val], dict[str, dict[str, Val]]]:
+    """Map call arguments to a JS/TS function's parameters: positional, default parameters, rest
+    (`...args`) and destructured parameters. Returns (param values, param field maps)."""
+    vals: dict[str, Val] = {}
+    fields: dict[str, dict[str, Val]] = {}
+    params = fn_node.child_by_field_name("parameters") or fn_node.child_by_field_name("parameter")
+    plist: list[Node] = []
+    if params is not None:
+        plist = params.named_children if params.type == "formal_parameters" else [params]
+    records = list(arg_records or [])
+    idx = 0
+    for c in plist:
+        pat = _param_pattern(c)
+        if pat is None:
+            continue
+        if pat.type == "assignment_pattern":
+            pat = pat.child_by_field_name("left")  # default value only applies when the argument is absent
+        if pat is None:
+            continue
+        if pat.type == "rest_pattern":
+            rest_vals = [v for (_, v) in records[idx:]]
+            idx = len(records)
+            combined = combine(rest_vals, callee_file, call_line, detail="rest arguments") if rest_vals else SAFE
+            for name in _bind_names(pat):
+                vals[name] = _binding_val(combined, name, call_file, call_line)
+            continue
+        if idx < len(records):
+            val = records[idx][1]
+            fmap = (arg_field_maps or {}).get(idx)
+            idx += 1
+        else:
+            val, fmap = SAFE, None  # default value or undefined: a static default, not caller input
+        _bind_pat_into(vals, fields, pat, val, fmap, call_file, call_line)
+    return vals, fields
+
+
+def _val_sig(vals: dict[str, Val] | None, fields: dict[str, dict[str, Val]] | None = None):
+    parts = []
+    for name in sorted(vals or {}):
+        v = vals[name]
+        parts.append((name, v.tainted, v.trace, v.unknown, v.dynamic, v.numeric))
+    fparts = []
+    for base in sorted(fields or {}):
+        for f in sorted(fields[base]):
+            v = fields[base][f]
+            fparts.append((base, f, v.tainted, v.trace, v.unknown, v.dynamic, v.numeric))
+    return (tuple(parts), tuple(fparts))
+
+
+def _is_module_level_func(n: Node) -> bool:
+    """True for a function declared at module scope (not nested inside another function/class)."""
+    p = n.parent
+    while p is not None:
+        if p.type in FUNC_TYPES or p.type in {"class_declaration", "class"}:
+            return False
+        if p.type == "program":
+            return True
+        p = p.parent
+    return False
+
+
+def _resolve_js_call(ri: "RepoIndex | None", file: str, call: Node, enclosing_node: Node):
+    """(label, target file, target function node) for one call expression that resolves to a repo
+    function/method: same-file function, imported/barrel function, `obj.method` via require/new,
+    `this.method`, injected service `this.service.method`. None when unresolved."""
+    if ri is None or file not in ri.idx:
+        return None
+    fn = call.child_by_field_name("function")
+    if fn is None:
+        return None
+    if fn.type == "identifier":
+        name = _text(fn)
+        node = ri.idx[file].funcs.get(name)
+        if node is not None and node is not enclosing_node and _is_module_level_func(node):
+            return name, file, node
+        imp = ri.resolve_imported(file, name)
+        if imp is not None and imp[1] is not enclosing_node:
+            return name, imp[0], imp[1]
+        return None
+    if fn.type == "member_expression":
+        obj, prop = fn.child_by_field_name("object"), fn.child_by_field_name("property")
+        if obj is None or prop is None:
+            return None
+        p = _text(prop)
+        if obj.type == "identifier":
+            r = ri.lookup_member(file, _text(obj), p)
+            if r is not None and r[1] is not enclosing_node:
+                return f"{_text(obj)}.{p}", r[0], r[1]
+            ns = ri.resolve_namespace_member(file, _text(obj), p)
+            if ns is not None and ns[1] is not enclosing_node:
+                return f"{_text(obj)}.{p}", ns[0], ns[1]
+            return None
+        if _text(obj) == "this":
+            m = _class_method(enclosing_node, p)
+            if m is not None and m is not enclosing_node:
+                return f"this.{p}", file, m
+            return None
+        if obj.type == "member_expression" and obj.child_by_field_name("object") is not None \
+                and _text(obj.child_by_field_name("object")) == "this":
+            prop_name = _text(obj.child_by_field_name("property"))
+            for target in _injected(ri, file, enclosing_node).get(prop_name, []):
+                m = ri.idx[target].funcs.get(p)
+                if m is not None and m is not enclosing_node:
+                    return f"this.{prop_name}.{p}", target, m
+    return None
+
+
+def _analyze_full(fn_node: Node, initial: dict[str, str] | None = None, where: str = "",
+                  ri: "RepoIndex | None" = None, rel: str = "",
+                  sources_out: list | None = None, info_out: dict | None = None,
+                  initial_vals: dict[str, Val] | None = None,
+                  initial_fields: dict[str, dict[str, Val]] | None = None,
+                  call_depth: int = 0) -> _JsResult:
+    key = ((rel or where), fn_node.start_byte)
+    manage = ri is not None
+    if manage:
+        ri._active_calls.add(key)
+    try:
+        analyzer = _JsAnalyzer(fn_node, initial, where, ri, rel, initial_vals=initial_vals,
+                               initial_fields=initial_fields, call_depth=call_depth)
+        flat, sinks = analyzer.run()
+    finally:
+        if manage:
+            ri._active_calls.discard(key)
     info = {
         "blocks_visited": analyzer.blocks_visited,
         "transfer_ops": analyzer.transfer_ops,
@@ -1763,13 +2107,56 @@ def _analyze(fn_node: Node, initial: dict[str, str] | None = None, where: str = 
         "partial_reasons": list(analyzer.partial_reasons),
         "budget_exhausted": analyzer._budget_hit,
     }
+    if sources_out is not None:
+        sources_out.extend(analyzer.sources_seen)
     if info_out is not None:
         info_out.update(info)
     if analyzer.partial:
         for s in sinks:
             s.analysis_partial = True
             s.partial_reasons = list(analyzer.partial_reasons)
-    return flat, sinks
+    return _JsResult(flat, sinks, analyzer.return_val, analyzer.call_sites, analyzer.call_fields,
+                     analyzer.object_fields, list(analyzer.sources_seen), info)
+
+
+def _analyze(fn_node: Node, initial: dict[str, str] | None = None, where: str = "",
+             ri: "RepoIndex | None" = None, rel: str = "",
+             sources_out: list | None = None,
+             info_out: dict | None = None) -> tuple[dict[str, str], list[Sink]]:
+    res = _analyze_full(fn_node, initial, where, ri, rel, sources_out=sources_out, info_out=info_out)
+    return res.flat, res.sinks
+
+
+def _analyze_callee_js(ri: "RepoIndex | None", tfile: str, tnode: Node, vals: dict[str, Val],
+                       fields: dict[str, dict[str, Val]], call_file: str, call_line: int,
+                       depth: int) -> tuple[_JsResult | None, str]:
+    """Analyze a callee in the caller's argument context. Context-sensitive cache on the
+    RepoIndex; bounded by MAX_CALL_DEPTH, MAX_CALL_EDGES and MAX_CONTEXTS_PER_FUNCTION (brief §3.1)."""
+    if ri is None or tfile not in ri.idx:
+        return None, "missing"
+    fkey = (tfile, tnode.start_byte)
+    if fkey in ri._active_calls:
+        return None, "recursion"
+    if depth > MAX_CALL_DEPTH:
+        ri.stats["call_depth_hits"] = ri.stats.get("call_depth_hits", 0) + 1
+        return None, "depth"
+    if ri._call_edges >= MAX_CALL_EDGES:
+        ri.stats["call_edge_cap_hits"] = ri.stats.get("call_edge_cap_hits", 0) + 1
+        return None, "edge_cap"
+    sig = _val_sig(vals, fields)
+    key = (tfile, tnode.start_byte, sig)
+    if key in ri._callee_cache:
+        return ri._callee_cache[key], "ok"
+    if ri._callee_contexts.get(fkey, 0) >= MAX_CONTEXTS_PER_FUNCTION:
+        ri.stats["context_cap_hits"] = ri.stats.get("context_cap_hits", 0) + 1
+        return None, "context_cap"
+    ri._callee_contexts[fkey] = ri._callee_contexts.get(fkey, 0) + 1
+    ri._call_edges += 1
+    res = _analyze_full(tnode, initial_vals=vals, initial_fields=fields, where=tfile, ri=ri, rel=tfile,
+                        call_depth=depth)
+    ri._callee_cache[key] = res
+    _merge_analysis_info(ri.stats, res.info)
+    return res, "ok"
 
 
 def _merge_analysis_info(stats: dict, info: dict) -> None:
@@ -2039,7 +2426,20 @@ def _calls(ri: RepoIndex, file: str, node: Node, unresolved: list[str] | None = 
         if n.type != "call_expression":
             continue
         fn = n.child_by_field_name("function")
-        if fn is None or fn.type != "member_expression":
+        if fn is None:
+            continue
+        if fn.type == "identifier":
+            name = _text(fn)
+            r = None
+            local = ri.idx[file].funcs.get(name) if file in ri.idx else None
+            if local is not None and _is_module_level_func(local):
+                r = (file, local)
+            else:
+                r = ri.resolve_imported(file, name)
+            if r is not None and r[1] is not node:
+                yield name, n, r[0], r[1]
+            continue
+        if fn.type != "member_expression":
             continue
         obj, prop = fn.child_by_field_name("object"), fn.child_by_field_name("property")
         if obj is None or prop is None:
@@ -2047,6 +2447,8 @@ def _calls(ri: RepoIndex, file: str, node: Node, unresolved: list[str] | None = 
         p, r = _text(prop), None
         if obj.type == "identifier":
             r = ri.lookup_member(file, _text(obj), p)
+            if r is None:
+                r = ri.resolve_namespace_member(file, _text(obj), p)
         elif _text(obj) == "this":
             m = _class_method(node, p)
             r = (file, m) if m is not None else None
@@ -2065,55 +2467,80 @@ def _calls(ri: RepoIndex, file: str, node: Node, unresolved: list[str] | None = 
             yield label, n, r[0], r[1]
 
 
-MAX_HOPS = 3
+def _legacy_js_bind(tnode: Node, call: Node, taint: dict[str, str], file: str):
+    """Fallback argument binding from the flattened name map when a call was not evaluated by the
+    analyzer (e.g. a call inside code that was unreachable)."""
+    params = _param_list(tnode)
+    initial: dict[str, str] = {}
+    call_args = call.child_by_field_name("arguments")
+    for i, a in enumerate(call_args.named_children if call_args is not None else []):
+        if i >= len(params) or not params[i]:
+            continue
+        hit = _expr_taint(a, taint, file)
+        if hit:
+            initial[params[i]] = f"{hit} -> {params[i]} ({file}:{_line(call)})"
+        if a.type == "identifier":
+            prefix = _text(a) + "."
+            for k, v in taint.items():
+                if k.startswith(prefix) and not v:
+                    initial[params[i] + k[len(prefix) - 1:]] = ""
+    vals: dict[str, Val] = {}
+    fields: dict[str, dict[str, Val]] = {}
+    for k, v in initial.items():
+        if "." in k:
+            base, f = k.split(".", 1)
+            fields.setdefault(base, {})[f] = SAFE
+        else:
+            vals[k] = bound_val(v, file, _line(call), k) if v else SAFE
+    return vals, fields
 
 
-def _trace_hops(ri: RepoIndex, hfile: str, handler: Node, htaint: dict[str, str]):
-    """Follow calls out of the handler up to MAX_HOPS deep, carrying taint across each hop.
-    Yields (steps, file, method, taint, sinks) where steps is [(label, summary, caller file,
-    callee file)] along the chain. A method already visited without user input is visited again if
-    a later call reaches it with user input, so a shared helper is never silently skipped."""
+def _trace_hops(ri: RepoIndex, hfile: str, handler: Node, htaint: dict[str, str],
+                hresult: _JsResult | None = None):
+    """Follow calls out of the handler up to MAX_HOPS deep, carrying taint across each hop with
+    the analyzer's statement-ordered, context-sensitive semantics: arguments are bound from the
+    caller's state at the call site (positional, destructured, rest, defaults), and each callee is
+    analysed in that argument context. Yields (steps, file, method, taint, sinks) where steps is
+    [(label, summary, caller file, callee file)]. Returns (out, truncated): `truncated` is true
+    when a hop/context/depth limit stopped the chain (the affected analysis is marked partial)."""
     out: list[tuple[list, str, Node, dict[str, str], list[Sink]]] = []
-    done: set[tuple[str, int, bool]] = set()  # (file, method, reached with user input)
+    done: set[tuple] = set()  # (file, method, argument signature)
+    truncated = False
 
-    def rec(file: str, node: Node, taint: dict[str, str], steps: list, depth: int,
+    def rec(file: str, node: Node, result: _JsResult | None, taint: dict[str, str], steps: list, depth: int,
             ancestors: frozenset) -> None:
+        nonlocal truncated
         for label, call, tfile, tnode in list(_calls(ri, file, node)):
             if depth > MAX_HOPS:
                 ri.stats["hop_cap_hits"] = ri.stats.get("hop_cap_hits", 0) + 1
+                truncated = True
                 continue
             key = (tfile, tnode.start_byte)
             if key in ancestors:  # recursion cycle, not a new hop
                 continue
-            params = _param_list(tnode)
-            initial: dict[str, str] = {}
-            call_args = call.child_by_field_name("arguments")
-            for i, a in enumerate(call_args.named_children if call_args is not None else []):
-                if i >= len(params) or not params[i]:
-                    continue
-                hit = _expr_taint(a, taint, file)
-                if hit:
-                    initial[params[i]] = f"{hit} -> {params[i]} ({file}:{_line(call)})"
-                if a.type == "identifier":  # carry known-safe DTO fields to the callee's parameter
-                    prefix = _text(a) + "."
-                    for k, v in taint.items():
-                        if k.startswith(prefix) and not v:
-                            initial[params[i] + k[len(prefix) - 1:]] = ""
-            info: dict = {}
-            dtaint, dsinks = _analyze(tnode, initial, where=tfile, ri=ri, rel=tfile, info_out=info)
-            _merge_analysis_info(ri.stats, info)
+            records = result.call_sites.get(call.id) if result is not None else None
+            if records is not None:
+                vals, fields = _bind_js_call_args(tnode, records, result.call_fields.get(call.id, {}),
+                                                  file, _line(call), tfile)
+            else:
+                vals, fields = _legacy_js_bind(tnode, call, taint, file)
+            dres, reason = _analyze_callee_js(ri, tfile, tnode, vals, fields, file, _line(call), depth)
+            if dres is None:
+                if reason in {"depth", "context_cap", "edge_cap"}:
+                    truncated = True
+                continue
             ri.stats["handlers_analysed"] = ri.stats.get("handlers_analysed", 0) + 1
-            dkey = (tfile, tnode.start_byte, any(dtaint.values()))
+            dkey = (tfile, tnode.start_byte, _val_sig(vals, fields))
             if dkey in done:
                 continue
             done.add(dkey)
             ri.stats["hops_traversed"] = ri.stats.get("hops_traversed", 0) + 1
             nsteps = steps + [(label, _call_summary(label, call), file, tfile)]
-            out.append((nsteps, tfile, tnode, dtaint, dsinks))
-            rec(tfile, tnode, dtaint, nsteps, depth + 1, ancestors | {key})
+            out.append((nsteps, tfile, tnode, dres.flat, dres.sinks))
+            rec(tfile, tnode, dres, dres.flat, nsteps, depth + 1, ancestors | {key})
 
-    rec(hfile, handler, htaint, [], 1, frozenset({(hfile, handler.start_byte)}))
-    return out
+    rec(hfile, handler, hresult, htaint, [], 1, frozenset({(hfile, handler.start_byte)}))
+    return out, truncated
 
 
 def _dimensions(sink: Sink, discovery: str, via: str, unresolved: list, safe_fields: bool) -> dict:
@@ -2167,11 +2594,9 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
             hinit[f"{name}.{f}"] = ""  # a DTO field coerced to a number/boolean/enum: not tainted
     if not sources and not hinit and "req." not in _text(handler):
         return out  # no request input can reach this handler; nothing to analyze
-    seen_sources: list = []
-    info: dict = {}
-    htaint, hsinks = _analyze(handler, hinit, where=hfile, ri=ri, rel=hfile,
-                              sources_out=seen_sources, info_out=info)
-    _merge_analysis_info(ri.stats, info)
+    hres = _analyze_full(handler, hinit, where=hfile, ri=ri, rel=hfile)
+    _merge_analysis_info(ri.stats, hres.info)
+    htaint, hsinks, seen_sources = hres.flat, hres.sinks, hres.sources_seen
     known_sources = {s.expr for s in sources}
     for expr, line in seen_sources:
         if expr not in known_sources:
@@ -2190,7 +2615,14 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     hop_vias = {label for label, *_ in _calls(ri, hfile, handler, unresolved)}
     candidates = [("", hfile, s, hsnip, unresolved, safe_fields) for s in hsinks
                   if s.call not in hop_vias and not _is_service_call(s.call, injected_names)]
-    for steps, dfile, dnode, dtaint, dsinks in _trace_hops(ri, hfile, handler, htaint):
+    hop_out, truncated = _trace_hops(ri, hfile, handler, htaint, hres)
+    if truncated:
+        reason = f"call chain truncated (MAX_HOPS={MAX_HOPS} / call budget); deeper calls were not analysed"
+        ri.stats["hop_truncated_routes"] = ri.stats.get("hop_truncated_routes", 0) + 1
+        reasons = ri.stats.setdefault("partial_reasons", [])
+        if reason not in reasons:
+            reasons.append(reason)
+    for steps, dfile, dnode, dtaint, dsinks in hop_out:
         via = " -> ".join(label for label, *_ in steps)
         # Show the call at each hop and the deepest method's own body: the rest may hold
         # unrelated risky calls, and the model would credit them to this sink.
@@ -2206,6 +2638,13 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         chain_unresolved = list(dict.fromkeys(unresolved + hop_unresolved))
         candidates += [(via, dfile, s, dsnip, chain_unresolved, safe_fields) for s in dsinks
                        if s.call not in deeper and not _is_service_call(s.call, injected_d)]
+    if truncated:
+        reason = f"call chain truncated (MAX_HOPS={MAX_HOPS} / call budget); deeper calls were not analysed"
+        for _via, _sfile, s, _snip, _unres, _sf in candidates:
+            if not s.analysis_partial:
+                s.analysis_partial = True
+            if reason not in s.partial_reasons:
+                s.partial_reasons.append(reason)
     for i, (via, sfile, s, snip, unres, sf) in enumerate(candidates):
         out.append(Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
                          via=via, snippet=snip, unresolved=list(unres),

@@ -13,12 +13,14 @@ followed, because that is where `crud.get_user(db, x)` queries live. Python apps
 triaged; the sandbox only runs Node apps, so their findings stay "found, not yet proven".
 """
 import posixpath
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import tree_sitter_python as tspy
 from tree_sitter import Language, Node, Parser
 
-from .dataflow import (SCHEMA_VERSION, ANALYSIS_BUDGET, MAX_LOOP_ITERATIONS, ProgramState, Val, SAFE,
+from .dataflow import (SCHEMA_VERSION, ANALYSIS_BUDGET, MAX_CALL_DEPTH, MAX_CALL_EDGES,
+                       MAX_CONTEXTS_PER_FUNCTION, MAX_HOPS, MAX_LOOP_ITERATIONS, ProgramState, Val, SAFE,
                        assign_step, bound_val, combine, flow_confidence, join, merge_steps,
                        mitigation_confidence, source_val, transform)
 
@@ -135,6 +137,7 @@ class _File:
         self.modules: dict[str, str] = {}               # local name -> dotted module ("crud" -> "app.crud")
         self.from_names: dict[str, tuple[str, str]] = {}  # local name -> (module, name)
         self.funcs: dict[str, Node] = {}                # module-level function name -> def
+        self.classes: dict[str, Node] = {}              # module-level class name -> class_definition
         self.objs: dict[str, tuple[str, str]] = {}      # var -> (kind, own prefix)  kind: fastapi|router|flask|blueprint
         for n in self.root.named_children:
             if n.type == "import_statement":
@@ -161,6 +164,12 @@ class _File:
                 d = n.child_by_field_name("definition")
                 if d is not None and d.type == "function_definition":
                     self.funcs[_t(d.child_by_field_name("name"))] = d
+                elif d is not None and d.type == "class_definition":
+                    self.classes[_t(d.child_by_field_name("name"))] = d
+            elif n.type == "class_definition":
+                nm = n.child_by_field_name("name")
+                if nm is not None:
+                    self.classes[_t(nm)] = n
             elif n.type == "expression_statement" and n.named_children and n.named_children[0].type == "assignment":
                 a = n.named_children[0]
                 left, right = a.child_by_field_name("left"), a.child_by_field_name("right")
@@ -230,6 +239,67 @@ def _py_call_is_db(expr: Node | None, f: _File, known: set[str]) -> bool:
     return False
 
 
+def _enclosing_class(fn: Node | None) -> Node | None:
+    cur = fn.parent if fn is not None else None
+    while cur is not None:
+        if cur.type == "class_definition":
+            return cur
+        cur = cur.parent
+    return None
+
+
+def _class_method_node(cls: Node, name: str) -> Node | None:
+    body = cls.child_by_field_name("body")
+    for c in (body.named_children if body is not None else []):
+        if c.type == "function_definition":
+            nm = c.child_by_field_name("name")
+            if nm is not None and _t(nm) == name:
+                return c
+        elif c.type == "decorated_definition":
+            d = c.child_by_field_name("definition")
+            if d is not None and d.type == "function_definition":
+                nm = d.child_by_field_name("name")
+                if nm is not None and _t(nm) == name:
+                    return d
+    return None
+
+
+def _py_param_specs(fn: Node) -> list[dict]:
+    """Parameter metadata for call binding: name (or list of names for a tuple pattern),
+    kind (pos | kwonly | varargs | kwargs) and default node."""
+    params = fn.child_by_field_name("parameters")
+    specs: list[dict] = []
+    kw_only = False
+    for p in (params.named_children if params is not None else []):
+        if p.type == "keyword_separator":
+            kw_only = True
+            continue
+        if p.type == "positional_separator":
+            continue
+        if p.type == "list_splat_pattern":
+            ids = [x for x in _walk(p) if x.type == "identifier"]
+            if ids:
+                specs.append({"name": _t(ids[0]), "kind": "varargs", "default": None})
+            kw_only = True
+        elif p.type == "dictionary_splat_pattern":
+            ids = [x for x in _walk(p) if x.type == "identifier"]
+            if ids:
+                specs.append({"name": _t(ids[0]), "kind": "kwargs", "default": None})
+        elif p.type in {"identifier", "typed_parameter", "default_parameter", "typed_default_parameter"}:
+            nodes = _param_name_nodes(p)
+            names = [_t(x) for x in nodes for x in _walk(x) if x.type == "identifier"]
+            if not names:
+                continue
+            default = p.child_by_field_name("value") if p.type in {"default_parameter",
+                                                                    "typed_default_parameter"} else None
+            specs.append({"name": names[0], "kind": "kwonly" if kw_only else "pos", "default": default})
+        elif p.type in {"tuple_pattern", "list_pattern"}:
+            names = [_t(x) for x in _walk(p) if x.type == "identifier"]
+            if names:
+                specs.append({"name": names, "kind": "kwonly" if kw_only else "pos", "default": None})
+    return specs
+
+
 class _Repo:
     def __init__(self, sources: dict[str, bytes]):
         self.files = {rel: _File(rel, code) for rel, code in sources.items() if rel.endswith(".py")}
@@ -249,6 +319,12 @@ class _Repo:
                     found.setdefault(_t(left), set()).add(val)
             self.file_consts[rel] = local
         self.consts = {k: next(iter(v)) for k, v in found.items() if len(v) == 1}  # unambiguous fallback
+        # interprocedural analysis state (brief §3.1): context-sensitive cache + bounds
+        self.stats: dict = {}
+        self._callee_cache: dict = {}
+        self._callee_contexts: dict = {}
+        self._active_calls: set = set()
+        self._call_edges = 0
         # names bound to database handles (conn = sqlite3.connect(...), engine = create_engine(...))
         self.db_vars: dict[str, set[str]] = {rel: set() for rel in self.files}
         for rel, f in self.files.items():
@@ -349,6 +425,81 @@ class _Repo:
                 target = self.module_file(f.modules[_t(base)])
                 if target and attr in self.files[target].funcs:
                     return target, self.files[target].funcs[attr], f"{_t(base)}.{attr}"
+        return None
+
+    def _resolve_class_name(self, rel: str, name: str) -> tuple[str, Node] | None:
+        f = self.files[rel]
+        if name in f.classes:
+            return rel, f.classes[name]
+        if name in f.from_names:
+            mod, real = f.from_names[name]
+            target = self.module_file(mod)
+            if target and real in self.files[target].classes:
+                return target, self.files[target].classes[real]
+        if name in f.modules:
+            target = self.module_file(f.modules[name])
+            if target and name in self.files[target].classes:
+                return target, self.files[target].classes[name]
+        return None
+
+    def _class_of_object(self, rel: str, name: str, enclosing_fn: Node | None) -> tuple[str, Node] | None:
+        """Resolve `obj.method(...)`: obj is `obj = ClassName(...)` in the module/function, or a
+        parameter annotated with ClassName."""
+        f = self.files[rel]
+        scopes = [enclosing_fn] if enclosing_fn is not None else []
+        scopes.append(f.root)
+        for scope in scopes:
+            for n in _walk(scope):
+                if n.type == "assignment":
+                    left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+                    if left is None or right is None or left.type != "identifier" or _t(left) != name \
+                            or right.type != "call":
+                        continue
+                    fn = right.child_by_field_name("function")
+                    if fn is None:
+                        continue
+                    cname = _t(fn).split(".")[-1]
+                    hit = self._resolve_class_name(rel, cname)
+                    if hit is not None:
+                        return hit
+        if enclosing_fn is not None:
+            for pname, typ, _default, _node in _params(enclosing_fn):
+                if pname == name and typ:
+                    hit = self._resolve_class_name(rel, typ.split(".")[-1].split("[")[0])
+                    if hit is not None:
+                        return hit
+        return None
+
+    def resolve_call(self, rel: str, callee: Node | None, call: Node,
+                     enclosing_fn: Node | None) -> tuple[str, Node, str] | None:
+        """(file, def, label) for a Python call that resolves to a repo function/method:
+        same-file/imported function, `mod.func`, `self.method`, `obj.method` on a class instance."""
+        if callee is None:
+            return None
+        r = self.func(rel, callee)
+        if r is not None:
+            return r
+        if callee.type != "attribute":
+            return None
+        base = callee.child_by_field_name("object")
+        attr_node = callee.child_by_field_name("attribute")
+        if base is None or attr_node is None:
+            return None
+        attr = _t(attr_node)
+        if _t(base) == "self":
+            cls = _enclosing_class(enclosing_fn)
+            if cls is not None:
+                m = _class_method_node(cls, attr)
+                if m is not None and m is not enclosing_fn:
+                    return rel, m, f"self.{attr}"
+            return None
+        if base.type == "identifier":
+            hit = self._class_of_object(rel, _t(base), enclosing_fn)
+            if hit is not None:
+                cfile, cls = hit
+                m = _class_method_node(cls, attr)
+                if m is not None:
+                    return cfile, m, f"{_t(base)}.{attr}"
         return None
 
     def mounts(self) -> dict[tuple[str, str], list[tuple[tuple[str, str] | None, str, bool]]]:
@@ -614,19 +765,39 @@ def _match_pattern_names(pat: Node | None) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+@dataclass
+class _PyResult:
+    flat: dict
+    sinks: list
+    return_val: Val = SAFE
+    call_sites: dict = field(default_factory=dict)    # call id -> [(kw name or None, Val, is_request_obj)]
+    call_fields: dict = field(default_factory=dict)   # call id -> arg index -> field map
+    object_fields: dict = field(default_factory=dict)  # dict literal id -> key -> Val
+    sources_seen: list = field(default_factory=list)
+    info: dict = field(default_factory=dict)
+
+
 class _PyAnalyzer:
     """Statement-ordered abstract interpretation of one Python function: last write wins, safe
     constants kill taint, unresolved calls record `unknown`, symbols are (scope, name)."""
 
     def __init__(self, fn: Node, initial: dict[str, str], req_objs: set[str], where: str,
-                 repo: "_Repo | None" = None, rel: str = ""):
+                 repo: "_Repo | None" = None, rel: str = "", initial_vals: dict[str, Val] | None = None,
+                 initial_fields: dict[str, dict[str, Val]] | None = None, call_depth: int = 0):
         self.fn = fn
         self.where = where
         self.file = rel or where
         self.rel = rel or where
         self.repo = repo
+        self.call_depth = call_depth
         self.req_objs = set(req_objs or ())
         self.initial = dict(initial or {})
+        self.initial_vals = dict(initial_vals or {})
+        self.initial_fields = dict(initial_fields or {})
+        self.call_sites: dict[int, list] = {}
+        self.call_fields: dict[int, dict[int, dict[str, Val]]] = {}
+        self.object_fields: dict[int, dict[str, Val]] = {}
+        self.return_val: Val = SAFE
         self.state = ProgramState()
         self.sinks: list = []
         self.arg_vals: dict[int, Val] = {}
@@ -692,6 +863,14 @@ class _PyAnalyzer:
                 sym = self._resolve_sym(key) or self.fn_scope.declare(key)
                 val = bound_val(trace, self.where, 0, key, detail=trace) if trace else SAFE
                 self.state.set(sym, val, key)
+        for name, val in self.initial_vals.items():
+            sym = self._resolve_sym(name) or self.fn_scope.declare(name)
+            self.state.set(sym, val, name)
+        for base, fmap in self.initial_fields.items():
+            sym = self._resolve_sym(base) or self.fn_scope.declare(base)
+            self.state.sym_names.setdefault(sym, base)
+            for field_name, val in fmap.items():
+                self.state.set_field(sym, field_name, val)
 
     def _resolve_sym(self, name: str, scope: _PyScope | None = None) -> tuple | None:
         if name in self.globals:
@@ -729,7 +908,18 @@ class _PyAnalyzer:
         body = self.fn.child_by_field_name("body")
         if body is None:
             return {}, []
-        self._exec_block(body, self.fn_scope)
+        self.return_stack.append([])
+        try:
+            self._exec_block(body, self.fn_scope)
+            rets = self.return_stack.pop()
+        except Exception:
+            self.return_stack.pop()
+            raise
+        if rets:
+            rv = rets[0]
+            for r in rets[1:]:
+                rv = join(rv, r)
+            self.return_val = rv
         return self.state.flatten(self.safe_fields), _dedupe_py_sinks(self.sinks)
 
     def _exec_block(self, node: Node | None, scope: _PyScope) -> None:
@@ -1234,16 +1424,22 @@ class _PyAnalyzer:
             return val
         if t == "dictionary":
             vals = []
+            fields_map: dict[str, Val] = {}
             for c in n.named_children:
                 if c.type == "pair":
                     key, value = c.named_children[0], c.named_children[-1]
                     self.eval(key, scope)
                     vv = self.eval(value, scope)
                     vals.append(vv)
+                    kstr = _str(key)
+                    if kstr is not None:
+                        fields_map[kstr] = vv
                     if _str(key) == "$where" or (_t(key).strip("'\"") == "$where"):
                         self._record_where(c, vv)
                 else:
                     vals.append(self.eval(c, scope))
+            if fields_map:
+                self.object_fields[n.id] = fields_map
             return combine(vals, self.file, _line(n))
         if t == "pair":
             key, value = n.named_children[0], n.named_children[-1]
@@ -1436,6 +1632,30 @@ class _PyAnalyzer:
             v = self.eval(a, scope)
             self.arg_vals[a.id] = v
             arg_vals.append(v)
+        records = []
+        fmap_args: dict[int, dict[str, Val]] = {}
+        for i, (a, v) in enumerate(zip(arg_nodes, arg_vals)):
+            if a.type == "keyword_argument":
+                kname = a.child_by_field_name("name")
+                nm = _t(kname) if kname is not None else None
+                val_node = a.child_by_field_name("value")
+            else:
+                nm = None
+                val_node = a
+            is_req = bool(val_node is not None and val_node.type == "identifier"
+                          and _t(val_node) in self.req_objs)
+            records.append((nm, v, is_req))
+            if val_node is not None and val_node.type == "identifier":
+                sym = self._resolve_sym(_t(val_node), scope)
+                if sym is not None:
+                    fm = {k[1]: fv for k, fv in self.state.fields.items() if k[0] == sym}
+                    if fm:
+                        fmap_args[i] = fm
+            elif val_node is not None and val_node.id in self.object_fields:
+                fmap_args[i] = self.object_fields[val_node.id]
+        self.call_sites[n.id] = records
+        if fmap_args:
+            self.call_fields[n.id] = fmap_args
         fn_obj_val = SAFE
         if fn is not None and fn.type == "attribute":
             obj = fn.child_by_field_name("object")
@@ -1446,6 +1666,26 @@ class _PyAnalyzer:
             v = self._call_nested(def_node, def_scope, arg_nodes, arg_vals)
             self.arg_vals[n.id] = v
             return v
+        if self.repo is not None and fn is not None:
+            resolved = self.repo.resolve_call(self.rel, fn, n, self.fn)
+            if resolved is not None:
+                tfile, tdef, _label = resolved
+                vals, fields, reqs = _bind_py_call_args(tdef, records, fmap_args, self.file, _line(n), tfile)
+                cres, reason = _analyze_callee_py(self.repo, tfile, tdef, vals, fields, reqs,
+                                                  self.file, _line(n), self.call_depth + 1)
+                if cres is None:
+                    if reason != "recursion":
+                        self._mark_call_limit(reason)
+                    v = Val(unknown=True)
+                else:
+                    if cres.info.get("partial"):
+                        self.partial = True
+                        for r in cres.info.get("partial_reasons", []):
+                            if r not in self.partial_reasons:
+                                self.partial_reasons.append(r)
+                    v = cres.return_val
+                self.arg_vals[n.id] = v
+                return v
         cls = _classify(n, self.repo, self.rel)
         if cls:
             self._record_sink(n, cls, arg_nodes)
@@ -1489,6 +1729,16 @@ class _PyAnalyzer:
         v = Val(unknown=True, dynamic=base.dynamic)
         self.arg_vals[n.id] = v
         return v
+
+    def _mark_call_limit(self, reason: str) -> None:
+        msg = {
+            "depth": f"call depth budget (MAX_CALL_DEPTH={MAX_CALL_DEPTH}) reached",
+            "context_cap": f"context budget ({MAX_CONTEXTS_PER_FUNCTION} per function) reached",
+            "edge_cap": f"call edge budget ({MAX_CALL_EDGES}) reached",
+        }.get(reason, f"call analysis limit reached ({reason})")
+        self.partial = True
+        if msg not in self.partial_reasons:
+            self.partial_reasons.append(msg)
 
     def _call_nested(self, fn_node: Node, def_scope: _PyScope, arg_nodes: list[Node],
                      arg_vals: list[Val]) -> Val:
@@ -1605,14 +1855,86 @@ def _dedupe_py_sinks(out: list) -> list:
     return sorted(best.values(), key=lambda s: s.line)
 
 
-def _analyze(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str,
-             repo: "_Repo | None" = None, rel: str = "",
-             sources_out: list | None = None,
-             info_out: dict | None = None) -> tuple[dict[str, str], list]:
-    analyzer = _PyAnalyzer(fn, tainted, req_objs, where, repo, rel)
-    flat, sinks = analyzer.run()
-    if sources_out is not None:
-        sources_out.extend(analyzer.sources_seen)
+def _bind_py_call_args(fdef: Node, records, field_maps, call_file: str, call_line: int,
+                       callee_file: str) -> tuple[dict[str, Val], dict[str, dict[str, Val]], set[str]]:
+    """Map call arguments to Python parameters: positional, keyword, defaults (static -> safe),
+    `*args`/`**kwargs` (remaining arguments combined) and tuple-pattern parameters. Request-object
+    arguments are passed through as request objects, not as tainted values. Returns
+    (param values, param field maps, request-object parameter names)."""
+    from .mapper import _binding_val
+    specs = _py_param_specs(fdef)
+    vals: dict[str, Val] = {}
+    fields: dict[str, dict[str, Val]] = {}
+    reqs: set[str] = set()
+    pos_specs = [s for s in specs if s["kind"] == "pos"]
+    if pos_specs and pos_specs[0]["name"] in {"self", "cls"}:
+        pos_specs = pos_specs[1:]  # bound method: the receiver is implicit
+    by_name = {s["name"]: s for s in specs
+               if isinstance(s["name"], str) and s["kind"] not in {"varargs", "kwargs"}
+               and s["name"] not in {"self", "cls"}}
+    varargs = next((s for s in specs if s["kind"] == "varargs"), None)
+    kwargs = next((s for s in specs if s["kind"] == "kwargs"), None)
+    pos_i = 0
+    for idx, rec in enumerate(records or []):
+        name, val = rec[0], rec[1]
+        is_req = bool(rec[2]) if len(rec) > 2 else False
+        fmap = (field_maps or {}).get(idx)
+        spec = by_name.get(name) if name is not None else (
+            pos_specs[pos_i] if pos_i < len(pos_specs) else None)
+        if name is None and spec is not None:
+            pos_i += 1
+        if spec is not None:
+            if is_req and isinstance(spec["name"], str):
+                reqs.add(spec["name"])
+                continue
+            pname = spec["name"]
+            if isinstance(pname, list):
+                for nm in pname:
+                    vals[nm] = _binding_val(val, nm, call_file, call_line)
+            else:
+                vals[pname] = _binding_val(val, pname, call_file, call_line)
+                if fmap:
+                    fields[pname] = dict(fmap)
+        elif name is None and varargs is not None:
+            nm = varargs["name"]
+            vals[nm] = join(vals.get(nm, SAFE), _binding_val(val, nm, call_file, call_line))
+        elif name is not None and kwargs is not None:
+            nm = kwargs["name"]
+            vals[nm] = join(vals.get(nm, SAFE), _binding_val(val, nm, call_file, call_line))
+    return vals, fields, reqs
+
+
+def _py_val_sig(vals: dict[str, Val], fields: dict[str, dict[str, Val]], reqs: set[str]):
+    parts = []
+    for name in sorted(vals or {}):
+        v = vals[name]
+        parts.append((name, v.tainted, v.trace, v.unknown, v.dynamic, v.numeric))
+    fparts = []
+    for base in sorted(fields or {}):
+        for f in sorted(fields[base]):
+            v = fields[base][f]
+            fparts.append((base, f, v.tainted, v.trace, v.unknown, v.dynamic, v.numeric))
+    return (tuple(parts), tuple(fparts), tuple(sorted(reqs or ())))
+
+
+def _analyze_full_py(fn: Node, tainted: dict[str, str] | None = None, req_objs: set[str] | None = None,
+                     where: str = "", repo: "_Repo | None" = None, rel: str = "",
+                     sources_out: list | None = None, info_out: dict | None = None,
+                     initial_vals: dict[str, Val] | None = None,
+                     initial_fields: dict[str, dict[str, Val]] | None = None,
+                     call_depth: int = 0) -> _PyResult:
+    key = ((rel or where), fn.start_byte)
+    manage = repo is not None
+    if manage:
+        repo._active_calls.add(key)
+    try:
+        analyzer = _PyAnalyzer(fn, tainted or {}, req_objs or set(), where, repo, rel,
+                               initial_vals=initial_vals, initial_fields=initial_fields,
+                               call_depth=call_depth)
+        flat, sinks = analyzer.run()
+    finally:
+        if manage:
+            repo._active_calls.discard(key)
     info = {
         "blocks_visited": analyzer.blocks_visited,
         "transfer_ops": analyzer.transfer_ops,
@@ -1621,13 +1943,56 @@ def _analyze(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str,
         "partial_reasons": list(analyzer.partial_reasons),
         "budget_exhausted": analyzer._budget_hit,
     }
+    if sources_out is not None:
+        sources_out.extend(analyzer.sources_seen)
     if info_out is not None:
         info_out.update(info)
     if analyzer.partial:
         for s in sinks:
             s.analysis_partial = True
             s.partial_reasons = list(analyzer.partial_reasons)
-    return flat, sinks
+    return _PyResult(flat, sinks, analyzer.return_val, analyzer.call_sites, analyzer.call_fields,
+                     analyzer.object_fields, list(analyzer.sources_seen), info)
+
+
+def _analyze(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str,
+             repo: "_Repo | None" = None, rel: str = "",
+             sources_out: list | None = None,
+             info_out: dict | None = None) -> tuple[dict[str, str], list]:
+    res = _analyze_full_py(fn, tainted, req_objs, where, repo, rel, sources_out=sources_out, info_out=info_out)
+    return res.flat, res.sinks
+
+
+def _analyze_callee_py(repo: "_Repo | None", tfile: str, tdef: Node, vals: dict[str, Val],
+                       fields: dict[str, dict[str, Val]], reqs: set[str], call_file: str, call_line: int,
+                       depth: int) -> tuple[_PyResult | None, str]:
+    """Analyze a Python callee in the caller's argument context (context-sensitive cache on the
+    repo; bounded by MAX_CALL_DEPTH, MAX_CALL_EDGES and MAX_CONTEXTS_PER_FUNCTION)."""
+    if repo is None or tfile not in repo.files:
+        return None, "missing"
+    fkey = (tfile, tdef.start_byte)
+    if fkey in repo._active_calls:
+        return None, "recursion"
+    if depth > MAX_CALL_DEPTH:
+        repo.stats["call_depth_hits"] = repo.stats.get("call_depth_hits", 0) + 1
+        return None, "depth"
+    if repo._call_edges >= MAX_CALL_EDGES:
+        repo.stats["call_edge_cap_hits"] = repo.stats.get("call_edge_cap_hits", 0) + 1
+        return None, "edge_cap"
+    sig = _py_val_sig(vals, fields, reqs)
+    key = (tfile, tdef.start_byte, sig)
+    if key in repo._callee_cache:
+        return repo._callee_cache[key], "ok"
+    if repo._callee_contexts.get(fkey, 0) >= MAX_CONTEXTS_PER_FUNCTION:
+        repo.stats["context_cap_hits"] = repo.stats.get("context_cap_hits", 0) + 1
+        return None, "context_cap"
+    repo._callee_contexts[fkey] = repo._callee_contexts.get(fkey, 0) + 1
+    repo._call_edges += 1
+    res = _analyze_full_py(tdef, req_objs=reqs, where=tfile, repo=repo, rel=tfile,
+                           initial_vals=vals, initial_fields=fields, call_depth=depth)
+    repo._callee_cache[key] = res
+    _merge_analysis_info(repo.stats, res.info)
+    return res, "ok"
 
 
 def _merge_analysis_info(stats: dict, info: dict) -> None:
@@ -1807,6 +2172,7 @@ def map_python(sources: dict[str, bytes], stats: dict | None = None) -> list:
     from .mapper import Path_, Source
     stats = stats if stats is not None else {}
     repo = _Repo(sources)
+    repo.stats = stats
     stats["nodes_visited"] = stats.get("nodes_visited", 0) + sum(
         sum(1 for _ in _walk(f.root)) for f in repo.files.values())
     paths: list = []
@@ -1848,12 +2214,10 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
     inputs, req_objs = _handler_inputs(fn, rel, kind, path)
     if not inputs and not req_objs and not any(p in _t(fn) for p in FLASK_INPUT):
         return []  # no request input can reach this handler; nothing to analyze
-    seen_sources: list = []
-    info: dict = {}
-    tainted, sinks = _analyze(fn, inputs, req_objs, rel, repo=repo, rel=rel,
-                              sources_out=seen_sources, info_out=info)
-    _merge_analysis_info(stats, info)
+    hres = _analyze_full_py(fn, inputs, req_objs, rel, repo=repo, rel=rel)
+    _merge_analysis_info(stats, hres.info)
     stats["handlers_analysed"] = stats.get("handlers_analysed", 0) + 1
+    seen_sources, sinks = hres.sources_seen, hres.sinks
     sources = [Source(label.split(" (")[0], _line(fn)) for label in inputs.values()]
     if req_objs or any(_expr_taint(c, {}, set(), rel) for c in _body_walk(fn) if c.type in {"attribute", "call"}):
         sources += [Source(f"{name} (request)", _line(fn)) for name in sorted(req_objs)]
@@ -1868,41 +2232,24 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
         return []
     snippet = _t(fn)
     candidates = [("", rel, s, snippet) for s in sinks]
-    # one hop: a function in this file or an imported module (crud.find_items(q))
-    for c in _body_walk(fn):
-        if c.type != "call":
-            continue
-        callee = c.child_by_field_name("function")
-        hop = repo.func(rel, callee) if callee is not None else None
-        if hop is None or hop[1] is fn:
-            continue
-        hfile, hdef, label = hop
-        initial: dict[str, str] = {}
-        hop_reqs: set[str] = set()
-        params = [p[0] for p in _params(hdef) if p[0] not in {"self", "cls"}]
-        args = c.child_by_field_name("arguments")
-        bound: list[tuple[str, Node]] = []  # (callee parameter, argument) for positional and keyword args
-        pos = [a for a in (args.named_children if args is not None else []) if a.type != "keyword_argument"]
-        bound += [(params[i], a) for i, a in enumerate(pos) if i < len(params)]
-        for a in (args.named_children if args is not None else []):
-            if a.type == "keyword_argument":
-                name, value = _t(a.child_by_field_name("name")), a.child_by_field_name("value")
-                if name in params and value is not None:
-                    bound.append((name, value))
-        for pname, a in bound:
-            if a.type == "identifier" and _t(a) in req_objs:
-                hop_reqs.add(pname)  # the Request object itself crosses the hop
-                continue
-            hit = _expr_taint(a, tainted, req_objs, rel)
-            if hit:
-                initial[pname] = f"{hit} -> {pname} ({rel}:{_line(c)})"
-        hop_info: dict = {}
-        htaint, hsinks = _analyze(hdef, initial, hop_reqs, hfile, repo=repo, rel=hfile, info_out=hop_info)
-        _merge_analysis_info(stats, hop_info)
-        stats["handlers_analysed"] = stats.get("handlers_analysed", 0) + 1
-        stats["hops_traversed"] = stats.get("hops_traversed", 0) + 1
-        hsnip = f"# route handler ({rel}) calls:\n{_t(c)}\n\n# --- {label} is defined in {hfile} ---\n{_t(hdef)}"
-        candidates += [(label, hfile, s, hsnip) for s in hsinks]
+    hop_out, truncated = _trace_hops_py(repo, rel, fn, hres, stats)
+    if truncated:
+        reason = f"call chain truncated (MAX_HOPS={MAX_HOPS} / call budget); deeper calls were not analysed"
+        stats["hop_truncated_routes"] = stats.get("hop_truncated_routes", 0) + 1
+        reasons = stats.setdefault("partial_reasons", [])
+        if reason not in reasons:
+            reasons.append(reason)
+    for steps, hfile, hdef, dres in hop_out:
+        via = " -> ".join(step[0] for step in steps)
+        hsnip = _py_hop_snippet(rel, steps, hfile, hdef)
+        candidates += [(via, hfile, s, hsnip) for s in dres.sinks]
+    if truncated:
+        reason = f"call chain truncated (MAX_HOPS={MAX_HOPS} / call budget); deeper calls were not analysed"
+        for _via, _sfile, s, _snip in candidates:
+            if not s.analysis_partial:
+                s.analysis_partial = True
+            if reason not in s.partial_reasons:
+                s.partial_reasons.append(reason)
     out = []
     for method in methods:
         for i, (via, sfile, s, snip) in enumerate(candidates):
@@ -1910,3 +2257,90 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
                              handler_line=_line(fn), sources=sources, sink=s, route_file=rel, via=via,
                              snippet=snip, lang="python", **_py_dimensions(s, via, False)))
     return out
+
+
+def _py_hop_snippet(rel: str, steps: list, hfile: str, hdef: Node) -> str:
+    if len(steps) == 1:
+        label, call, _cf, _df = steps[0]
+        return f"# route handler ({rel}) calls:\n{_t(call)}\n\n# --- {label} is defined in {hfile} ---\n{_t(hdef)}"
+    from itertools import pairwise
+    s = f"# route handler ({rel}) calls:\n{_t(steps[0][1])}\n"
+    for prev, cur in pairwise(steps):
+        s += f"\n# {prev[0]} (in {prev[3]}) calls:\n{_t(cur[1])}\n"
+    s += f"\n# --- {steps[-1][0]} is defined in {hfile} ---\n{_t(hdef)}"
+    return s
+
+
+def _legacy_py_bind(hdef: Node, call: Node, tainted: dict[str, str], req_objs: set[str], rel: str, hfile: str):
+    """Fallback argument binding from the flattened name map for a call the analyzer did not
+    evaluate (e.g. unreachable code)."""
+    vals: dict[str, Val] = {}
+    fields: dict[str, dict[str, Val]] = {}
+    reqs: set[str] = set()
+    params = [p[0] for p in _params(hdef) if p[0] not in {"self", "cls"}]
+    args = call.child_by_field_name("arguments")
+    pos = [a for a in (args.named_children if args is not None else []) if a.type != "keyword_argument"]
+    bound = [(params[i], a) for i, a in enumerate(pos) if i < len(params)]
+    for a in (args.named_children if args is not None else []):
+        if a.type == "keyword_argument":
+            name, value = _t(a.child_by_field_name("name")), a.child_by_field_name("value")
+            if name in params and value is not None:
+                bound.append((name, value))
+    for pname, a in bound:
+        if a.type == "identifier" and _t(a) in req_objs:
+            reqs.add(pname)
+            continue
+        hit = _expr_taint(a, tainted, req_objs, rel)
+        if hit:
+            vals[pname] = bound_val(f"{hit} -> {pname} ({rel}:{_line(call)})", rel, _line(call), pname)
+    return vals, fields, reqs
+
+
+def _trace_hops_py(repo: _Repo, rel: str, fn: Node, result: _PyResult, stats: dict):
+    """Follow Python calls up to MAX_HOPS deep with the analyzer's call-site argument values and
+    context-sensitive callee analysis (cycle-safe via the ancestor set and the active-call guard)."""
+    out: list = []
+    done: set = set()
+    truncated = False
+
+    def rec(file: str, node: Node, res: _PyResult, steps: list, depth: int, ancestors: frozenset) -> None:
+        nonlocal truncated
+        for c in _body_walk(node):
+            if c.type != "call":
+                continue
+            callee = c.child_by_field_name("function")
+            hop = repo.resolve_call(file, callee, c, node)
+            if hop is None or hop[1] is node:
+                continue
+            hfile, hdef, label = hop
+            if depth > MAX_HOPS:
+                stats["hop_cap_hits"] = stats.get("hop_cap_hits", 0) + 1
+                truncated = True
+                continue
+            key = (hfile, hdef.start_byte)
+            if key in ancestors:
+                continue
+            records = res.call_sites.get(c.id) if res is not None else None
+            if records is not None:
+                vals, fields, reqs = _bind_py_call_args(hdef, records, res.call_fields.get(c.id, {}),
+                                                        file, _line(c), hfile)
+            else:
+                vals, fields, reqs = _legacy_py_bind(hdef, c, res.flat if res is not None else {},
+                                                     set(), file, hfile)
+            dres, reason = _analyze_callee_py(repo, hfile, hdef, vals, fields, reqs, file, _line(c), depth)
+            if dres is None:
+                if reason in {"depth", "context_cap", "edge_cap"}:
+                    truncated = True
+                continue
+            stats["handlers_analysed"] = stats.get("handlers_analysed", 0) + 1
+            dkey = (hfile, hdef.start_byte, _py_val_sig(vals, fields, reqs))
+            if dkey in done:
+                continue
+            done.add(dkey)
+            stats["hops_traversed"] = stats.get("hops_traversed", 0) + 1
+            nsteps = steps + [(label, c, file, hfile)]
+            out.append((nsteps, hfile, hdef, dres))
+            rec(hfile, hdef, dres, nsteps, depth + 1, ancestors | {key})
+
+    rec(rel, fn, result, [], 1, frozenset({(rel, fn.start_byte)}))
+    return out, truncated

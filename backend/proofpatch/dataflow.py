@@ -19,6 +19,11 @@ MAX_STEPS = 24          # provenance is for a person/model to read: bound it
 # Bounded fixed point for loops and total analysis work per function (brief §2.1, Task 7).
 MAX_LOOP_ITERATIONS = 8
 ANALYSIS_BUDGET = 50_000  # transfer operations (statements + expressions) per function
+# Interprocedural bounds (brief §3.1, Task 8).
+MAX_CALL_DEPTH = 8
+MAX_CALL_EDGES = 20_000
+MAX_CONTEXTS_PER_FUNCTION = 20
+MAX_HOPS = 3  # sink-attribution chain depth (product limit; truncation is recorded as partial)
 
 # Confidence dimensions (brief §10). Values are plain strings so old runs without them stay readable.
 CONFIDENCE_LEVELS = ("high", "medium", "low", "unknown", "unresolved")

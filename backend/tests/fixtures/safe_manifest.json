@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1 and 7). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
+  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1, 7 and 8). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
   "cases": [
     {
       "id": "js-stale-taint-killed",
@@ -1311,6 +1311,238 @@
       ],
       "status": "fails-before",
       "notes": "Task 7: break exit path joined"
+    },
+    {
+      "id": "js-return-provenance",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "function make(x) { return 'SELECT ' + x; }\napp.get('/x', (req, res) => { const q = make(req.body.q); db.query(q); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: return value carries taint"
+    },
+    {
+      "id": "js-imported-sink-chain",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "routes.js": "import { run } from './svc';\napp.get('/x', (req, res) => { run(req.body.q); });\n",
+        "svc.js": "import { query } from './repo';\nexport function run(q) { return query(q); }\n",
+        "repo.js": "export function query(v) { return db.query('SELECT ' + v); }\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: imported helper chain"
+    },
+    {
+      "id": "js-imported-return-barrel",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "routes.js": "import { build } from './lib';\napp.get('/x', (req, res) => { db.query(build(req.body.q)); });\n",
+        "lib/index.js": "export { build } from './build';\n",
+        "lib/build.js": "export function build(q) { return 'SELECT ' + q; }\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: barrel re-export + return provenance"
+    },
+    {
+      "id": "js-two-routes-shared-service",
+      "framework": "express",
+      "lang": "js",
+      "label": "ambiguous",
+      "files": {
+        "a.js": "function lookup(q) { return db.query('SELECT ' + q); }\napp.get('/a', (req, res) => lookup(req.body.q));\napp.get('/b', (req, res) => { res.json({ u: req.body.u }); lookup('constant'); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /a",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "GET /b",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: context sensitivity, no leak between routes"
+    },
+    {
+      "id": "js-recursion",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "function rec(x, n) { if (n) return rec(x, n - 1); return db.query('SELECT ' + x); }\napp.get('/r', (req, res) => rec(req.body.q, 2));\n"
+      },
+      "expected": [
+        {
+          "route": "GET /r",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: recursion cycle bound"
+    },
+    {
+      "id": "js-destructured-param",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "function make({ q }) { return 'SELECT ' + q; }\napp.get('/x', (req, res) => { db.query(make(req.body)); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: destructured parameter"
+    },
+    {
+      "id": "js-rest-param",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "function joinAll(...parts) { return parts.join(''); }\napp.get('/x', (req, res) => { db.query(joinAll('SELECT ', req.body.q)); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: rest parameter"
+    },
+    {
+      "id": "py-multihop-imported",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "app/main.py": "from fastapi import FastAPI, Request\nfrom app import service\napp = FastAPI()\n\n@app.get('/x')\ndef handler(request: Request):\n    return service.process(request.args.get('q'))\n",
+        "app/service.py": "from app import repo\n\ndef process(term):\n    return repo.find(term)\n",
+        "app/repo.py": "import sqlite3\nconn = sqlite3.connect(':memory:')\n\ndef find(v):\n    return conn.execute('SELECT ' + v)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: Python multi-hop"
+    },
+    {
+      "id": "py-return-provenance",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef build(x):\n    return 'SELECT ' + x\n@app.get('/x')\ndef h(request: Request):\n    q = build(request.args.get('q'))\n    conn.execute(q)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: Python return provenance"
+    },
+    {
+      "id": "py-keyword-argument",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef helper(term, mode='safe'):\n    conn.execute('SELECT ' + term + mode)\n@app.get('/x')\ndef h(request: Request):\n    helper(term=request.args.get('q'))\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: keyword + default argument"
+    },
+    {
+      "id": "py-two-routes-shared-helper",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "ambiguous",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef lookup(q):\n    conn.execute('SELECT ' + q)\n@app.get('/a')\ndef a(request: Request):\n    lookup(request.args.get('q'))\n@app.get('/b')\ndef b(request: Request):\n    u = request.args.get('u')\n    lookup('constant')\n"
+      },
+      "expected": [
+        {
+          "route": "GET /a",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "GET /b",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: Python context sensitivity"
+    },
+    {
+      "id": "py-class-method-hop",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\nclass Repo:\n    def find(self, v):\n        return conn.execute('SELECT ' + v)\nrepo = Repo()\ndef service(q):\n    return repo.find(q)\n@app.get('/x')\ndef h(request: Request):\n    service(request.args.get('q'))\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 8: Python class method hop"
     }
   ]
 }
