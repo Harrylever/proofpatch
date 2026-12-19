@@ -62,6 +62,8 @@ def default_dockerfile(root: Path, lang: str = "js") -> str:
     (never guessed from a stray import: a mixed repo's JS run must build the Node image)."""
     if lang == "python":
         return _python_dockerfile(root, _py_framework(root) or "fastapi")
+    if lang == "php":
+        return _php_dockerfile(root)
     scripts = _pkg(root).get("scripts") or {}
     dev = bool(scripts.get("build"))
     template = BUILD_DOCKERFILE if dev else DEFAULT_DOCKERFILE
@@ -485,11 +487,85 @@ def _python_dockerfile(root: Path, framework: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+# --- PHP (Laravel) apps ----------------------------------------------------------------------
+PHP_IMAGE = "php:8.3-cli"
+PHP_DEFAULT_PORT = 8000
+# a valid 32-byte key for the sandbox only: Laravel encrypts cookies/sessions with it
+PHP_SANDBOX_APP_KEY = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+PHP_SKIP_DIRS = {"vendor", "node_modules", ".git", "storage", "tests", "test"}
+
+
+def _php_artisan(root: Path) -> Path | None:
+    """The Laravel `artisan` script: the shallowest one outside vendor/."""
+    found = []
+    for p in root.rglob("artisan"):
+        rel = p.relative_to(root)
+        if p.is_file() and not any(part in PHP_SKIP_DIRS for part in rel.parts):
+            found.append(p)
+    return min(found, key=lambda p: (len(p.relative_to(root).parts), p.relative_to(root).as_posix())) if found else None
+
+
+def _php_workdir(root: Path) -> str:
+    """Container path of the Laravel app root (the directory holding artisan)."""
+    artisan = _php_artisan(root)
+    rel = artisan.parent.relative_to(root).as_posix() if artisan else ""
+    return "/app" + (f"/{rel}" if rel not in ("", ".") else "")
+
+
+def php_spec(root: Path) -> TargetSpec:
+    if _php_artisan(root) is None:
+        raise SandboxError("could not find Laravel's artisan script in this repo to start")
+    port = PHP_DEFAULT_PORT
+    if m := re.search(r"^EXPOSE\s+(\d+)", _read(root / "Dockerfile"), re.M):
+        port = int(m.group(1))
+    workdir = _php_workdir(root)
+    # Laravel writes compiled views, cache, sessions and logs under storage/; the app container's
+    # root filesystem is read-only, so those directories are tmpfs mounts owned by nobody.
+    tmpfs = [f"{workdir}/storage/framework/{d}:uid=65534,gid=65534" for d in ("views", "cache", "sessions")]
+    tmpfs += [f"{workdir}/storage/logs:uid=65534,gid=65534", f"{workdir}/bootstrap/cache:uid=65534,gid=65534"]
+    env = {"APP_ENV": "production", "APP_DEBUG": "false", "APP_KEY": PHP_SANDBOX_APP_KEY,
+           "DB_CONNECTION": "sqlite", "DB_DATABASE": "/tmp/database.sqlite", "SESSION_DRIVER": "array",
+           "CACHE_STORE": "array", "QUEUE_CONNECTION": "sync", "LOG_CHANNEL": "stderr", "HOME": "/tmp"}
+    return TargetSpec(label=_php_label(root) or root.name, port=port, env=env, tmpfs=tmpfs,
+                      notes="The app is a PHP Laravel app (routes in routes/api.php are under /api).",
+                      lang="php")
+
+
+def _php_label(root: Path) -> str | None:
+    try:
+        return json.loads(_read(root / "composer.json")).get("name")
+    except json.JSONDecodeError:
+        return None
+
+
+def _php_dockerfile(root: Path) -> str:
+    if _php_artisan(root) is None:
+        raise SandboxError("could not find Laravel's artisan script in this repo to start")
+    rel = posixpath.relpath(_php_workdir(root), "/app")
+    prefix = "" if rel in ("", ".") else f"/{rel}"
+    port = PHP_DEFAULT_PORT
+    lines = [f"FROM {PHP_IMAGE}", "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+             "ENV COMPOSER_ALLOW_SUPERUSER=1 HOME=/tmp",
+             "RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*",
+             f"WORKDIR /app{prefix}"]
+    if (root / "composer.json").is_file():
+        lines += ["COPY composer.json ./",
+                  "RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts"]
+        lines += ["COPY . .", "RUN composer dump-autoload --optimize --no-interaction"]
+    else:
+        lines += ["COPY . ."]
+    cmd = ["sh", "-c", f"php artisan migrate --force --no-interaction && exec php artisan serve --host=0.0.0.0 --port={port}"]
+    lines += ["USER 65534:65534", f"EXPOSE {port}", "CMD " + json.dumps(cmd)]
+    return "\n".join(lines) + "\n"
+
+
 def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
     """Known benchmark targets get a profile; anything else gets a generic Node profile, or a Python
-    one when the pipeline found only Python candidates."""
+    or PHP one when the pipeline found only that language's candidates."""
     if lang == "python":
         return python_spec(root)
+    if lang == "php":
+        return php_spec(root)
     pkg = _pkg(root)
     deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
     if pkg.get("name") == "owasp-nodejs-goat":

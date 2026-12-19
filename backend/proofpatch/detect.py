@@ -119,6 +119,17 @@ def _py_app(manifest: Path) -> tuple[str, str, str] | None:
     return None
 
 
+def _php_app(manifest: Path) -> tuple[str, str, str] | None:
+    try:
+        data = json.loads(manifest.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    reqs = {**data.get("require", {}), **data.get("require-dev", {})}
+    if "laravel/framework" in reqs or "laravel/laravel" in reqs:
+        return "Laravel", "PHP", "full"
+    return "PHP", "PHP", "none"
+
+
 def detect(root: Path) -> dict:
     apps: dict[str, dict] = {}
     for m in _manifests(root):
@@ -127,6 +138,8 @@ def detect(root: Path) -> dict:
             found = _js_app(m)
         elif m.name in {"requirements.txt", "pyproject.toml", "Pipfile", "setup.py"}:
             found = _py_app(m)
+        elif m.name == "composer.json":
+            found = _php_app(m)
         else:
             found = ("", dict(OTHER_MANIFESTS)[m.name], "none")
         if not found:

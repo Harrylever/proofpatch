@@ -59,6 +59,23 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         user="65534", chown="65534:65534",
     ),
     AllowedTarget(
+        key="vuln-next", label="Next.js app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-next",),
+        path=REPO_ROOT / "targets" / "vuln-next", workdir="/app",
+    ),
+    AllowedTarget(
+        key="vuln-django", label="Django app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-django",),
+        path=REPO_ROOT / "targets" / "vuln-django", workdir="/app",
+        user="65534", chown="65534:65534",
+    ),
+    AllowedTarget(
+        key="vuln-laravel", label="Laravel app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-laravel",),
+        path=REPO_ROOT / "targets" / "vuln-laravel", workdir="/app",
+        user="65534", chown="65534:65534",
+    ),
+    AllowedTarget(
         key="nodegoat", label="OWASP NodeGoat",
         urls=("https://github.com/OWASP/NodeGoat",),
         path=REPO_ROOT / "workdir" / "nodegoat", workdir="/home/node/app",
@@ -88,5 +105,6 @@ def image_ready(t: AllowedTarget) -> bool:
 
 def ready(t: AllowedTarget) -> bool:
     """Prepared on this server: the source is there and its image is built."""
-    manifest = any((t.path / name).is_file() for name in ("package.json", "requirements.txt", "pyproject.toml"))
+    manifest = any((t.path / name).is_file()
+                   for name in ("package.json", "requirements.txt", "pyproject.toml", "composer.json"))
     return manifest and image_ready(t)
