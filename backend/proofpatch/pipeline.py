@@ -388,6 +388,8 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
             build_s, up_s = getattr(sb, "build_s", None), getattr(sb, "up_s", None)
             if build_s is not None or up_s is not None:
                 out["sandbox"]["timings_s"] = {"build": build_s, "up": up_s}
+            if getattr(sb, "build_network_used", None) is not None:
+                out["sandbox"]["build_network_used"] = sb.build_network_used
             emit("step", step="verify", status="start", note="target is up in the sandbox")
             for f in targets:
                 rec = prove(f, sb, nexus, src, ing.files, emit=emit)
