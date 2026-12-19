@@ -127,7 +127,9 @@ def test_patch_verified_at_root_cause_records_variants_regression_and_diff_revie
     nx = scripted_nexus(tmp_path, [json.dumps(GOOD_FIX)])
     rec = patch_and_reprove(FINDING, PROVEN, App(), nx, src, ["server.js"], tmp_path / "work")
     assert rec["fixed"] and rec["outcome"] == "root_cause_verified" and rec["root_cause_verified"]
-    assert rec["payload_variants_blocked"] and len(rec["payload_variants"]) == 5
+    # the double-quote variant does not reproduce on this (single-quote) app, so it is not evidence
+    assert rec["payload_variants_blocked"] and len(rec["payload_variants"]) == 4
+    assert rec["regression"]["payload_variants_unsupported"] == 1
     assert all(v["blocked"] for v in rec["payload_variants"])
     assert rec["regression"]["normal_use_passed"] and rec["regression"]["related_routes_tested"] is False
     assert rec["diff_review"]["route_usable"] and rec["diff_review"]["diff_nonempty"]
@@ -275,7 +277,7 @@ def test_related_routes_sharing_the_root_cause_are_tested_and_pass(tmp_path, src
     assert rec["regression"]["related_routes_tested"] is True
     rel = rec["regression"]["related_routes"][0]
     assert rel["route"] == "GET /users/:id" and rel["probe"] == "/users/1" and rel["reachable"] is True
-    assert rec["not_tested"] == []
+    assert not any("related routes" in x for x in rec["not_tested"])  # routes were tested
 
 
 def test_a_related_route_broken_by_the_patch_is_a_functional_regression(tmp_path, src, monkeypatch):
@@ -337,3 +339,135 @@ def test_data_injection_families_keep_marker_baseline_fallback(tmp_path):
     sb = FakeSandbox(['{"users":[{"role":"admin"}]}', '{"error":"invalid credentials"}'])
     rec = prove(FINDING, sb, nx, TARGET, ["server.js"])
     assert rec["confirmed"] and rec["proof_binding"] == "marker_baseline"
+
+
+# ---------- CodeRabbit review: verification needs conclusive, controlled evidence ----------
+
+class ProbeFailApp(App):
+    """Patched app whose probes fail (timeout / Docker error rows) for attack requests."""
+
+    def fire(self, steps):
+        out = []
+        for s in steps:
+            u = (s.get("body") or {}).get("username", "")
+            if "'" in u or '"' in u:
+                out.append({"method": s["method"], "path": s["path"], "error": "probe timed out after 60s"})
+            else:
+                out.extend(super().fire([s]))
+        return out
+
+
+def test_a_failed_probe_is_not_a_blocked_payload(tmp_path, src, monkeypatch):
+    use_patched(monkeypatch, ProbeFailApp(vulnerable=False, works=True))
+    nx = scripted_nexus(tmp_path, [json.dumps(GOOD_FIX), json.dumps(GOOD_FIX)])
+    rec = patch_and_reprove(FINDING, PROVEN, App(), nx, src, ["server.js"], tmp_path / "work")
+    assert not rec["fixed"] and rec["outcome"] == "verification_inconclusive"
+    assert all(a["exploit_blocked"] is None for a in rec["attempts"])
+
+
+class VariantProbeFailApp(App):
+    def fire(self, steps):
+        out = []
+        for s in steps:
+            u = (s.get("body") or {}).get("username", "")
+            if u == "admin' --":
+                out.append({"method": s["method"], "path": s["path"], "status": 200, "body": DENIED})
+            elif "'" in u:
+                out.append({"method": s["method"], "path": s["path"], "error": "docker run failed"})
+            else:
+                out.extend(super().fire([s]))
+        return out
+
+
+def test_failed_variant_probes_do_not_verify_the_root_cause(tmp_path, src, monkeypatch):
+    use_patched(monkeypatch, VariantProbeFailApp(vulnerable=False, works=True))
+    nx = scripted_nexus(tmp_path, [json.dumps(GOOD_FIX)])
+    rec = patch_and_reprove(FINDING, PROVEN, App(), nx, src, ["server.js"], tmp_path / "work")
+    assert rec["fixed"] and not rec["root_cause_verified"] and rec["outcome"] == "blocked_original_payload"
+    assert all(not v["blocked"] and not v["conclusive"] for v in rec["payload_variants"])
+
+
+def test_a_health_check_does_not_make_the_affected_route_usable(tmp_path, src, monkeypatch):
+    use_patched(monkeypatch, App(vulnerable=False, works=True))
+    health_fix = {**GOOD_FIX, "check": {"steps": [{"method": "GET", "path": "/health", "body": None}],
+                                        "marker": '"role":"user"'}}
+    nx = scripted_nexus(tmp_path, [json.dumps(health_fix)])
+    rec = patch_and_reprove(FINDING, PROVEN, App(), nx, src, ["server.js"], tmp_path / "work")
+    assert rec["fixed"] and not rec["diff_review"]["route_usable"]
+    assert rec["outcome"] == "blocked_original_payload" and not rec["root_cause_verified"]
+    assert "did not request the affected route" in rec["diff_review"]["notes"]
+
+
+class RelatedApp(App):
+    def __init__(self, related, **kw):
+        super().__init__(**kw)
+        self.related = related
+
+    def fire(self, steps):
+        out = []
+        for s in steps:
+            if s["path"].startswith("/users/"):
+                out.append({"method": s["method"], "path": s["path"], **self.related})
+            else:
+                out.extend(super().fire([s]))
+        return out
+
+
+def test_a_related_route_that_500s_after_the_patch_is_a_regression(tmp_path, src, monkeypatch):
+    use_patched(monkeypatch, RelatedApp({"status": 500, "body": "boom"}, vulnerable=False, works=True))
+    nx = scripted_nexus(tmp_path, [json.dumps(GOOD_FIX)])
+    rec = patch_and_reprove(FINDING, PROVEN, RelatedApp({"status": 200, "body": "ok"}), nx, src, ["server.js"],
+                            tmp_path / "work", related_routes=[{"method": "GET", "route": "/users/:id"}])
+    assert rec["outcome"] == "functional_regression_failed"
+    assert rec["regression"]["related_routes"][0]["reachable"] is False
+
+
+def test_a_related_route_without_a_working_control_is_inconclusive_not_broken(tmp_path, src, monkeypatch):
+    use_patched(monkeypatch, RelatedApp({"status": 404, "body": "no such user"}, vulnerable=False, works=True))
+    nx = scripted_nexus(tmp_path, [json.dumps(GOOD_FIX)])
+    original = RelatedApp({"status": 404, "body": "no such user"})  # item 1 does not exist before either
+    rec = patch_and_reprove(FINDING, PROVEN, original, nx, src, ["server.js"], tmp_path / "work",
+                            related_routes=[{"method": "GET", "route": "/users/:id"}])
+    rel = rec["regression"]["related_routes"][0]
+    assert rel["reachable"] is None and rel["original_status"] == 404
+    assert rec["outcome"] != "functional_regression_failed"
+    assert any("without a working request" in x for x in rec["not_tested"])
+
+
+def test_every_failed_attempt_path_gets_an_outcome(tmp_path, src):
+    nx = scripted_nexus(tmp_path, ["not json", "still not json", "nope", "nope"])
+    rec = patch_and_reprove(FINDING, PROVEN, App(), nx, src, ["server.js"], tmp_path / "work")
+    assert rec["outcome"] == "verification_inconclusive"
+    assert all(a["outcome"] == "verification_inconclusive" for a in rec["attempts"])
+
+
+# ---------- CodeRabbit review: nonce transport encoding and failure classification ----------
+
+def test_a_url_encoded_nonce_result_is_not_nonce_bound(tmp_path, monkeypatch):
+    monkeypatch.setattr(exploit_mod, "nonce_challenge", lambda: {"a": 123, "b": 456, "result": "56088"})
+    encoded = {"steps": [{"method": "GET", "path": "/calc?q=%35%36%30%38%38", "headers": {}, "body": None,
+                          "form": False}], "marker": "56088", "explanation": "echo"}
+    from proofpatch.exploit import _request_text
+    assert "56088" in _request_text(encoded["steps"])
+    assert "56088" in _request_text([{"method": "GET", "path": "/c?q=%2535%2536%2530%2538%2538", "body": None}])
+    assert "56088" in _request_text([{"method": "POST", "path": "/c", "body": "q=&#53;6088"}])
+    assert "56088" not in _request_text([{"method": "GET", "path": "/c?q=123*456", "body": None}])
+
+
+class _Boom:
+    spec = TargetSpec(label="t", port=3000)
+    def fire(self, steps): raise RuntimeError("docker run failed")
+    def running(self): return True
+    def restart(self): pass
+    def logs(self, tail=60): return ""
+
+
+def test_failure_kind_counts_only_attempts_that_reached_the_sandbox(tmp_path):
+    good = json.dumps(PLAN)
+    nx = scripted_nexus(tmp_path, ["not json", "not json either", good])
+    rec = prove(FINDING, _Boom(), nx, TARGET, ["server.js"])
+    assert [bool(a.get("executed")) for a in rec["attempts"]] == [False, True]
+    assert rec["failure_kind"] == "sandbox"
+    nx2 = scripted_nexus(tmp_path, ["x", "y", "z", "w"])
+    rec2 = prove(FINDING, _Boom(), nx2, TARGET, ["server.js"])
+    assert rec2["failure_kind"] == "no_attempt_executed"

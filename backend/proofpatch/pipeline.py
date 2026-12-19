@@ -112,7 +112,10 @@ def _new_metrics() -> dict:
 def _accumulate_model(metrics: dict, row: dict) -> None:
     m = metrics["model"]
     m["calls"] += 1
-    if "error" in row or str(row.get("step", "")).endswith("_retry"):
+    # a retry is a FOLLOW-UP request: Nexus logs a failure it will retry with attempt=1; a terminal
+    # error (HTTP 4xx, or the failure after the retry) makes no further request. A `*_retry` step
+    # is a new call made because the previous reply was unusable.
+    if ("error" in row and row.get("attempt") == 1) or str(row.get("step", "")).endswith("_retry"):
         m["retries"] += 1
     usage = row.get("usage") or {}
     for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
@@ -135,13 +138,13 @@ def _annotate_evidence(result: dict, exploit_out: dict) -> None:
         fid = p.get("id")
         tr = tried.get(fid)
         marker_proven = fid == proven_id and proven_proof == "marker"
-        if fid == proven_id:
+        if marker_proven:  # a judged confirmation is never `proven` (it follows the inconclusive branch)
             p["execution_status"] = "proven"
-            if patch.get("fixed"):
+            if patch.get("root_cause_verified"):
                 p["fix_status"] = "fix_verified"
             elif patch and not patch.get("skipped"):
-                p["fix_status"] = "attempted"
-        elif fid in tried:
+                p["fix_status"] = "attempted"  # incl. original payload blocked without root-cause proof
+        elif fid in tried or fid == proven_id:
             p["execution_status"] = "inconclusive"
         else:
             p.setdefault("execution_status", "not_attempted")
@@ -432,6 +435,8 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
             if s != step and s not in done_steps:
                 emit("step", step=s, status="skipped", reason=why)
     if not out["proven"] and out["tried"]:
-        out["failure_kind"] = ("sandbox" if all(t.get("failure_kind") == "sandbox" for t in out["tried"])
-                               else "exploit_not_proven")
+        kinds = {t.get("failure_kind") for t in out["tried"]}
+        ran = kinds - {"no_attempt_executed"}
+        out["failure_kind"] = ("no_attempt_executed" if not ran
+                               else "sandbox" if ran == {"sandbox"} else "exploit_not_proven")
     return out

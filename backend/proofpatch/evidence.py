@@ -102,11 +102,15 @@ def finding_state(path: dict, tried: dict | None = None, proven: bool = False,
         if patch:
             if not patch.get("skipped"):
                 state = advance(state, "patch_attempt")
-                if patch.get("fixed"):
+                # the replay result, independent of acceptance (older records only have `fixed`)
+                blocked = patch["exploit_blocked"] if "exploit_blocked" in patch else patch.get("fixed")
+                if blocked:
                     state = advance(state, "original_payload_blocked")
-                    if patch.get("regression", {}).get("normal_use_passed"):
+                    # each step only from the state it requires: an inconsistent record stops early
+                    if (patch.get("regression") or {}).get("normal_use_passed") \
+                            and can_advance(state, "regression_passed"):
                         state = advance(state, "regression_passed")
-                    if patch.get("root_cause_verified"):
+                    if patch.get("root_cause_verified") and can_advance(state, "root_cause_verified"):
                         state = advance(state, "root_cause_verified")
         return state
     if tried is not None and tried.get("confirmed") and not proven:
@@ -123,10 +127,13 @@ def verification_summary(patch: dict | None) -> dict:
     return {
         "outcome": p.get("outcome"),
         "root_cause_verified": bool(p.get("root_cause_verified")),
-        "original_payload_blocked": bool(p.get("fixed")),
+        # the replay result, independent of acceptance: blocked + broken normal use is still blocked
+        "original_payload_blocked": bool(p["exploit_blocked"]) if "exploit_blocked" in p else bool(p.get("fixed")),
         "payload_variants_blocked": bool(p.get("payload_variants_blocked")),
         "normal_use_passed": bool((p.get("regression") or {}).get("normal_use_passed")),
         "route_still_usable": bool((p.get("diff_review") or {}).get("route_usable")),
         "related_routes_tested": bool((p.get("regression") or {}).get("related_routes_tested")),
-        "not_tested": p.get("not_tested") or ["related routes/handlers sharing the root cause"],
+        # an explicit empty list means everything listed was tested; default only when absent
+        "not_tested": (list(p["not_tested"]) if p.get("not_tested") is not None
+                       else ["related routes/handlers sharing the root cause"]),
     }

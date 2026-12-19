@@ -271,6 +271,14 @@ def agent_prompt(facts: dict) -> str | None:
     return "\n".join(lines) + "\n"
 
 
+def _not_tested(v: dict) -> str:
+    """The verification's untested items; an explicit empty list means nothing was left untested."""
+    items = v.get("not_tested")
+    if items is None:
+        items = ["related routes/handlers sharing the root cause"]
+    return ", ".join(items) if items else "nothing (all listed checks ran)"
+
+
 def _tag_line(tags: dict | None) -> str:
     if not tags:
         return "no standard tag for this flaw class"
@@ -363,7 +371,7 @@ def to_markdown(report: dict) -> str:
                 f"payload variants blocked: {'yes' if v.get('payload_variants_blocked') else 'no'}; "
                 f"normal use passed: {'yes' if v.get('normal_use_passed') else 'no'}; "
                 f"route still usable: {'yes' if v.get('route_still_usable') else 'no'}",
-                f"- Not tested: {', '.join(v.get('not_tested') or ['related routes/handlers sharing the root cause'])}",
+                f"- Not tested: {_not_tested(v)}",
                 ""]
     if f.get("metrics"):
         m = f["metrics"]

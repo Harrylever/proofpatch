@@ -9,6 +9,7 @@ from proofpatch.dataflow import SCHEMA_VERSION
 from proofpatch.evidence import advance, finding_state, initial_state, verification_summary
 from proofpatch.ir import IR_SCHEMA_VERSION, build_ir, migrate_result
 from proofpatch.mapper import map_sources
+from proofpatch.pymapper import map_python
 from test_phase1 import fake_nexus, settings
 
 TARGET = Path(__file__).resolve().parents[2] / "targets" / "vuln-express"
@@ -195,3 +196,76 @@ def test_ir_has_callee_function_records_for_via_chains():
     assert "handler" in roles and "callee" in roles
     assert roles["callee"]["via"] == "users.show"
     assert ir["routes"][0]["function_ids"] and len(ir["routes"][0]["function_ids"]) == 2
+
+
+def test_verification_summary_keeps_the_replay_result_and_an_explicit_empty_not_tested():
+    from proofpatch.evidence import verification_summary
+    blocked_but_broken = {"fixed": False, "exploit_blocked": True, "outcome": "functional_regression_failed",
+                          "not_tested": []}
+    v = verification_summary(blocked_but_broken)
+    assert v["original_payload_blocked"] is True and v["outcome"] == "functional_regression_failed"
+    assert v["not_tested"] == []
+    old = verification_summary({"fixed": True})  # an old record without the new fields
+    assert old["original_payload_blocked"] is True
+    assert old["not_tested"] == ["related routes/handlers sharing the root cause"]
+
+
+def test_report_does_not_restore_a_not_tested_warning_after_the_checks_ran():
+    from proofpatch.report import _not_tested
+    assert _not_tested({"not_tested": []}) == "nothing (all listed checks ran)"
+    assert "related routes" in _not_tested({})
+
+
+# ---------- CodeRabbit review: IR identity, ownership and evidence ----------
+
+TWO_CALLS = {"a.js": b"app.get('/x', (req, res) => {\n  db.query('SELECT ' + req.query.a);\n"
+                     b"  db.query('SELECT ' + req.query.b);\n});\n"}
+
+
+def test_two_calls_in_one_handler_are_distinct_sinks_edges_and_candidates():
+    paths = map_sources(TWO_CALLS)
+    ir = build_ir(paths)
+    assert len(paths) == 2 and len(ir["sinks"]) == 2
+    cands = ir["finding_candidates"]
+    assert len({c["candidate_id"] for c in cands}) == 2
+    assert len({c["fingerprint"] for c in cands}) == 1  # the line-independent fingerprint is unchanged
+    by_line = {c["location"]["line"]: c for c in cands}
+    src_expr = {s["source_id"]: s["expr"] for s in ir["sources"]}
+    assert [src_expr[i] for i in by_line[2]["source_ids"]] == ["req.query.a"]
+    assert [src_expr[i] for i in by_line[3]["source_ids"]] == ["req.query.b"]
+    assert len({e["edge_id"] for e in ir["dataflow_edges"]}) == len(ir["dataflow_edges"])
+
+
+def test_routes_belong_to_the_application_that_contains_them():
+    js = map_sources({"apps/a/server.js": b"app.get('/x', (req, res) => { db.query('SELECT ' + req.query.a); });\n"})
+    py = map_python({"apps/b/main.py": b"from fastapi import FastAPI\napp = FastAPI()\n"
+                                      b"@app.get('/y')\ndef y(q: str):\n    cur.execute('SELECT ' + q)\n"})
+    stack = {"apps": [{"path": "apps/a", "framework": "Express", "language": "JavaScript"},
+                      {"path": "apps/b", "framework": "FastAPI", "language": "Python"}]}
+    ir = build_ir(js + py, stack=stack)
+    app_of = {a["application_id"]: a["framework"] for a in ir["applications"]}
+    owners = {r["path"]: app_of[r["application_id"]] for r in ir["routes"]}
+    assert owners == {"/x": "Express", "/y": "FastAPI"}
+
+
+def test_judged_confirmation_is_not_proven_in_the_ir():
+    paths = map_sources(TWO_CALLS)[:1]
+    pid = paths[0].id
+    finding = {"path": {**paths[0].to_dict(), "execution_status": "inconclusive"}, "score": 8}
+    ex = {"proven": {"finding_id": pid, "proof": "judged"},
+          "tried": [{"finding_id": pid, "confirmed": True, "proof": "judged"}]}
+    cand = build_ir(paths, findings=[finding], exploit=ex)["finding_candidates"][0]
+    assert cand["evidence_state"] == "inconclusive"
+
+
+def test_ir_reads_statuses_from_the_annotated_finding():
+    paths = map_sources(TWO_CALLS)[:1]
+    pid = paths[0].id
+    finding = {"path": {**paths[0].to_dict(), "execution_status": "proven", "fix_status": "fix_verified"}}
+    ex = {"proven": {"finding_id": pid, "proof": "marker"},
+          "tried": [{"finding_id": pid, "confirmed": True, "proof": "marker"}],
+          "patch": {"fixed": True, "exploit_blocked": True, "root_cause_verified": True,
+                    "regression": {"normal_use_passed": True}}}
+    cand = build_ir(paths, findings=[finding], exploit=ex)["finding_candidates"][0]
+    assert (cand["execution_status"], cand["fix_status"]) == ("proven", "fix_verified")
+    assert cand["evidence_state"] == "fix_verified"

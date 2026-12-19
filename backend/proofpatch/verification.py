@@ -165,8 +165,9 @@ def classify_outcome(att: dict) -> str:
     if not att.get("still_works"):
         return "functional_regression_failed"
     related = att.get("related_routes") or []
-    if related and any(not r.get("reachable") for r in related):
-        return "functional_regression_failed"  # a route sharing the root cause was broken/removed
+    if any(r.get("reachable") is False for r in related):
+        # a route that worked on the original app was broken/removed (None = no working control)
+        return "functional_regression_failed"
     review = att.get("diff_review") or {}
     if att.get("payload_variants_blocked") and review.get("route_usable") and review.get("diff_nonempty"):
         return "root_cause_verified"

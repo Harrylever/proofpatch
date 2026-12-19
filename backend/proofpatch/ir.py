@@ -55,15 +55,38 @@ def _apps(stack: dict | None, paths: list[dict]) -> list[dict]:
         if isinstance(a, dict):
             name = a.get("app") or a.get("path") or a.get("framework") or f"app-{i + 1}"
             apps.append({"application_id": stable_id("app", name, a.get("framework", "")),
-                         "name": name, "framework": a.get("framework") or "unknown",
+                         "name": name, "path": a.get("path") or ".", "framework": a.get("framework") or "unknown",
                          "language": a.get("lang") or a.get("language") or "",
                          "support": a.get("support") or "", "files": a.get("files") or []})
     if not apps:
         for lang, fw in sorted({(p.get("lang") or "js", "FastAPI/Flask" if p.get("lang") == "python"
                                   else "Express/NestJS") for p in paths}):
-            apps.append({"application_id": stable_id("app", fw, lang), "name": f"{fw} app", "framework": fw,
+            apps.append({"application_id": stable_id("app", fw, lang), "name": f"{fw} app", "path": ".",
+                         "framework": fw,
                          "language": lang, "support": "", "files": []})
     return apps
+
+
+def _lang_family(lang: str) -> str:
+    l = (lang or "").lower()
+    return "python" if l.startswith("py") else "js" if l else ""
+
+
+def _owner(apps: list[dict], file: str, lang: str) -> str:
+    """The application whose directory contains the route's file (longest match), preferring the
+    same language family; never list order."""
+    fam = _lang_family(lang or "js")
+
+    def contains(a: dict) -> bool:
+        root = str(a.get("path") or ".").strip("/")
+        return root in {"", "."} or file == root or file.startswith(root + "/")
+    inside = [a for a in apps if contains(a)] or apps
+    same = [a for a in inside if _lang_family(a.get("language", "")) == fam]
+    pool = same or inside
+    if not pool:
+        return stable_id("app", "unknown")
+    best = max(pool, key=lambda a: len(str(a.get("path") or ".").strip("/.")))
+    return best["application_id"]
 
 
 def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool = False,
@@ -95,6 +118,7 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
     controls: dict[str, dict] = {}
     candidates: list[dict] = []
     proven_id = ((exploit or {}).get("proven") or {}).get("finding_id")
+    proven_proof = ((exploit or {}).get("proven") or {}).get("proof")
     tried = {t.get("finding_id"): t for t in (exploit or {}).get("tried") or []}
     patch = (exploit or {}).get("patch") if isinstance(exploit, dict) else None
     for p in pdicts:
@@ -103,7 +127,7 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
         adapter = _adapter(p)
         fp = p.get("fingerprint") or fingerprint_path(p)
         route_id = stable_id("route", method, route, file)
-        app = apps[0]["application_id"] if apps else stable_id("app", "unknown")
+        app = _owner(apps, file, p.get("lang") or "js")
         routes.setdefault(route_id, {
             "route_id": route_id, "application_id": app, "method": method, "path": route,
             "file": file, "handler_line": p.get("handler_line"),
@@ -130,7 +154,8 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
             if fid_hop not in routes[route_id]["function_ids"]:
                 routes[route_id]["function_ids"].append(fid_hop)
         sink_file = sink.get("file") or file
-        sink_id = stable_id("sink", fp)
+        # call-site identity: two calls in one handler share a fingerprint but are distinct sinks
+        sink_id = stable_id("sink", fp, sink_file, sink.get("line"), sink.get("call"))
         sinks[sink_id] = {
             "sink_id": sink_id, "family": sink.get("kind"), "api": sink.get("call"),
             "receiver": (sink.get("call") or "").split(".")[0] if "." in str(sink.get("call") or "") else "",
@@ -143,15 +168,22 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
         }
         routes[route_id]["sink_ids"].append(sink_id)
         edge_ids: list[str] = []
-        for s in p.get("sources") or []:
+        cand_source_ids: list[str] = []
+        # attribute sources to THIS call from its own provenance; handler-wide sources otherwise
+        flow_exprs = {st.get("expr") for st in (sink.get("provenance") or []) if st.get("kind") == "source"}
+        path_sources = p.get("sources") or []
+        own = [s for s in path_sources if s.get("expr") in flow_exprs] or path_sources
+        for s in own:
             src_id = stable_id("src", method, route, file, s.get("expr", ""))
             sources.setdefault(src_id, {
                 "source_id": src_id, "kind": "request_input", "expr": s.get("expr", ""),
                 "location": {"file": file, "line": s.get("line")}, "adapter": adapter,
                 "confidence": "high", "unresolved_reason": "",
             })
-            routes[route_id]["source_ids"].append(src_id)
-            edge_id = stable_id("edge", fp, src_id)
+            if src_id not in routes[route_id]["source_ids"]:
+                routes[route_id]["source_ids"].append(src_id)
+            cand_source_ids.append(src_id)
+            edge_id = stable_id("edge", sink_id, src_id)
             edge_ids.append(edge_id)
             edges[edge_id] = {
                 "edge_id": edge_id, "from": src_id, "to": sink_id, "route_id": route_id,
@@ -181,14 +213,16 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
             }
             routes[route_id]["control_ids"].append(cid)
         f = by_path_id.get(p.get("id"))
-        is_proven = proven_id == p.get("id") and bool(f)
+        # only a marker proof is `proven`; a judged confirmation stays inconclusive
+        is_proven = proven_id == p.get("id") and bool(f) and proven_proof == "marker"
+        annotated = (f or {}).get("path") or {}  # triage's copy, which _annotate_evidence updates
         tr = tried.get(p.get("id"))
         state = finding_state(p, tr, proven=is_proven, patch=patch if is_proven else None)
         candidates.append({
-            "candidate_id": stable_id("finding", fp),
+            "candidate_id": stable_id("finding", fp, sink_id),
             "fingerprint": fp,
             "route_id": route_id,
-            "source_ids": list(routes[route_id]["source_ids"]),
+            "source_ids": cand_source_ids,
             "sink_id": sink_id,
             "edge_ids": edge_ids,
             "family": sink.get("kind"),
@@ -198,8 +232,8 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
                                                  "mitigation_confidence") if p.get(k)},
             "unresolved_reasons": list(p.get("unresolved") or []) + list(p.get("partial_reasons") or []),
             "evidence_state": state,
-            "execution_status": p.get("execution_status") or "not_attempted",
-            "fix_status": p.get("fix_status") or "not_attempted",
+            "execution_status": annotated.get("execution_status") or p.get("execution_status") or "not_attempted",
+            "fix_status": annotated.get("fix_status") or p.get("fix_status") or "not_attempted",
             "proof": ((tr or {}).get("proof") if (tr or {}).get("confirmed") else None),
             "verification": verification_summary(patch if is_proven else None),
             "adapter": adapter,
