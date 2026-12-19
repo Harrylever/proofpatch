@@ -13,6 +13,7 @@ followed, because that is where `crud.get_user(db, x)` queries live. Python apps
 triaged; the sandbox only runs Node apps, so their findings stay "found, not yet proven".
 """
 import posixpath
+import re
 from typing import NamedTuple
 
 import tree_sitter_python as tspy
@@ -25,10 +26,18 @@ NOT_INPUT_TYPES = {"Request", "Response", "BackgroundTasks", "WebSocket", "HTTPC
 SAFE_CONVERTERS = {"int", "float", "uuid"}  # Flask <int:id>
 FLASK_INPUT = ("request.args", "request.form", "request.values", "request.json", "request.get_json",
                "request.data", "request.cookies", "request.headers", "request.files")
+# Django and DRF read the same request object through different attributes
+DJANGO_INPUT = ("request.GET", "request.POST", "request.body", "request.headers", "request.COOKIES",
+                "request.FILES", "request.META", "request.query_params", "request.data")
+REQUEST_INPUT = FLASK_INPUT + DJANGO_INPUT
 SHELL_CALLS = {"os.system", "os.popen", "subprocess.run", "subprocess.call", "subprocess.Popen",
                "subprocess.check_output", "subprocess.check_call", "commands.getoutput"}
 PATH_CALLS = {"open", "FileResponse", "send_file", "os.remove", "os.unlink", "shutil.rmtree"}
-SQL_METHODS = {"execute", "executescript", "executemany", "raw"}
+SQL_METHODS = {"execute", "executescript", "executemany", "raw", "extra"}
+DJANGO_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
+VIEWSET_ACTIONS = {"list": ("GET", ""), "create": ("POST", ""), "retrieve": ("GET", "<pk>"),
+                   "update": ("PUT", "<pk>"), "partial_update": ("PATCH", "<pk>"), "destroy": ("DELETE", "<pk>")}
+URL_ROUTE_RE = re.compile(r"\(\?P<(\w+)>[^)]*\)")
 
 
 def _t(n: Node) -> str:
@@ -80,6 +89,7 @@ class _File:
         self.modules: dict[str, str] = {}               # local name -> dotted module ("crud" -> "app.crud")
         self.from_names: dict[str, tuple[str, str]] = {}  # local name -> (module, name)
         self.funcs: dict[str, Node] = {}                # module-level function name -> def
+        self.classes: dict[str, Node] = {}              # module-level class name -> class_definition
         self.objs: dict[str, tuple[str, str]] = {}      # var -> (kind, own prefix)  kind: fastapi|router|flask|blueprint
         for n in self.root.named_children:
             if n.type == "import_statement":
@@ -106,6 +116,10 @@ class _File:
                 d = n.child_by_field_name("definition")
                 if d is not None and d.type == "function_definition":
                     self.funcs[_t(d.child_by_field_name("name"))] = d
+                elif d is not None and d.type == "class_definition":
+                    self.classes[_t(d.child_by_field_name("name"))] = d
+            elif n.type == "class_definition":
+                self.classes[_t(n.child_by_field_name("name"))] = n
             elif n.type == "expression_statement" and n.named_children and n.named_children[0].type == "assignment":
                 a = n.named_children[0]
                 left, right = a.child_by_field_name("left"), a.child_by_field_name("right")
@@ -304,9 +318,16 @@ def _handler_inputs(fn: Node, rel: str, framework: str, path: str) -> tuple[dict
     """(tainted names -> origin label, request-object names)."""
     tainted: dict[str, str] = {}
     req_objs: set[str] = set()
-    view = _flask_view_args(path) if framework in {"flask", "blueprint"} else {}
+    view = _flask_view_args(path) if framework in {"flask", "blueprint", "django"} else {}
     for name, typ, default, node in _params(fn):
         if name in {"self", "cls"}:
+            continue
+        if framework == "django":
+            short = typ.split(".")[-1] if typ else None
+            if name in {"request", "req"} or short in {"HttpRequest", "Request", "WSGIRequest"}:
+                req_objs.add(name)
+            elif name in view and not view[name]:
+                tainted[name] = f"<{name}> path argument ({rel}:{_line(node)})"
             continue
         if typ in NOT_INPUT_TYPES or (typ and typ.split(".")[-1] in NOT_INPUT_TYPES):
             if typ and typ.split(".")[-1] in {"Request", "WebSocket", "HTTPConnection"}:
@@ -336,7 +357,7 @@ def _expr_taint(n: Node | None, tainted: dict[str, str], req_objs: set[str], whe
             continue
         text = _t(cur)
         if cur.type in {"attribute", "call", "subscript", "await"}:
-            for p in FLASK_INPUT:
+            for p in REQUEST_INPUT:
                 if text == p or text.startswith((p + ".", p + "(", p + "[")):
                     return f"{p} ({where}:{_line(cur)})"
             base = cur
@@ -421,9 +442,11 @@ def _classify(call: Node) -> tuple[str, str, Node | None] | None:
         return "path", name, first or _kwarg(call, "path")
     if name.split(".")[-1] == "text" and first is not None:
         return "sql", name, first
+    if name.split(".")[-1] == "RawSQL" and first is not None:
+        return "sql", "RawSQL", first
     if fn.type == "attribute" and _t(fn.child_by_field_name("attribute")) in SQL_METHODS:
         label = name if len(name) < 40 else _t(fn.child_by_field_name("attribute"))
-        return "sql", label, first
+        return "sql", label, first if first is not None else _kwarg(call, "where")  # QuerySet.extra(where=[...])
     return None
 
 
@@ -459,6 +482,256 @@ class PyRoute(NamedTuple):
     line: int
 
 
+# ---------- Django URLconf ----------
+
+def _django_patterns(f: _File) -> list[Node]:
+    """The pattern calls listed in `urlpatterns = [...]` and `urlpatterns += [...]`."""
+    out: list[Node] = []
+
+    def add(n: Node | None) -> None:
+        if n is None:
+            return
+        if n.type == "list":
+            out.extend(n.named_children)
+        elif n.type == "binary_operator":
+            add(n.child_by_field_name("left"))
+            add(n.child_by_field_name("right"))
+        elif n.type == "parenthesized_expression" and n.named_children:
+            add(n.named_children[0])
+
+    for n in _walk(f.root):
+        if n.type in {"assignment", "augmented_assignment"}:
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            if left is not None and _t(left) == "urlpatterns":
+                add(right)
+    return [c for c in out if c.type == "call"]
+
+
+def _django_module(repo: _Repo, rel: str, name: str) -> str | None:
+    """File of a module a urlconf names: `app.views` (dotted) or an imported local name (`views`)."""
+    f = repo.files[rel]
+    dotted = f.modules.get(name, name)
+    if name in f.from_names and name not in f.modules:
+        mod, real = f.from_names[name]
+        dotted = f"{mod}.{real}" if mod else real
+    if dotted.startswith("."):
+        dotted = f._absolute(dotted)
+    return repo.module_file(dotted)
+
+
+def _class_methods(cls: Node) -> dict[str, Node]:
+    body = cls.child_by_field_name("body")
+    return {_t(c.child_by_field_name("name")): c for c in (body.named_children if body is not None else [])
+            if c.type == "function_definition" and c.child_by_field_name("name") is not None}
+
+
+def _django_class(repo: _Repo, rel: str, ref: Node | None) -> tuple[str, Node] | None:
+    f = repo.files[rel]
+    if ref is None:
+        return None
+    if ref.type == "identifier":
+        if _t(ref) in f.classes:
+            return rel, f.classes[_t(ref)]
+        if _t(ref) in f.from_names:
+            mod, real = f.from_names[_t(ref)]
+            target = repo.module_file(mod)
+            if target and real in repo.files[target].classes:
+                return target, repo.files[target].classes[real]
+    elif ref.type == "attribute":
+        base, attr = ref.child_by_field_name("object"), _t(ref.child_by_field_name("attribute"))
+        if base is not None and base.type == "identifier":
+            target = _django_module(repo, rel, _t(base))
+            if target and attr in repo.files[target].classes:
+                return target, repo.files[target].classes[attr]
+    return None
+
+
+def _django_methods(fn: Node) -> list[str]:
+    """HTTP methods a view function declares: `@api_view(['GET'])`, `@require_POST`, else ANY."""
+    parent = fn.parent
+    if parent is None or parent.type != "decorated_definition":
+        return ["ANY"]
+    for d in parent.children:
+        if d.type != "decorator" or not d.named_children:
+            continue
+        e = d.named_children[0]
+        name = _t(e.child_by_field_name("function") if e.type == "call" else e).split(".")[-1]
+        if name == "require_GET":
+            return ["GET"]
+        if name == "require_POST":
+            return ["POST"]
+        if name == "require_safe":
+            return ["GET", "HEAD"]
+        if name in {"require_http_methods", "api_view"} and e.type == "call":
+            lst = _pos(e, 0)
+            if lst is not None and lst.type == "list":
+                found = [_str(m).upper() for m in lst.named_children if _str(m)]
+                if found:
+                    return found
+    return ["ANY"]
+
+
+def _django_view_funcs(repo: _Repo, rel: str, expr: Node) -> list[tuple[str, Node, str]]:
+    """[(handler file, handler function, method)] for a URLconf view: function view, `Class.as_view()`
+    with or without a method map, or a DRF viewset method."""
+    f = repo.files[rel]
+    if expr.type == "call":
+        fn = expr.child_by_field_name("function")
+        if fn is None or fn.type != "attribute" or _t(fn.child_by_field_name("attribute")) != "as_view":
+            return []
+        cls = _django_class(repo, rel, fn.child_by_field_name("object"))
+        if cls is None:
+            return []
+        crel, cnode = cls
+        methods = _class_methods(cnode)
+        mapping = _pos(expr, 0)
+        out: list[tuple[str, Node, str]] = []
+        if mapping is not None and mapping.type == "dictionary":
+            for p in mapping.named_children:
+                if p.type != "pair":
+                    continue
+                verb, mname = _str(p.child_by_field_name("key")), _str(p.child_by_field_name("value"))
+                if verb and mname and mname in methods:
+                    out.append((crel, methods[mname], verb.upper()))
+            return out
+        return [(crel, m, verb.upper()) for verb, m in methods.items() if verb in DJANGO_METHODS]
+    if expr.type == "attribute":
+        base, attr = expr.child_by_field_name("object"), _t(expr.child_by_field_name("attribute"))
+        if base is not None and base.type == "identifier":
+            target = _django_module(repo, rel, _t(base))
+            if target and attr in repo.files[target].funcs:
+                fn = repo.files[target].funcs[attr]
+                return [(target, fn, m) for m in _django_methods(fn)]
+        return []
+    if expr.type == "identifier":
+        name = _t(expr)
+        if name in f.funcs:
+            return [(rel, f.funcs[name], m) for m in _django_methods(f.funcs[name])]
+        if name in f.from_names:
+            mod, real = f.from_names[name]
+            target = repo.module_file(mod)
+            if target and real in repo.files[target].funcs:
+                fn = repo.files[target].funcs[real]
+                return [(target, fn, m) for m in _django_methods(fn)]
+    return []
+
+
+def _django_router_routes(repo: _Repo, rel: str, var: str) -> list[tuple[str, Node, str, str]]:
+    """[(handler file, method function, pattern, method)] for `router.register(prefix, ViewSet)`."""
+    out: list[tuple[str, Node, str, str]] = []
+    f = repo.files[rel]
+    if var not in _django_router_vars(f) and var in f.from_names:
+        # `router` was imported: the register calls live in the module that defines it
+        mod, _ = f.from_names[var]
+        target = repo.module_file(mod)
+        if target:
+            rel = target
+    for n in _walk(repo.files[rel].root):
+        if n.type != "call":
+            continue
+        fn = n.child_by_field_name("function")
+        if fn is None or fn.type != "attribute" or _t(fn.child_by_field_name("object")) != var \
+                or _t(fn.child_by_field_name("attribute")) != "register":
+            continue
+        prefix, vs = _str(_pos(n, 0)), _pos(n, 1)
+        cls = _django_class(repo, rel, vs) if vs is not None else None
+        if prefix is None or cls is None:
+            continue
+        crel, cnode = cls
+        methods = _class_methods(cnode)
+        for action, (verb, suffix) in VIEWSET_ACTIONS.items():
+            if action in methods:
+                pattern = prefix.strip("/") + ("/" + suffix.lstrip("/") if suffix else "") + "/"
+                out.append((crel, methods[action], pattern, verb))
+    return out
+
+
+def _django_router_vars(f: _File) -> set[str]:
+    """Variables created as `DefaultRouter()` / `SimpleRouter()` in this file."""
+    out: set[str] = set()
+    for n in _walk(f.root):
+        if n.type == "assignment":
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            if left is not None and left.type == "identifier" and right is not None and right.type == "call":
+                ctor = _t(right.child_by_field_name("function")).split(".")[-1]
+                if ctor in {"DefaultRouter", "SimpleRouter"}:
+                    out.add(_t(left))
+    return out
+
+
+def _django_included(repo: _Repo, patterns_files: list[str]) -> set[str]:
+    """URLconf modules that another URLconf includes, so they are not also treated as roots."""
+    out: set[str] = set()
+    for rel in patterns_files:
+        for call in _django_patterns(repo.files[rel]):
+            view = _pos(call, 1)
+            if view is None or view.type != "call" \
+                    or _t(view.child_by_field_name("function")).split(".")[-1] != "include":
+                continue
+            inc = _pos(view, 0)
+            mod = repo.string(rel, inc)
+            if mod is None and inc is not None and inc.type == "tuple" and inc.named_children:
+                mod = repo.string(rel, inc.named_children[0])
+            target = repo.module_file(mod) if mod else None
+            if target and target != rel:
+                out.add(target)
+    return out
+
+
+def _regex_route(route: str) -> str:
+    r = route.strip("^$").replace(r"\/", "/")
+    return URL_ROUTE_RE.sub(lambda m: f"<{m.group(1)}>", r).strip("/")
+
+
+def _django_routes(repo: _Repo):
+    """Yield (rel, fn, "django", pattern, full_path, methods) for every Django URLconf route,
+    following `include(...)` prefixes and DRF `router.register(...)` viewsets."""
+    patterns_files = [rel for rel, f in repo.files.items() if _django_patterns(f)]
+    included: set[str] = set()
+
+    def walk(rel: str, prefix: str, seen: frozenset):
+        for call in _django_patterns(repo.files[rel]):
+            name = _t(call.child_by_field_name("function")).split(".")[-1]
+            if name not in {"path", "re_path", "url"}:
+                continue
+            route = repo.string(rel, _pos(call, 0))
+            if route is None:
+                route = "<dynamic>"
+            if name in {"re_path", "url"}:
+                route = _regex_route(route)
+            view = _pos(call, 1)
+            if view is None:
+                continue
+            if view.type == "call" and _t(view.child_by_field_name("function")).split(".")[-1] == "include":
+                inc = _pos(view, 0)
+                if inc is not None and inc.type == "attribute" \
+                        and _t(inc.child_by_field_name("attribute")) == "urls":
+                    base = inc.child_by_field_name("object")
+                    if base is not None and base.type == "identifier":
+                        for crel, fn, pattern, verb in _django_router_routes(repo, rel, _t(base)):
+                            yield crel, fn, "django", pattern, _join(prefix, route, pattern) + "/", [verb]
+                    continue
+                # (router routes keep the trailing slash Django gives them: APPEND_SLASH redirects
+                # a request without it, and the probe does not follow redirects)
+                mod = repo.string(rel, inc)
+                if mod is None and inc is not None and inc.type == "tuple" and inc.named_children:
+                    mod = repo.string(rel, inc.named_children[0])
+                target = repo.module_file(mod) if mod else None
+                if target and target not in seen:
+                    included.add(target)
+                    yield from walk(target, _join(prefix, route), seen | {target})
+                continue
+            full = _join(prefix, route)
+            if route.endswith("/") and route.strip("/") and not full.endswith("/"):
+                full += "/"  # Django's APPEND_SLASH redirects the slash-less URL; the probe won't follow it
+            for trel, fn, method in _django_view_funcs(repo, rel, view):
+                yield trel, fn, "django", route, full, [method]
+
+    roots = [rel for rel in patterns_files if rel not in _django_included(repo, patterns_files)] or patterns_files
+    for rel in roots:
+        yield from walk(rel, "", frozenset({rel}))
+
+
 def _iter_routes(repo: _Repo):
     """Yield (rel, fn, kind, path, full_path, methods) for every decorated route on a known app,
     router or blueprint (safe ones included: the exploit context lists them all)."""
@@ -492,6 +765,7 @@ def _iter_routes(repo: _Repo):
                     methods = [verb.upper()]
                 for prefix in repo.full_prefixes(obj, mounts):
                     yield rel, fn, kind, path, _join(prefix, path), methods
+    yield from _django_routes(repo)
 
 
 def map_python(sources: dict[str, bytes]) -> list:
@@ -518,6 +792,8 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
         sources += [Source(f"{name} (request)", _line(fn)) for name in sorted(req_objs)]
         if kind in {"flask", "blueprint"}:
             sources += [Source(p, _line(fn)) for p in FLASK_INPUT if p in _t(fn)]
+        elif kind == "django":
+            sources += [Source(p, _line(fn)) for p in DJANGO_INPUT if p in _t(fn)]
     if not sources:
         return []
     snippet = _t(fn)

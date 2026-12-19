@@ -37,7 +37,7 @@ FRONTEND_DEPS = {"react", "vue", "svelte", "@angular/core", "solid-js", "preact"
 PY_FRAMEWORKS = [
     ("fastapi", "FastAPI", "full"),
     ("flask", "Flask", "full"),
-    ("django", "Django", "none"),
+    ("django", "Django", "full"),
     ("starlette", "Starlette", "none"),
     ("tornado", "Tornado", "none"),
     ("aiohttp", "aiohttp", "none"),
@@ -60,7 +60,7 @@ SOURCE_HINTS = [  # no manifest at all: what the source imports
     (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full"),
     (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full"),
     (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full"),
-    (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "none"),
+    (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full"),
 ]
 NO_FRAMEWORK = "no server framework found"
 SUPPORTED_TEXT = ("proofpatch maps Express, NestJS, Next.js, FastAPI, Flask, Django and Laravel "

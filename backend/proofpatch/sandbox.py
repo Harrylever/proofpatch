@@ -180,13 +180,13 @@ def _guess_port(root: Path) -> int:
 
 
 # --- Python apps -----------------------------------------------------------------------------
-PY_FRAMEWORK_NAMES = {"fastapi": "FastAPI", "flask": "Flask"}
+PY_FRAMEWORK_NAMES = {"fastapi": "FastAPI", "flask": "Flask", "django": "Django"}
 PY_SKIP_DIRS = {"tests", "test", "migrations", "__pycache__", ".venv", "venv", "node_modules", ".git",
                 "site-packages", "dist", "build", ".pytest_cache"}
 PY_MANIFESTS = ("requirements.txt", "pyproject.toml", "Pipfile", "setup.py")
 PY_ENTRY_NAMES = ("main.py", "app.py", "server.py", "api.py", "asgi.py", "wsgi.py",
                   "app/main.py", "src/main.py", "src/app.py")
-PY_DEFAULT_PORT = {"fastapi": 8000, "flask": 5000}
+PY_DEFAULT_PORT = {"fastapi": 8000, "flask": 5000, "django": 8000}
 _PY_FW_RE = {fw: re.compile(rf"(^|[\s\"'\[,]){fw}([\s=<>~!\[;,\"']|$)", re.I) for fw in PY_FRAMEWORK_NAMES}
 _PY_ENTRY_RE = {
     "fastapi": re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(?:fastapi\.)?FastAPI\s*\(", re.M),
@@ -195,7 +195,9 @@ _PY_ENTRY_RE = {
 _PY_IMPORT_RE = {
     "fastapi": re.compile(r"^\s*(?:from fastapi import|import fastapi)", re.M),
     "flask": re.compile(r"^\s*(?:from flask import|import flask)", re.M),
+    "django": re.compile(r"^\s*(?:from django\b|import django\b|DJANGO_SETTINGS_MODULE)", re.M),
 }
+DJANGO_SETTINGS_RE = re.compile(r"""DJANGO_SETTINGS_MODULE['"]\s*(?:,\s*|\]\s*=\s*)['"]([\w.]+)['"]""")
 _PY_RUN_PORT_RE = re.compile(r"(?:uvicorn\.run|app\.run|application\.run)\s*\([^)]*\bport\s*=\s*(\d{4,5})")
 _PY_ENV_PORT_RE = re.compile(r"(?:environ\.get|getenv)\s*\(\s*['\"]PORT['\"]\s*,\s*['\"]?(\d{4,5})")
 
@@ -242,16 +244,37 @@ def _py_manifests(root: Path) -> list[tuple[Path, Path]]:
     return [(d, m) for _, _, d, m in found]
 
 
+def _django_manage(root: Path) -> Path | None:
+    """manage.py of a Django project: the shallowest one, skipping vendored and test folders."""
+    found = [f for f in _py_files(root) if f.name == "manage.py"]
+    return min(found, key=lambda f: (len(f.relative_to(root).parts), f.relative_to(root).as_posix())) if found else None
+
+
+def _django_settings(root: Path, manage: Path) -> str | None:
+    """The dotted settings module manage.py starts with, else the settings.py of the app package."""
+    if m := DJANGO_SETTINGS_RE.search(_read(manage)):
+        return m.group(1)
+    app_dir = manage.parent
+    hits = [f for f in _py_files(root) if f.name == "settings.py" and f.is_relative_to(app_dir)]
+    for f in sorted(hits, key=lambda f: len(f.relative_to(app_dir).parts)):
+        if (f.parent / "__init__.py").is_file():
+            parts = list(f.relative_to(app_dir).with_suffix("").parts)
+            return ".".join(parts)
+    return None
+
+
 def _py_framework(root: Path) -> str | None:
-    """FastAPI or Flask from a manifest mentioning it, else from the imports; FastAPI wins."""
+    """FastAPI, Flask or Django from a manifest mentioning it, else from the imports; FastAPI wins."""
     manifests = "\n".join(_read(m).lower() for _, m in _py_manifests(root))
-    for fw in ("fastapi", "flask"):
+    for fw in ("fastapi", "flask", "django"):
         if _PY_FW_RE[fw].search(manifests):
             return fw
     files = _py_files(root)[:300]
-    for fw in ("fastapi", "flask"):
+    for fw in ("fastapi", "flask", "django"):
         if any(_PY_IMPORT_RE[fw].search(_read(f)) for f in files):
             return fw
+    if _django_manage(root) is not None:
+        return "django"
     return None
 
 
@@ -317,6 +340,8 @@ def python_entry(root: Path, framework: str) -> tuple[str, str] | None:
 def _guess_python_port(root: Path, framework: str) -> int:
     if (m := re.search(r"^EXPOSE\s+(\d+)", _read(root / "Dockerfile"), re.M)):
         return int(m.group(1))
+    if framework == "django":
+        return PY_DEFAULT_PORT["django"]
     entry = _py_entry_file(root, framework)
     files = ([entry] if entry else []) + [f for f in _py_files(root) if f != entry]
     for f in files:
@@ -334,6 +359,14 @@ def _py_label(root: Path) -> str | None:
 def python_spec(root: Path) -> TargetSpec:
     framework = _py_framework(root) or "fastapi"
     name = PY_FRAMEWORK_NAMES[framework]
+    if framework == "django":
+        if _django_manage(root) is None:
+            raise SandboxError("could not find manage.py for this Django project to start")
+        port = _guess_python_port(root, framework)
+        return TargetSpec(label=_py_label(root) or root.name, port=port,
+                          env={"PORT": str(port), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
+                               "HOME": "/tmp", "DJANGO_SETTINGS_MODULE": "pp_settings"},
+                          notes="The app is a Python Django app.", lang="python")
     if python_entry(root, framework) is None:
         example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
         raise SandboxError(f"could not find a {name} app instance (for example `{example}`) in this repo to start")
@@ -362,7 +395,58 @@ def _pyproject_requires(text: str, name: str) -> bool:
     return bool(re.search(rf"['\"]{re.escape(name)}(\s*\[[^\]]*\])?\s*([=<>!~;]|['\"])", body, re.I))
 
 
+def _django_dockerfile(root: Path) -> str:
+    manage = _django_manage(root)
+    if manage is None:
+        raise SandboxError("could not find manage.py for this Django project to start")
+    settings = _django_settings(root, manage)
+    if settings is None:
+        raise SandboxError("could not find the Django settings module (DJANGO_SETTINGS_MODULE in "
+                           "manage.py, or a settings.py inside a package)")
+    app_dir = manage.parent  # import base -> WORKDIR
+    dep_dir = _manifest_app_dir(root) or app_dir
+    rel = app_dir.relative_to(root).as_posix()
+    prefix = f"{rel}/" if rel not in ("", ".") else ""
+    workdir_rel = rel if prefix else "."
+
+    def in_workdir(path: Path) -> str:
+        return posixpath.relpath(path.relative_to(root).as_posix(), workdir_rel)
+
+    port = _guess_python_port(root, "django")
+    lines = ["FROM python:3.12-slim",
+             "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp DJANGO_SETTINGS_MODULE=pp_settings",
+             f"WORKDIR /app{('/' + rel) if prefix else ''}"]
+    req = dep_dir / "requirements.txt"
+    if req.is_file():
+        extra = "" if _requires(_read(req), "django") else " django"
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir -r {in_workdir(req)}{extra}"]
+    elif (dep_dir / "pyproject.toml").is_file():
+        py = _read(dep_dir / "pyproject.toml")
+        extra = "" if _pyproject_requires(py, "django") else " django"
+        pkg = "." if dep_dir == app_dir else in_workdir(dep_dir)
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir {pkg}{extra}"]
+    else:
+        lines += ["RUN pip install --no-cache-dir django", "COPY . /app"]
+    # A wrapper settings module: import the project's own settings, then point the database at the
+    # container's writable /tmp (the root filesystem is read-only) and accept the sandbox host name.
+    wrapper = [
+        f"from {settings} import *",
+        ('DATABASES = {**DATABASES, "default": {**DATABASES.get("default", {}), '
+         '"ENGINE": "django.db.backends.sqlite3", "NAME": "/tmp/db.sqlite3"}}'),
+        'ALLOWED_HOSTS = ["*"]',
+        "DEBUG = False",
+        'SECRET_KEY = globals().get("SECRET_KEY") or "proofpatch-sandbox-only-key"',
+    ]
+    lines.append("RUN printf '%s\\n' " + " ".join(f"'{w}'" for w in wrapper) + " > pp_settings.py")
+    lines.append("USER 65534:65534")
+    lines.append("CMD " + json.dumps(
+        ["sh", "-c", f"python manage.py migrate --noinput && exec python manage.py runserver 0.0.0.0:{port} --noreload"]))
+    return "\n".join(lines) + "\n"
+
+
 def _python_dockerfile(root: Path, framework: str) -> str:
+    if framework == "django":
+        return _django_dockerfile(root)
     entry = python_entry(root, framework)
     if entry is None:
         example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
