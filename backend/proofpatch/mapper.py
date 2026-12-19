@@ -207,6 +207,7 @@ class FileIndex:
         self.imports: dict[str, str] = {}     # local name -> import spec (TS/ESM)
         # local name -> (spec, kind: default|named|namespace, imported property/original name)
         self.import_bindings: dict[str, tuple[str, str, str | None]] = {}
+        self.classes: dict[str, Node] = {}    # class name -> class_declaration
         self.instances: dict[str, str] = {}   # var -> class var (`var = new Class(...)`)
         self.node_count = 0
         for n in _walk(self.root):
@@ -227,6 +228,10 @@ class FileIndex:
                 name = n.child_by_field_name("name")
                 if name is not None:
                     self.funcs[_text(name)] = n
+            elif n.type == "class_declaration":
+                name = n.child_by_field_name("name")
+                if name is not None:
+                    self.classes[_text(name)] = n
 
     def _import(self, n: Node) -> None:
         src = n.child_by_field_name("source")
@@ -280,18 +285,36 @@ class FileIndex:
 
 
 def _nest_decorator_name(fi: FileIndex, expr: Node) -> str | None:
-    """The @nestjs/common export a decorator calls (`Module`, `Injectable`, ...), or None."""
+    """The @nestjs/common export a decorator calls (`Module`, `Injectable`, ...), or None.
+    Import aliases (`Module as M`) resolve to the original export name."""
     nm = expr.child_by_field_name("function") if expr.type == "call_expression" else expr
     if nm is None:
         return None
     if nm.type == "identifier":
-        return _text(nm) if fi.imports.get(_text(nm)) == "@nestjs/common" else None
+        local = _text(nm)
+        if fi.imports.get(local) != "@nestjs/common":
+            return None
+        binding = fi.import_bindings.get(local)
+        return (binding[2] or local) if binding else local
     if nm.type == "member_expression":
         o, p = nm.child_by_field_name("object"), nm.child_by_field_name("property")
         if o is not None and p is not None and o.type == "identifier" \
                 and fi.imports.get(_text(o)) == "@nestjs/common":
             return _text(p)
     return None
+
+
+def _is_test_file(rel: str) -> bool:
+    """Test/e2e bootstrap files: their global pipes do not protect the application routes."""
+    low = rel.lower()
+    parts = low.split("/")
+    if any(p in {"test", "tests", "__tests__", "e2e", "testing"} for p in parts[:-1]):
+        return True
+    base = parts[-1]
+    if ".spec." in base or ".test." in base or ".e2e-" in base or base.endswith("-spec.ts") \
+            or base.endswith("-test.ts"):
+        return True
+    return base.startswith(("test-", "test_", "testing-", "testing_"))
 
 
 class RepoIndex:
@@ -310,18 +333,465 @@ class RepoIndex:
         self._active_calls: set = set()     # recursion guard for return propagation
         self._call_edges = 0
         self.nosql = True  # map_repo turns this off when the repo has no mongodb/mongoose dependency
-        # NestJS DI tokens -> (file, class name): { provide: TOKEN, useClass|useExisting: Class }
-        self.providers: dict[str, tuple[str, str]] = {}
+        # NestJS module/provider graph + app-specific global pipes (brief §5.1, §5.2)
+        self.classes: dict[tuple[str, str], Node] = {}
+        self.modules: dict[tuple[str, str], dict] = {}
+        self.provider_defs: dict[tuple, dict] = {}     # (module_key, token) -> provider descriptor
+        self.global_module_keys: set = set()
+        self.apps: list[dict] = []                     # NestFactory.create apps + their global pipes
+        self.providers: dict[str, tuple[str, str]] = {}  # legacy token -> (file, class) for simple classes
+        self._build_nest_graph()
+        self.global_validation = any(app.get("validation_pipe") for app in self.apps)
+
+    # ----- NestJS module graph, providers and app-specific pipes -----
+    def resolve_class_ref(self, rel: str, expr: Node | None, depth: int = 0) -> tuple[str, Node, str] | None:
+        """Resolve an expression naming a class (identifier, namespace/default import, require,
+        `forwardRef(() => X)` or a dynamic-module call `X.forRoot(...)`) to (file, node, name)."""
+        if expr is None or depth > 8:
+            return None
+        if expr.type == "await_expression" and expr.named_children:
+            return self.resolve_class_ref(rel, expr.named_children[0], depth + 1)
+        if expr.type == "call_expression":
+            fn = expr.child_by_field_name("function")
+            if fn is not None and fn.type == "identifier" and _text(fn) == "forwardRef":
+                args = expr.child_by_field_name("arguments")
+                inner = args.named_children[0] if args is not None and args.named_children else None
+                if inner is not None and inner.type in FUNC_TYPES:
+                    body = inner.child_by_field_name("body")
+                    return self.resolve_class_ref(rel, body, depth + 1)
+                return self.resolve_class_ref(rel, inner, depth + 1)
+            if fn is not None and fn.type == "member_expression":
+                obj = fn.child_by_field_name("object")
+                return self.resolve_class_ref(rel, obj, depth + 1)
+            return None
+        fi = self.idx.get(rel)
+        if fi is None:
+            return None
+        if expr.type == "identifier":
+            name = _text(expr)
+            if name in fi.classes:
+                return rel, fi.classes[name], name
+            binding = fi.import_bindings.get(name)
+            if binding is not None:
+                spec, kind, prop = binding
+                target = self.resolve_module(rel, spec)
+                if target is None:
+                    return None
+                tfi = self.idx[target]
+                orig = prop or name
+                if orig in tfi.classes:
+                    return target, tfi.classes[orig], orig
+                if kind == "default":
+                    if name in tfi.classes:
+                        return target, tfi.classes[name], name
+                    ex = self.exports_for(target).get("default")
+                    node = self._export_node(target, ex)
+                    if node is not None and node.type == "class_declaration":
+                        nm = node.child_by_field_name("name")
+                        return target, node, _text(nm) if nm is not None else name
+            return None
+        if expr.type == "member_expression":
+            spec = _require_spec(expr)
+            prop = expr.child_by_field_name("property")
+            if spec and prop is not None:
+                target = self.resolve_module(rel, spec)
+                if target and _text(prop) in self.idx[target].classes:
+                    return target, self.idx[target].classes[_text(prop)], _text(prop)
+            obj = expr.child_by_field_name("object")
+            if obj is not None and obj.type == "identifier" and prop is not None:
+                binding = fi.import_bindings.get(_text(obj))
+                if binding is not None:
+                    target = self.resolve_module(rel, binding[0])
+                    if target and _text(prop) in self.idx[target].classes:
+                        return target, self.idx[target].classes[_text(prop)], _text(prop)
+        return None
+
+    @staticmethod
+    def _token_key(expr: Node | None) -> str | None:
+        if expr is None:
+            return None
+        if expr.type == "string":
+            return _string_value(expr)
+        if expr.type in {"identifier", "member_expression", "call_expression"}:
+            return _text(expr)
+        return _text(expr)
+
+    @staticmethod
+    def _array_items(val: Node | None) -> list[Node]:
+        if val is None:
+            return []
+        if val.type == "array":
+            return list(val.named_children)
+        return [val]
+
+    def _class_is_module(self, rel: str, cls: Node) -> bool:
+        fi = self.idx.get(rel)
+        if fi is None:
+            return False
+        decos = [c for c in cls.children if c.type == "decorator"]
+        if cls.parent is not None and cls.parent.type == "export_statement":
+            decos += [c for c in cls.parent.children if c.type == "decorator"]
+        for d in decos:
+            expr = d.named_children[0] if d.named_children else None
+            if expr is not None and _nest_decorator_name(fi, expr) == "Module":
+                return True
+        return False
+
+    @staticmethod
+    def _object_fields(obj: Node) -> dict[str, Node]:
+        out: dict[str, Node] = {}
+        if obj.type != "object":
+            return out
+        for prop in obj.named_children:
+            if prop.type != "pair":
+                continue
+            k, v = prop.child_by_field_name("key"), prop.child_by_field_name("value")
+            if k is not None and v is not None:
+                out[_string_value(k) if k.type == "string" else _text(k)] = v
+        return out
+
+    def _build_nest_graph(self) -> None:
         for rel, fi in self.idx.items():
-            self._collect_providers(rel, fi)
-        # `app.useGlobalPipes(new ValidationPipe(...))`: class-validator decorators are enforced
-        self.global_validation = any(
-            n.type == "call_expression" and n.child_by_field_name("function") is not None
-            and n.child_by_field_name("function").type == "member_expression"
-            and _text(n.child_by_field_name("function").child_by_field_name("property")) == "useGlobalPipes"
-            and n.child_by_field_name("arguments") is not None
-            and any(_is_validation_pipe(a) for a in n.child_by_field_name("arguments").named_children)
-            for fi in self.idx.values() for n in _walk(fi.root))
+            for cname, cls in fi.classes.items():
+                self.classes[(rel, cname)] = cls
+        # 1) module declarations
+        for rel, fi in self.idx.items():
+            for cname, cls in fi.classes.items():
+                decos = [c for c in cls.children if c.type == "decorator"]
+                if cls.parent is not None and cls.parent.type == "export_statement":
+                    decos += [c for c in cls.parent.children if c.type == "decorator"]
+                module_expr = None
+                is_global = False
+                for d in decos:
+                    expr = d.named_children[0] if d.named_children else None
+                    dn = _nest_decorator_name(fi, expr) if expr is not None else None
+                    if dn == "Module":
+                        module_expr = expr
+                    elif dn == "Global":
+                        is_global = True
+                if module_expr is None:
+                    continue
+                args = module_expr.child_by_field_name("arguments")
+                obj = args.named_children[0] if args is not None and args.named_children else None
+                if obj is None or obj.type != "object":
+                    continue
+                fields = self._object_fields(obj)
+                mkey = (rel, cname)
+                controllers = []
+                for item in self._array_items(fields.get("controllers")):
+                    hit = self.resolve_class_ref(rel, item)
+                    if hit is not None:
+                        controllers.append((hit[0], hit[2]))
+                imports = []
+                for item in self._array_items(fields.get("imports")):
+                    hit = self.resolve_class_ref(rel, item)
+                    if hit is not None:
+                        imports.append((hit[0], hit[2]))
+                exports: list[tuple[str, object]] = []
+                for item in self._array_items(fields.get("exports")):
+                    hit = self.resolve_class_ref(rel, item)
+                    if hit is not None:
+                        if hit[1].type == "class_declaration" and self._class_is_module(hit[0], hit[1]):
+                            exports.append(("module", (hit[0], hit[2])))
+                        else:
+                            exports.append(("token", hit[2]))
+                    else:
+                        tok = self._token_key(item)
+                        if tok:
+                            exports.append(("token", tok))
+                module = {"key": mkey, "file": rel, "name": cname, "controllers": controllers,
+                          "imports": imports, "exports": exports, "providers": [], "global": is_global}
+                self.modules[mkey] = module
+                if is_global:
+                    self.global_module_keys.add(mkey)
+                for item in self._array_items(fields.get("providers")):
+                    pdef = self._parse_provider(rel, item)
+                    if pdef is not None:
+                        module["providers"].append(pdef)
+        # 2) apps created with NestFactory.create(...) and their global pipes
+        for rel, fi in self.idx.items():
+            if _is_test_file(rel):
+                continue
+            for n in _walk(fi.root):
+                if n.type != "call_expression":
+                    continue
+                fn = n.child_by_field_name("function")
+                if fn is None or fn.type != "member_expression":
+                    continue
+                prop = fn.child_by_field_name("property")
+                obj = fn.child_by_field_name("object")
+                if prop is None or obj is None or _text(prop) != "create" or _text(obj) != "NestFactory":
+                    continue
+                args = n.child_by_field_name("arguments")
+                arg = args.named_children[0] if args is not None and args.named_children else None
+                hit = self.resolve_class_ref(rel, arg) if arg is not None else None
+                var = None
+                cur = n.parent
+                while cur is not None:
+                    if cur.type == "variable_declarator":
+                        nm = cur.child_by_field_name("name")
+                        if nm is not None and nm.type == "identifier":
+                            var = _text(nm)
+                        break
+                    if cur.type == "assignment_expression":
+                        left = cur.child_by_field_name("left")
+                        if left is not None and left.type == "identifier":
+                            var = _text(left)
+                        break
+                    cur = cur.parent
+                self.apps.append({"file": rel, "var": var, "module_key": (hit[0], hit[2]) if hit else None,
+                                  "line": _line(n), "pipes": [], "validation_pipe": False})
+        for app in self.apps:
+            if app["var"] is None:
+                continue
+            fi = self.idx[app["file"]]
+            for n in _walk(fi.root):
+                if n.type != "call_expression":
+                    continue
+                fn = n.child_by_field_name("function")
+                if fn is None or fn.type != "member_expression":
+                    continue
+                prop = fn.child_by_field_name("property")
+                obj = fn.child_by_field_name("object")
+                if prop is None or obj is None or _text(prop) != "useGlobalPipes" \
+                        or obj.type != "identifier" or _text(obj) != app["var"]:
+                    continue
+                args = n.child_by_field_name("arguments")
+                for a in (args.named_children if args is not None else []):
+                    if _is_validation_pipe(a):
+                        opts = self._pipe_options(a)
+                        app["pipes"].append({"kind": "ValidationPipe", "options": opts,
+                                             "security_property": "schema/type validation (not universal sanitization)"})
+                        app["validation_pipe"] = True
+                    elif _is_safe_pipe(a):
+                        app["pipes"].append({"kind": _text(a), "security_property": "type coercion"})
+                    else:
+                        app["pipes"].append({"kind": _text(a), "security_property": "custom/unresolved pipe"})
+        # 3) provider table keyed by (module, token)
+        for mkey, module in self.modules.items():
+            for pdef in module["providers"]:
+                tok = pdef["token"]
+                if tok is not None:
+                    self.provider_defs[(mkey, tok)] = pdef
+                    if pdef["kind"] in {"useClass", "useExisting"} and pdef.get("impl") is not None:
+                        self.providers.setdefault(tok, (pdef["impl"][0], pdef["impl"][2]))
+        # legacy class tokens for bare classes / class-token providers
+        for mkey, module in self.modules.items():
+            for pdef in module["providers"]:
+                if pdef["kind"] == "useClass" and pdef.get("impl") is not None:
+                    self.providers.setdefault(pdef["token"], (pdef["impl"][0], pdef["impl"][2]))
+
+    @staticmethod
+    def _pipe_options(pipe_arg: Node) -> dict:
+        if pipe_arg.type == "new_expression":
+            args = pipe_arg.child_by_field_name("arguments")
+            first = args.named_children[0] if args is not None and args.named_children else None
+            if first is not None and first.type == "object":
+                out = {}
+                for prop in first.named_children:
+                    if prop.type == "pair":
+                        k, v = prop.child_by_field_name("key"), prop.child_by_field_name("value")
+                        if k is not None and v is not None:
+                            out[_string_value(k) if k.type == "string" else _text(k)] = _text(v)
+                return out
+        return {}
+
+    def _parse_provider(self, rel: str, item: Node) -> dict | None:
+        """Parse one provider entry: bare class, or {provide, useClass|useExisting|useValue|useFactory, inject}."""
+        if item.type == "identifier":
+            hit = self.resolve_class_ref(rel, item)
+            if hit is None:
+                return None
+            return {"token": hit[2], "kind": "useClass", "impl": hit, "file": rel, "resolved": True,
+                    "factory": None, "inject": [], "value": None, "reason": ""}
+        if item.type != "object":
+            return None
+        f = self._object_fields(item)
+        tok_expr = f.get("provide")
+        tok = self._token_key(tok_expr)
+        if tok is None:
+            return None
+        if "useClass" in f:
+            hit = self.resolve_class_ref(rel, f["useClass"])
+            return {"token": tok, "kind": "useClass", "impl": hit, "file": rel, "resolved": hit is not None,
+                    "factory": None, "inject": [], "value": None,
+                    "reason": "" if hit is not None else "useClass target not resolved"}
+        if "useExisting" in f:
+            alias = self._token_key(f["useExisting"])
+            return {"token": tok, "kind": "useExisting", "impl": None, "alias": alias, "file": rel,
+                    "resolved": True, "factory": None, "inject": [], "value": None, "reason": ""}
+        if "useValue" in f:
+            val = f["useValue"]
+            hit = self.resolve_class_ref(rel, val) if val.type in {"new_expression", "identifier"} else None
+            if val.type == "new_expression":
+                ctor = val.child_by_field_name("constructor")
+                hit = self.resolve_class_ref(rel, ctor)
+            return {"token": tok, "kind": "useValue", "impl": hit, "file": rel, "resolved": True,
+                    "factory": None, "inject": [], "value": _text(val), "reason": ""}
+        if "useFactory" in f:
+            fac = f["useFactory"]
+            fn_node = fac
+            if fac.type == "identifier":
+                local = self.idx[rel].funcs.get(_text(fac))
+                if local is not None:
+                    fn_node = local
+                else:
+                    imp = self.resolve_imported(rel, _text(fac))
+                    if imp is not None:
+                        fn_node = imp[1]
+            inject = [self._token_key(x) for x in self._array_items(f.get("inject"))]
+            inject = [x for x in inject if x is not None]
+            impl, reason = self._factory_return_class(rel, fn_node)
+            return {"token": tok, "kind": "useFactory", "impl": impl, "file": rel,
+                    "resolved": impl is not None, "factory": fn_node, "inject": inject, "value": None,
+                    "reason": reason}
+        return {"token": tok, "kind": "unknown", "impl": None, "file": rel, "resolved": False,
+                "factory": None, "inject": [], "value": None, "reason": "provider definition not recognised"}
+
+    def _factory_return_class(self, rel: str, fn_node: Node | None, depth: int = 0):
+        """The class a sync/async useFactory constructs or returns, or (None, reason)."""
+        if fn_node is None or depth > 4:
+            return None, "useFactory target not resolved"
+        body = fn_node.child_by_field_name("body")
+        if body is None:
+            return None, "useFactory has no body"
+        exprs = [body] if body.type != "statement_block" else []
+        if body.type == "statement_block":
+            for n in _walk(body):
+                if n.type == "return_statement" and n.named_children:
+                    exprs.append(n.named_children[0])
+            if not exprs:
+                return None, "useFactory has no return expression"
+        found: list[tuple[str, Node, str]] = []
+        for e in exprs:
+            hit = self._expr_return_class(rel, e, depth)
+            if hit is None and e.type == "identifier":
+                # `const repo = new UserRepository(db); return repo;`
+                for n in _walk(body):
+                    if n.type == "variable_declarator":
+                        nm, val = n.child_by_field_name("name"), n.child_by_field_name("value")
+                        if nm is not None and val is not None and _text(nm) == _text(e):
+                            hit = self._expr_return_class(rel, val, depth)
+                            break
+            if hit is None:
+                return None, "useFactory return is dynamic"
+            found.append(hit)
+        if not found:
+            return None, "useFactory return is dynamic"
+        # all return paths must construct the same class
+        names = {(h[0], h[2]) for h in found}
+        if len(names) != 1:
+            return None, "useFactory returns different classes on different paths"
+        return found[0], ""
+
+    def _expr_return_class(self, rel: str, expr: Node, depth: int) -> tuple[str, Node, str] | None:
+        expr = expr
+        while expr is not None and expr.type in {"parenthesized_expression", "await_expression", "as_expression"}:
+            expr = next((c for c in expr.named_children if c.type not in {"type_annotation", "type_identifier"}), None)
+        if expr is None:
+            return None
+        if expr.type == "new_expression":
+            return self.resolve_class_ref(rel, expr.child_by_field_name("constructor"))
+        if expr.type in {"identifier", "member_expression"}:
+            hit = self.resolve_class_ref(rel, expr)
+            if hit is not None:
+                return hit
+            # a local variable assigned `new Class(...)` inside the factory body is handled by
+            # `_factory_return_class`
+            return None
+        if expr.type == "call_expression":
+            fn = expr.child_by_field_name("function")
+            if fn is not None and fn.type == "identifier":
+                local = self.idx[rel].funcs.get(_text(fn))
+                if local is not None and depth < 4:
+                    hit, _ = self._factory_return_class(rel, local, depth + 1)
+                    if hit is not None:
+                        return hit
+        return None
+
+    def validation_active(self, rel: str, fn_node: Node) -> bool:
+        """True only when a ValidationPipe is registered on an app whose module graph contains the
+        controller of `fn_node` (a pipe on another app or a test bootstrap does not count)."""
+        cls = _class_of(fn_node)
+        if cls is None:
+            return False
+        nm = cls.child_by_field_name("name")
+        if nm is None:
+            return False
+        ckey = (rel, _text(nm))
+        for app in self.apps:
+            if not app.get("validation_pipe") or not app.get("module_key"):
+                continue
+            if self._module_includes_controller(app["module_key"], ckey, set()):
+                return True
+        return False
+
+    def _module_includes_controller(self, mkey, ckey, seen: set) -> bool:
+        if mkey in seen:
+            return False
+        seen.add(mkey)
+        module = self.modules.get(mkey)
+        if module is None:
+            return False
+        if ckey in module["controllers"]:
+            return True
+        for imp in module["imports"]:
+            if self._module_includes_controller(imp, ckey, seen):
+                return True
+        return False
+
+    def resolve_provider(self, mkey, token: str, seen: frozenset = frozenset(), depth: int = 0) -> dict | None:
+        """Resolve a DI token from a module: own providers, then imported modules' exports, then
+        global modules; follows useExisting aliases; records unresolved/dynamic factories."""
+        if depth > 10 or token is None:
+            return None
+        module = self.modules.get(mkey) if mkey is not None else None
+        candidates: list[tuple] = []
+        if module is not None:
+            if (mkey, token) in self.provider_defs:
+                candidates.append((mkey, token))
+            # imported modules' exported providers (following module re-exports)
+            for imp in module["imports"]:
+                for src in self._exported_token_sources(imp, token, set()):
+                    candidates.append((src, token))
+            for gkey in self.global_module_keys:
+                if (gkey, token) in self.provider_defs:
+                    candidates.append((gkey, token))
+        if not candidates and (mkey is None or module is None):
+            # repo-wide fallback only when module context is unknown (provider class internals)
+            for (mk, tok) in self.provider_defs:
+                if tok == token:
+                    candidates.append((mk, tok))
+        if not candidates:
+            return None
+        pdef = self.provider_defs[candidates[0]]
+        if pdef["kind"] == "useExisting":
+            alias = pdef.get("alias")
+            if alias is None or alias in seen:
+                return {**pdef, "resolved": False, "reason": "useExisting alias cycle or missing"}
+            target = self.resolve_provider(mkey, alias, seen | {token}, depth + 1)
+            if target is None:
+                return {**pdef, "resolved": False, "reason": f"useExisting alias {alias} not resolved"}
+            return target
+        return pdef
+
+    def _exported_token_sources(self, mkey, token: str, seen: set) -> list:
+        """Module keys reachable through exports/re-exports that define `token` and export it."""
+        if mkey in seen:
+            return []
+        seen.add(mkey)
+        module = self.modules.get(mkey)
+        if module is None:
+            return []
+        out: list = []
+        for kind, val in module["exports"]:
+            if kind == "token" and val == token and (mkey, token) in self.provider_defs:
+                out.append(mkey)
+            elif kind == "module":
+                out += self._exported_token_sources(val, token, seen)
+                if (val, token) in self.provider_defs:
+                    out.append(val)
+        return list(dict.fromkeys(out))
 
     def _collect_providers(self, rel: str, fi: FileIndex) -> None:
         for n in _walk(fi.root):
@@ -464,8 +934,18 @@ DB_PACKAGES = {"better-sqlite3", "sqlite3", "sql.js", "pg", "pg-pool", "mysql", 
                "typeorm", "sequelize", "mongoose", "mongodb", "mssql", "oracledb", "prisma",
                "@prisma/client", "drizzle-orm", "postgres", "slonik", "@neondatabase/serverless"}
 DB_CTORS = {"Pool", "Client", "Database", "PrismaClient", "DataSource", "Sequelize", "Knex",
-            "MongoClient", "SqliteDatabase"}
-DB_FACTORIES = {"createConnection", "createPool", "createClient", "knex", "connect", "drizzle"}
+            "MongoClient", "SqliteDatabase", "PrismaService", "EntityManager", "Repository",
+            "Connection", "QueryRunner"}
+DB_FACTORIES = {"createConnection", "createPool", "createClient", "knex", "connect", "drizzle",
+                "getRepository", "getTreeRepository", "getMongoRepository", "createQueryBuilder",
+                "model", "define"}
+# ORM raw/unsafe APIs recognised by receiver provenance (brief §5.2, Task 10)
+PRISMA_UNSAFE_METHODS = {"$queryRawUnsafe", "$executeRawUnsafe"}
+KNEX_RAW_METHODS = {"whereRaw", "havingRaw", "orderByRaw", "groupByRaw", "selectRaw", "fromRaw",
+                    "joinRaw", "whereInRaw", "onRaw", "raw"}
+SEQUELIZE_RAW_METHODS = {"literal"}
+TYPEORM_BUILDER_METHODS = {"where", "andWhere", "orWhere", "having", "orderBy", "addOrderBy",
+                           "groupBy", "addGroupBy", "select", "addSelect", "leftJoin", "innerJoin"}
 FS_PACKAGES = {"fs", "node:fs", "fs/promises", "node:fs/promises"}
 DB_RECEIVER_RE = re.compile(r"(^|[._])(db|conn|connection|pool|client|sql|knex|database|sequelize|"
                             r"datasource|prisma|sqlite|mysql|pg|mongo)([._(]|$)", re.I)
@@ -521,8 +1001,18 @@ def _scan_db_decls(scope: Node, fi: FileIndex, db_names: set[str]) -> dict[str, 
     for n in _walk(scope):
         if n.type == "variable_declarator":
             nm, val = n.child_by_field_name("name"), n.child_by_field_name("value")
-            if nm is not None and val is not None and _init_is_db(val, fi, db_names):
+            if nm is None:
+                continue
+            if val is not None and _init_is_db(val, fi, db_names):
                 found.setdefault(_text(nm), "receiver constructed from a database package")
+            ann = next((x for x in n.children if x.type == "type_annotation"), None)
+            if ann is not None and ann.named_children:
+                tn = ann.named_children[0]
+                if tn.type == "generic_type":
+                    tn = tn.child_by_field_name("name") or (tn.named_children[0] if tn.named_children else None)
+                if tn is not None and tn.type == "type_identifier" \
+                        and (_text(tn) in db_names or _text(tn) in DB_CTORS):
+                    found.setdefault(_text(nm), "variable typed with a database client")
         elif n.type == "assignment_expression":
             left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
             if left is not None and right is not None and _init_is_db(right, fi, db_names):
@@ -582,6 +1072,54 @@ def _db_receiver(obj_node: Node | None, obj: str, ri: "RepoIndex | None", rel: s
     return False, "low", ""
 
 
+def _maybe_dynamic_arg(n: Node | None) -> bool:
+    """False only for a plain string literal (e.g. a parameterised query builder's fixed SQL)."""
+    if n is None:
+        return False
+    return n.type != "string"
+
+
+def _js_module_origin(fi: "FileIndex | None", node: Node | None) -> tuple[str | None, str]:
+    """(module spec, original export/local name) of a JS identifier/member expression."""
+    if fi is None or node is None:
+        return None, ""
+    if node.type == "identifier":
+        name = _text(node)
+        binding = fi.import_bindings.get(name)
+        if binding is not None:
+            return binding[0], binding[2] or name
+        spec = fi.requires.get(name)
+        if spec:
+            return spec, name
+        return None, name
+    if node.type == "member_expression":
+        mod, _ = _js_module_origin(fi, node.child_by_field_name("object"))
+        prop = node.child_by_field_name("property")
+        return mod, _text(prop) if prop is not None else ""
+    return None, _text(node)
+
+
+def _is_query_builder_receiver(obj_node: Node | None, obj: str, ri: "RepoIndex | None", rel: str,
+                               fn_node: Node | None) -> bool:
+    if "createQueryBuilder" in obj:
+        return True
+    if obj_node is None or obj_node.type != "identifier":
+        return False
+    name = _text(obj_node)
+    scopes = [fn_node] if fn_node is not None else []
+    if ri is not None and rel in ri.idx:
+        scopes.append(ri.idx[rel].root)
+    for scope in scopes:
+        if scope is None:
+            continue
+        for n in _walk(scope):
+            if n.type == "variable_declarator":
+                nm, val = n.child_by_field_name("name"), n.child_by_field_name("value")
+                if nm is not None and val is not None and _text(nm) == name and "createQueryBuilder" in _text(val):
+                    return True
+    return False
+
+
 def _classify(call: Node, ri: "RepoIndex | None" = None, rel: str = "",
               fn_node: Node | None = None) -> tuple[str, str, str, str] | None:
     """(kind, label, sink_confidence, rule) or None. Receiver provenance gates SQL: a method
@@ -605,10 +1143,30 @@ def _classify(call: Node, ri: "RepoIndex | None" = None, rel: str = "",
             if prop in SQL_STRICT:
                 return "sql", label, conf, f"{rule}; method `{prop}` is a SQL API"
             return "sql", label, conf, f"{rule}; method `{prop}` on a database handle"
+        fi = ri.idx.get(rel) if ri is not None and rel in ri.idx else None
+        mod, real = _js_module_origin(fi, obj_node)
+        if prop in PRISMA_UNSAFE_METHODS and (
+                "prisma" in obj.lower() or mod in {"@prisma/client", "prisma"}
+                or real in {"PrismaClient", "PrismaService"}):
+            return "sql", label, "high", f"Prisma raw query API `{prop}`"
+        if prop == "raw" and mod == "@prisma/client" and real == "Prisma":
+            return "sql", label, "high", "Prisma.raw() raw SQL fragment"
+        if prop in KNEX_RAW_METHODS and (
+                "knex" in obj.lower() or mod == "knex"
+                or _db_receiver(obj_node, obj, ri, rel, fn_node)[0]):
+            return "sql", label, "high", f"Knex raw SQL builder method `{prop}`"
+        if prop in SEQUELIZE_RAW_METHODS and ("sequelize" in obj.lower() or mod == "sequelize"):
+            return "sql", label, "high", f"Sequelize raw SQL fragment `{prop}()`"
+        if prop in TYPEORM_BUILDER_METHODS and _is_query_builder_receiver(obj_node, obj, ri, rel, fn_node) \
+                and _maybe_dynamic_arg(first):
+            return "sql", label, "high", f"TypeORM query builder `{prop}` with a non-literal SQL fragment"
         if prop in NOSQL_METHODS and first is not None and first.type not in FUNC_TYPES \
                 and not NOT_A_COLLECTION.search(obj) \
                 and (prop != "update" or first.type == "object"):
-            return "nosql", label, "medium", f"collection method `{prop}` (MongoDB-style API)"
+            conf = "high" if ("model" in obj.lower() or "mongoose" in obj.lower()
+                              or mod == "mongoose" or real in {"Model", "ModelStatic"}
+                              or _db_receiver(obj_node, obj, ri, rel, fn_node)[0]) else "medium"
+            return "nosql", label, conf, f"collection method `{prop}` (MongoDB-style API)"
         if prop in FS_FUNCS:
             conf = "medium"
             rule = f"filesystem method `{prop}`"
@@ -772,7 +1330,8 @@ def _nest_param_inputs(fn_node: Node, ri: "RepoIndex | None" = None, rel: str = 
 
     # class-validator decorators only run when a ValidationPipe is active: globally, on the
     # class or method (@UsePipes), or on the parameter itself (@Body(new ValidationPipe()))
-    validation = ((ri is not None and ri.global_validation) or validates(_class_decorators(_class_of(fn_node)))
+    validation = ((ri is not None and ri.validation_active(rel, fn_node))
+                  or validates(_class_decorators(_class_of(fn_node)))
                   or validates(_method_decorators(fn_node)))
     for c in params.named_children:
         if c.type not in {"required_parameter", "optional_parameter"}:
@@ -1659,14 +2218,17 @@ class _JsAnalyzer:
         rv = self.eval(right, scope)
         if op_text == "+":
             numeric = lv.numeric and rv.numeric
-            return combine([lv, rv], self.file, _line(n),
-                           detail="numeric addition" if numeric else "string concatenation",
-                           dynamic=not numeric, numeric=numeric)
-        if op_text in {"-", "*", "/", "%", "**"}:
+            v = combine([lv, rv], self.file, _line(n),
+                        detail="numeric addition" if numeric else "string concatenation",
+                        dynamic=not numeric, numeric=numeric)
+        elif op_text in {"-", "*", "/", "%", "**"}:
             numeric = lv.numeric and rv.numeric
-            return combine([lv, rv], self.file, _line(n), detail=f"arithmetic `{op_text}`",
-                           dynamic=False, numeric=numeric)
-        return combine([lv, rv], self.file, _line(n), detail=f"operator `{op_text}`", dynamic=False)
+            v = combine([lv, rv], self.file, _line(n), detail=f"arithmetic `{op_text}`",
+                        dynamic=False, numeric=numeric)
+        else:
+            v = combine([lv, rv], self.file, _line(n), detail=f"operator `{op_text}`", dynamic=False)
+        self.arg_vals[n.id] = v
+        return v
 
     def _eval_member(self, n: Node, scope: _JsScope) -> Val:
         obj, prop = n.child_by_field_name("object"), n.child_by_field_name("property")
@@ -1859,12 +2421,29 @@ class _JsAnalyzer:
 
     def _record_sink(self, call: Node, cls: tuple[str, str, str, str], _arg_nodes: list[Node]) -> None:
         kind, name, conf, rule = cls
-        inner = _innermost_call(call)
+        fn = call.child_by_field_name("function")
+        prop = _text(fn.child_by_field_name("property")) if fn is not None and fn.type == "member_expression" \
+            and fn.child_by_field_name("property") is not None else ""
+        orm_call = prop in (TYPEORM_BUILDER_METHODS | KNEX_RAW_METHODS | SEQUELIZE_RAW_METHODS
+                            | PRISMA_UNSAFE_METHODS)
+        inner = call if orm_call else _innermost_call(call)
         iargs = inner.child_by_field_name("arguments")
         nodes = list(iargs.named_children) if iargs is not None else []
         if kind == "sql":
             nodes = nodes[:1]  # SQL: only the query text counts; bound parameters are values
-        vals = [self.arg_vals.get(p.id, SAFE) for p in nodes]
+        vals = []
+        for p in nodes:
+            v = self.arg_vals.get(p.id)
+            if v is None:
+                cur = p.parent
+                while cur is not None and v is None:
+                    v = self.arg_vals.get(cur.id)
+                    cur = cur.parent
+            if v is None:
+                child_vals = [self.arg_vals[c.id] for c in _walk(p) if c.id in self.arg_vals]
+                v = combine(child_vals, self.file, _line(call), dynamic=any(x.dynamic for x in child_vals)) \
+                    if child_vals else SAFE
+            vals.append(v)
         payload = combine(vals, self.file, _line(call), dynamic=any(v.dynamic for v in vals)) if vals else SAFE
         dynamic = payload.dynamic
         if kind == "eval" and any(a.type not in {"string", "number"} for a in nodes):
@@ -2227,11 +2806,19 @@ def _resolve_handler(ri: RepoIndex, rel: str, handler_args: list[Node]) -> tuple
         return None
     if last.type == "identifier":
         node = ri.idx[rel].funcs.get(_text(last))
-        return (rel, node) if node is not None else None
+        if node is not None:
+            return rel, node
+        # ESM / CommonJS / barrel-exported handler (`import { h } from './handlers'`)
+        return ri.resolve_imported(rel, _text(last)) if hasattr(ri, "resolve_imported") \
+            else ri.resolve_imported(rel, _text(last))
     if last.type == "member_expression":
         obj, prop = last.child_by_field_name("object"), last.child_by_field_name("property")
         if obj is not None and obj.type == "identifier" and prop is not None:
-            return ri.lookup_member(rel, _text(obj), _text(prop))
+            hit = ri.lookup_member(rel, _text(obj), _text(prop))
+            if hit is not None:
+                return hit
+            # namespace/default import: `import * as handlers from './handlers'; handlers.show`
+            return ri.resolve_namespace_member(rel, _text(obj), _text(prop))
     return None
 
 
@@ -2268,8 +2855,8 @@ def _inject_token(c: Node) -> str | None:
         a = args.named_children[0]
         if a.type == "string":
             return _string_value(a)
-        if a.type == "identifier":
-            return _text(a)
+        if a.type in {"identifier", "member_expression", "call_expression"}:
+            return _text(a)  # class/const token, namespaced token, or Symbol('X')
     return None
 
 
@@ -2333,23 +2920,39 @@ def _injected(ri: RepoIndex, rel: str, node: Node) -> dict[str, list[str]]:
         if tok or tname:
             fields.append((_text(fname), tok, tname))
     fi = ri.idx[rel]
+    cname = cls.child_by_field_name("name")
+    mkeys = [mk for mk, mod in ri.modules.items()
+             if cname is not None and (rel, _text(cname)) in mod["controllers"]]
 
     def candidates(tok: str | None, tname: str | None) -> list[str]:
         cands: list[str] = []
-        if tok is not None:
-            if tok in ri.providers:
-                cands.append(ri.providers[tok][0])
-            spec = fi.imports.get(tok) or fi.requires.get(tok)
+        # 1) the module-aware provider graph (useClass/useExisting/useFactory/useValue, re-exports,
+        #    global modules, forwardRef); a dynamic factory yields no candidate (recorded unresolved)
+        for key in (tok, tname):
+            if key is None:
+                continue
+            found = False
+            for mkey in (mkeys or [None]):
+                pdef = ri.resolve_provider(mkey, key)
+                if pdef is not None:
+                    found = True
+                    impl = pdef.get("impl")
+                    if impl is not None:
+                        cands.append(impl[0])
+                    break
+            if found:
+                continue
+            # a provider defined somewhere but not visible to this module (not exported / not
+            # imported / not global) must not be guessed: leave it unresolved
+            if mkeys and any(tok == key for (_mk, tok) in ri.provider_defs):
+                continue
+            # 2) legacy repo-wide table / direct class import fallback
+            if not mkeys and key in ri.providers:
+                cands.append(ri.providers[key][0])
+            spec = fi.imports.get(key) or fi.requires.get(key)
             target = ri.resolve_module(rel, spec) if spec else None
             if target is not None:
                 cands.append(target)
-        if tname is not None:
-            spec = fi.imports.get(tname) or fi.requires.get(tname)
-            target = ri.resolve_module(rel, spec) if spec else None
-            if target is not None:
-                cands.append(target)
-            if tname in ri.providers:
-                cands.append(ri.providers[tname][0])
         return list(dict.fromkeys(cands))
 
     out: dict[str, list[str]] = {}
@@ -2380,13 +2983,46 @@ def _db_clients(ri: RepoIndex, rel: str, node: Node) -> set[str]:
     members = [c for c in (params.named_children if params is not None else [])
                if c.type in {"required_parameter", "optional_parameter"}]
     members += [f for f in body.named_children if f.type == "public_field_definition"]
+    cname = cls.child_by_field_name("name")
+    mkeys = [mk for mk, mod in ri.modules.items()
+             if cname is not None and (rel, _text(cname)) in mod["controllers"]]
     out: set[str] = set()
+
+    def provider_is_db(tok: str | None, tname: str | None) -> bool:
+        """A provider whose implementation/factory constructs a DB client (DataSource, PrismaClient,
+        Pool, Database, Knex, Sequelize, ...) is a database client, not an application service."""
+        for mkey in (mkeys or [None]):
+            for key in (tok, tname):
+                if key is None:
+                    continue
+                pdef = ri.resolve_provider(mkey, key)
+                if pdef is None:
+                    continue
+                impl = pdef.get("impl")
+                if impl is not None:
+                    trel, node, cname2 = impl
+                    if cname2 in DB_CTORS or cname2 in {"Repository", "EntityManager"}:
+                        return cname2 in DB_CTORS
+                    tfi = ri.idx.get(trel)
+                    if tfi is not None:
+                        binding = tfi.import_bindings.get(cname2)
+                        if binding is not None and binding[0] in DB_PACKAGES:
+                            return True
+                    if cname2 in DB_PACKAGES:
+                        return True
+                if pdef.get("kind") == "useFactory" and impl is None:
+                    return False
+                if key and DB_RECEIVER.search(key):
+                    return True
+        return False
+
     for m in members:
         nm = m.child_by_field_name("pattern") if m.type != "public_field_definition" else m.child_by_field_name("name")
         if nm is None:
             continue
         name = _text(nm)
         decos = {_decorator_name(d) for d in m.children if d.type == "decorator"}
+        tok = _inject_token(m)
         tname = None
         ann = next((x for x in m.children if x.type == "type_annotation"), None)
         if ann is not None and ann.named_children:
@@ -2399,7 +3035,8 @@ def _db_clients(ri: RepoIndex, rel: str, node: Node) -> set[str]:
         internal_roots = ri.top_dirs | {"src", "app", "lib", "packages", "apps", "services", "server"}
         from_package = bool(spec) and not spec.startswith((".", "@/", "~/", "#")) \
             and spec.split("/", 1)[0] not in internal_roots
-        if decos & DB_INJECT_DECORATORS or from_package or DB_RECEIVER.search(name):
+        if decos & DB_INJECT_DECORATORS or from_package or DB_RECEIVER.search(name) \
+                or provider_is_db(tok, tname):
             out.add(name)
     return out
 
@@ -2586,6 +3223,8 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
                          discovery_confidence=fr.confidence, flow_confidence="high", sink_confidence="high",
                          mitigation_confidence="none_found", **common))
     if handler is None:
+        # the route is kept by discovery; record it as unresolved rather than silently dropping it
+        ri.stats.setdefault("unresolved_handlers", []).append(f"{fr.method} {fr.full_path}")
         return out
     hinit: dict[str, str] = {}
     unresolved: list[str] = []

@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1, 7, 8 and 9). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
+  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1, 7, 8, 9 and 10). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
   "cases": [
     {
       "id": "js-stale-taint-killed",
@@ -1779,6 +1779,203 @@
       ],
       "status": "fails-before",
       "notes": "Task 9: shell import alias with shell=True"
+    },
+    {
+      "id": "nest-validation-correct-app-safe",
+      "framework": "nestjs",
+      "lang": "ts",
+      "label": "safe",
+      "files": {
+        "src/dto.ts": "import { IsInt, IsString } from 'class-validator';\nexport class ItemDto { @IsString() name: string; @IsInt() qty: number; }\n",
+        "src/db.ts": "export const db: any = {};\n",
+        "src/items.controller.ts": "import { Body, Controller, Post } from '@nestjs/common';\nimport { ItemDto } from './dto';\nimport { db } from './db';\n@Controller('items')\nexport class ItemsController {\n  @Post('qty')\n  updateQty(@Body() dto: ItemDto) { return db.query('UPDATE items SET qty = ' + dto.qty); }\n}\n",
+        "src/items.module.ts": "import { Module } from '@nestjs/common';\nimport { ItemsController } from './items.controller';\n@Module({ controllers: [ItemsController] }) export class ItemsModule {}\n",
+        "src/app.module.ts": "import { Module } from '@nestjs/common';\nimport { ItemsModule } from './items.module';\n@Module({ imports: [ItemsModule] }) export class AppModule {}\n",
+        "src/main.ts": "import { NestFactory } from '@nestjs/core';\nimport { ValidationPipe } from '@nestjs/common';\nimport { AppModule } from './app.module';\nasync function b() { const app = await NestFactory.create(AppModule);\n  app.useGlobalPipes(new ValidationPipe());\n}\nb();\n"
+      },
+      "expected": [
+        {
+          "route": "POST /items/qty",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "passed-before",
+      "notes": "Task 10: ValidationPipe on the app serving the controller"
+    },
+    {
+      "id": "nest-validation-test-bootstrap-ignored",
+      "framework": "nestjs",
+      "lang": "ts",
+      "label": "vulnerable",
+      "files": {
+        "src/dto.ts": "import { IsInt, IsString } from 'class-validator';\nexport class ItemDto { @IsString() name: string; @IsInt() qty: number; }\n",
+        "src/db.ts": "export const db: any = {};\n",
+        "src/items.controller.ts": "import { Body, Controller, Post } from '@nestjs/common';\nimport { ItemDto } from './dto';\nimport { db } from './db';\n@Controller('items')\nexport class ItemsController {\n  @Post('qty')\n  updateQty(@Body() dto: ItemDto) { return db.query('UPDATE items SET qty = ' + dto.qty); }\n}\n",
+        "src/items.module.ts": "import { Module } from '@nestjs/common';\nimport { ItemsController } from './items.controller';\n@Module({ controllers: [ItemsController] }) export class ItemsModule {}\n",
+        "src/app.module.ts": "import { Module } from '@nestjs/common';\nimport { ItemsModule } from './items.module';\n@Module({ imports: [ItemsModule] }) export class AppModule {}\n",
+        "src/main.ts": "import { NestFactory } from '@nestjs/core';\nimport { ValidationPipe } from '@nestjs/common';\nimport { AppModule } from './app.module';\nasync function b() { const app = await NestFactory.create(AppModule);\n}\nb();\n",
+        "src/app.test.ts": "import { NestFactory } from '@nestjs/core';\nimport { ValidationPipe } from '@nestjs/common';\nimport { AppModule } from './app.module';\nasync function t() { const app = await NestFactory.create(AppModule); app.useGlobalPipes(new ValidationPipe()); }\n"
+      },
+      "expected": [
+        {
+          "route": "POST /items/qty",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 10: a test-only bootstrap pipe does not protect routes"
+    },
+    {
+      "id": "nest-validation-second-app",
+      "framework": "nestjs",
+      "lang": "ts",
+      "label": "vulnerable",
+      "files": {
+        "src/dto.ts": "import { IsInt, IsString } from 'class-validator';\nexport class ItemDto { @IsString() name: string; @IsInt() qty: number; }\n",
+        "src/db.ts": "export const db: any = {};\n",
+        "src/items.controller.ts": "import { Body, Controller, Post } from '@nestjs/common';\nimport { ItemDto } from './dto';\nimport { db } from './db';\n@Controller('items')\nexport class ItemsController {\n  @Post('qty')\n  updateQty(@Body() dto: ItemDto) { return db.query('UPDATE items SET qty = ' + dto.qty); }\n}\n",
+        "src/items.module.ts": "import { Module } from '@nestjs/common';\nimport { ItemsController } from './items.controller';\n@Module({ controllers: [ItemsController] }) export class ItemsModule {}\n",
+        "src/app.module.ts": "import { Module } from '@nestjs/common';\nimport { ItemsModule } from './items.module';\n@Module({ imports: [ItemsModule] }) export class AppModule {}\n",
+        "src/main.ts": "import { NestFactory } from '@nestjs/core';\nimport { ValidationPipe } from '@nestjs/common';\nimport { AppModule } from './app.module';\nasync function b() { const app = await NestFactory.create(AppModule);\n}\nb();\n",
+        "src/other.controller.ts": "import { Body, Controller, Post } from '@nestjs/common';\nimport { ItemDto } from './dto';\nimport { db } from './db';\n@Controller('other')\nexport class OtherController {\n  @Post('qty')\n  updateQty(@Body() dto: ItemDto) { return db.query('UPDATE other SET qty = ' + dto.qty); }\n}\n",
+        "src/other.module.ts": "import { Module } from '@nestjs/common';\nimport { OtherController } from './other.controller';\n@Module({ controllers: [OtherController] }) export class OtherModule {}\n",
+        "src/other-main.ts": "import { NestFactory } from '@nestjs/core';\nimport { ValidationPipe } from '@nestjs/common';\nimport { OtherModule } from './other.module';\nasync function b() { const app = await NestFactory.create(OtherModule); app.useGlobalPipes(new ValidationPipe()); }\nb();\n"
+      },
+      "expected": [
+        {
+          "route": "POST /items/qty",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "POST /other/qty",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 10: a pipe on another app does not protect this controller"
+    },
+    {
+      "id": "nest-usefactory-hop",
+      "framework": "nestjs",
+      "lang": "ts",
+      "label": "vulnerable",
+      "files": {
+        "src/db.ts": "export const db: any = {};\n",
+        "src/users.repository.ts": "export class UsersRepository { findById(id: string) { return db.query('SELECT * FROM users WHERE id = ' + id); } }\n",
+        "src/users.service.ts": "import { Inject, Injectable } from '@nestjs/common';\n@Injectable()\nexport class UsersService {\n  constructor(@Inject('USER_REPOSITORY') private readonly repo: any) {}\n  byId(id: string) { return this.repo.findById(id); }\n}\n",
+        "src/users.controller.ts": "import { Controller, Get, Inject, Param } from '@nestjs/common';\n@Controller('users')\nexport class UsersController {\n  constructor(@Inject('USERS_SERVICE') private readonly users: any) {}\n  @Get(':id') find(@Param('id') id: string) { return this.users.byId(id); }\n}\n",
+        "src/users.module.ts": "import { Module } from '@nestjs/common';\nimport { UsersController } from './users.controller';\nimport { UsersService } from './users.service';\nimport { UsersRepository } from './users.repository';\n@Module({ controllers: [UsersController], providers: [ { provide: 'USERS_SERVICE', useClass: UsersService }, { provide: DATABASE, useFactory: () => new Database(':memory:') }, { provide: 'USER_REPOSITORY', useFactory: async (db) => new UsersRepository(db), inject: [DATABASE] } ] })\nexport class UsersModule {}\n",
+        "src/app.module.ts": "import { Module } from '@nestjs/common';\nimport { UsersModule } from './users.module';\n@Module({ imports: [UsersModule] }) export class AppModule {}\n",
+        "src/main.ts": "import { NestFactory } from '@nestjs/core';\nimport { AppModule } from './app.module';\nasync function b() { const app = await NestFactory.create(AppModule); }\nb();\n"
+      },
+      "expected": [
+        {
+          "route": "GET /users/:id",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 10: async useFactory + inject array reaches the repository"
+    },
+    {
+      "id": "js-prisma-unsafe-raw",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "import { PrismaClient } from '@prisma/client';\nconst prisma = new PrismaClient();\napp.get('/a', async (req, res) => { const q = \"SELECT * FROM users WHERE id = '\" + req.params.id + \"'\"; await prisma.$queryRawUnsafe(q); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /a",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 10: Prisma unsafe raw API"
+    },
+    {
+      "id": "js-typeorm-query-builder",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "import { DataSource } from 'typeorm';\nconst dataSource = new DataSource({});\napp.get('/qb', async (req, res) => { const repo = dataSource.getRepository(User); await repo.createQueryBuilder('u').where(\"u.name = '\" + req.query.n + \"'\").getMany(); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /qb",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 10: TypeORM query builder non-literal where"
+    },
+    {
+      "id": "js-knex-raw-builder",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "import knex from 'knex';\nconst db = knex({});\napp.get('/k', (req, res) => { db('users').whereRaw(\"name = '\" + req.query.n + \"'\"); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /k",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 10: Knex whereRaw receiver provenance"
+    },
+    {
+      "id": "js-esm-barrel-handler",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "routes.js": "import { show } from './handlers';\nconst app = require('express')();\napp.get('/esm', show);\n",
+        "handlers/index.js": "export { show } from './show';\n",
+        "handlers/show.js": "export const show = (req, res) => { db.query('SELECT ' + req.query.q); };\n"
+      },
+      "expected": [
+        {
+          "route": "GET /esm",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 10: ESM barrel-exported handler"
+    },
+    {
+      "id": "nest-inherited-versioned-route",
+      "framework": "nestjs",
+      "lang": "ts",
+      "label": "vulnerable",
+      "files": {
+        "src/main.ts": "import { NestFactory } from '@nestjs/core';\nimport { VersioningType } from '@nestjs/common';\nimport { AppModule } from './app.module';\nasync function b() { const app = await NestFactory.create(AppModule); app.setGlobalPrefix('api'); app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' }); }\nb();\n",
+        "src/base.controller.ts": "import { Controller, Get, Query } from '@nestjs/common';\nexport class BaseController { @Get('list') list(@Query('q') q: string) { return db.query('SELECT ' + q); } }\n",
+        "src/items.controller.ts": "import { Controller, Get, Version } from '@nestjs/common';\nimport { BaseController } from './base.controller';\n@Controller('items')\nexport class ItemsController extends BaseController { @Version('2') @Get(':id') find() { return []; } }\n",
+        "src/app.module.ts": "import { Module } from '@nestjs/common';\nimport { ItemsController } from './items.controller';\n@Module({ controllers: [ItemsController] }) export class AppModule {}\n"
+      },
+      "expected": [
+        {
+          "route": "GET /api/v1/items/list",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 10: controller base-class inheritance + URI versioning"
     }
   ]
 }

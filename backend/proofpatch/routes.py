@@ -390,8 +390,8 @@ def _auth_decorator(d: Node, imports: dict | None = None) -> bool:
     return bool(AUTH_NAME_RE.search(name))
 
 
-def _join(a: str, b: str) -> str:
-    parts = [x.strip("/") for x in (a, b) if x and x.strip("/")]
+def _join(*parts_in: str) -> str:
+    parts = [x.strip("/") for x in parts_in if x and x.strip("/")]
     return "/" + "/".join(parts) if parts else "/"
 
 
@@ -416,6 +416,8 @@ class Discovery:
         self.served: set[str] = set()
         self.nest: list[FoundRoute] = []   # NestJS routes, paths before the global prefix
         self.nest_prefix = ""               # app.setGlobalPrefix('...')
+        self.nest_version_uri = False       # app.enableVersioning({ type: VersioningType.URI })
+        self.nest_default_versions: list[str] = []
         self.param_objs: dict[tuple[str, int, str], list[Obj]] = {}  # (file, fn start, param) -> objects passed in
 
     # ----- origin resolution -----
@@ -600,8 +602,41 @@ class Discovery:
                     self._call(rel, n)
                     if nest_core and not self.nest_prefix:
                         self._global_prefix(n)
+                    if nest_core:
+                        self._versioning(n)
                 elif n.type == "class_declaration":
                     self._nest_controller(rel, n)
+
+    def _versioning(self, n: Node) -> None:
+        fn, args = n.child_by_field_name("function"), n.child_by_field_name("arguments")
+        if fn is None or fn.type != "member_expression" or args is None or not args.named_children:
+            return
+        if _text(fn.child_by_field_name("property")) != "enableVersioning":
+            return
+        opts = args.named_children[0]
+        if opts.type != "object":
+            return
+        for c in opts.named_children:
+            if c.type != "pair":
+                continue
+            k, v = c.child_by_field_name("key"), c.child_by_field_name("value")
+            if k is None or v is None:
+                continue
+            key = _strval(k)
+            if key == "type":
+                vt = _text(v)
+                if "URI" in vt or vt in {"0", "1"}:
+                    self.nest_version_uri = True
+            elif key == "defaultVersion":
+                vals = []
+                if v.type == "array":
+                    vals = [s for s in (_static_string(x) for x in v.named_children) if s]
+                else:
+                    s = _static_string(v)
+                    if s:
+                        vals = [s]
+                if vals:
+                    self.nest_default_versions = vals
 
     # ----- NestJS: @Controller classes with @Get/@Post/... methods -----
     def _nest_name(self, rel: str, n: Node) -> str | None:
@@ -710,23 +745,68 @@ class Discovery:
         v = self._path_value(rel, a)
         return [v] if v is not None else ["<dynamic>"]
 
-    def _nest_controller(self, rel: str, cls: Node) -> None:
+    def _class_decos(self, cls: Node) -> list[Node]:
         decos = [c for c in cls.children if c.type == "decorator"]
         if cls.parent is not None and cls.parent.type == "export_statement":
             decos += [c for c in cls.parent.children if c.type == "decorator"]
-        prefixes = None
-        class_guards: list[str] = []
-        for d in decos:
-            nd = self._nest_decorator(rel, d)
-            if nd and nd[0] == "Controller":
-                prefixes = self._nest_paths(rel, nd[1])
-            elif nd and nd[0] == "UseGuards":
-                class_guards += [_text(a) for a in nd[1]]
-            elif nd is None and _auth_decorator(d, self.syms[rel].imports):  # custom auth, e.g. immich's @Authenticated({ admin: true })
-                class_guards.append(_text(d.named_children[0]))
+        return decos
+
+    def _resolve_base_class(self, rel: str, cls: Node):
+        for c in cls.children:
+            if c.type == "class_heritage":
+                ident = next((x for x in _walk(c) if x.type == "identifier"), None)
+                if ident is None:
+                    return None
+                resolver = getattr(self.ri, "resolve_class_ref", None)
+                if resolver is not None:
+                    hit = resolver(rel, ident)
+                    if hit is not None:
+                        return hit[0], hit[2], hit[1]
+                fi = getattr(self.ri, "idx", {}).get(rel)
+                if fi is not None and _text(ident) in fi.classes:
+                    return rel, _text(ident), fi.classes[_text(ident)]
+        return None
+
+    def _base_class_guards(self, rel: str, cls: Node, seen: set | None = None) -> list[str]:
+        seen = set() if seen is None else seen
+        key = (rel, cls.start_byte)
+        if key in seen:
+            return []
+        seen.add(key)
+        base = self._resolve_base_class(rel, cls)
+        if base is None:
+            return []
+        brel, _bname, bcls = base
+        out: list[str] = []
+        for d in self._class_decos(bcls):
+            nd = self._nest_decorator(brel, d)
+            if nd and nd[0] == "UseGuards":
+                out += [_text(a) for a in nd[1]]
+            elif nd is None and _auth_decorator(d, self.syms[brel].imports):
+                out.append(_text(d.named_children[0]))
+        return out + self._base_class_guards(brel, bcls, seen)
+
+    def _controller_methods(self, rel: str, cls: Node, seen: set | None = None) -> list[tuple[str, Node, list[Node]]]:
+        """(method file, method node, decorators) for a controller class and its base classes;
+        a child method overrides a base method with the same name."""
+        seen = set() if seen is None else seen
+        key = (rel, cls.start_byte)
+        if key in seen:
+            return []
+        seen.add(key)
         body = cls.child_by_field_name("body")
-        if prefixes is None or body is None:
-            return
+        if body is None:
+            return []
+        own_names = {_text(c.child_by_field_name("name")) for c in body.children
+                     if c.type == "method_definition" and c.child_by_field_name("name") is not None}
+        out: list[tuple[str, Node, list[Node]]] = []
+        base = self._resolve_base_class(rel, cls)
+        if base is not None:
+            brel, _bname, bcls = base
+            for mrel, mnode, mdecos in self._controller_methods(brel, bcls, seen):
+                nm = mnode.child_by_field_name("name")
+                if nm is None or _text(nm) not in own_names:
+                    out.append((mrel, mnode, mdecos))
         pending: list[Node] = []
         for c in body.children:
             if c.type == "comment":  # a comment between a decorator and its method keeps them paired
@@ -735,23 +815,69 @@ class Discovery:
                 pending.append(c)
                 continue
             if c.type == "method_definition":
-                for d in pending:
-                    nd = self._nest_decorator(rel, d)
-                    if not nd or nd[0] not in NEST_METHODS:
-                        continue
-                    guards = list(class_guards)
-                    for d2 in pending:
-                        nd2 = self._nest_decorator(rel, d2)
-                        if nd2 and nd2[0] == "UseGuards":
-                            guards += [g for g in (_text(a) for a in nd2[1]) if g not in guards]
-                        elif nd2 is None and _auth_decorator(d2, self.syms[rel].imports):
-                            guards.append(_text(d2.named_children[0]))
-                    for prefix in prefixes:
-                        for path in self._nest_paths(rel, nd[1]):
-                            self.nest.append(FoundRoute(
-                                nd[0].upper(), _join(prefix, path), path, rel, _line(nd[2]), [c], nd[2],
-                                obj_id=f"{rel}:{_line(cls)}:controller", guards=list(guards)))
+                out.append((rel, c, list(pending)))
             pending = []
+        return out
+
+    def _versions_from(self, rel: str, decos: list[Node]) -> list[str]:
+        for d in decos:
+            nd = self._nest_decorator(rel, d)
+            if nd and nd[0] == "Version":
+                vals: list[str] = []
+                for a in nd[1]:
+                    if a.type == "array":
+                        vals += [s for s in (_static_string(x) for x in a.named_children) if s]
+                    else:
+                        s = _static_string(a) or self._path_value(rel, a)
+                        if s:
+                            vals.append(s)
+                if vals:
+                    return vals
+        return []
+
+    def _nest_controller(self, rel: str, cls: Node) -> None:
+        decos = self._class_decos(cls)
+        prefixes = None
+        class_guards: list[str] = []
+        class_versions: list[str] = []
+        for d in decos:
+            nd = self._nest_decorator(rel, d)
+            if nd and nd[0] == "Controller":
+                prefixes = self._nest_paths(rel, nd[1])
+            elif nd and nd[0] == "UseGuards":
+                class_guards += [_text(a) for a in nd[1]]
+            elif nd and nd[0] == "Version":
+                class_versions = self._versions_from(rel, [d])
+            elif nd is None and _auth_decorator(d, self.syms[rel].imports):  # custom auth, e.g. immich's @Authenticated({ admin: true })
+                class_guards.append(_text(d.named_children[0]))
+        body = cls.child_by_field_name("body")
+        if prefixes is None or body is None:
+            return
+        class_guards += [g for g in self._base_class_guards(rel, cls) if g not in class_guards]
+        for mrel, c, pending in self._controller_methods(rel, cls):
+            for d in pending:
+                nd = self._nest_decorator(mrel, d)
+                if not nd or nd[0] not in NEST_METHODS:
+                    continue
+                guards = list(class_guards)
+                for d2 in pending:
+                    nd2 = self._nest_decorator(mrel, d2)
+                    if nd2 and nd2[0] == "UseGuards":
+                        guards += [g for g in (_text(a) for a in nd2[1]) if g not in guards]
+                    elif nd2 is None and _auth_decorator(d2, self.syms[mrel].imports):
+                        guards.append(_text(d2.named_children[0]))
+                versions = self._versions_from(mrel, pending) or class_versions or self.nest_default_versions
+                for prefix in prefixes:
+                    for path in self._nest_paths(mrel, nd[1]):
+                        if self.nest_version_uri and versions:
+                            for v in versions:
+                                self.nest.append(FoundRoute(
+                                    nd[0].upper(), _join(f"v{v}", prefix, path), path, mrel, _line(nd[2]), [c],
+                                    nd[2], obj_id=f"{rel}:{_line(cls)}:controller", guards=list(guards)))
+                        else:
+                            self.nest.append(FoundRoute(
+                                nd[0].upper(), _join(prefix, path), path, mrel, _line(nd[2]), [c], nd[2],
+                                obj_id=f"{rel}:{_line(cls)}:controller", guards=list(guards)))
 
     def _global_prefix(self, n: Node) -> None:
         fn, args = n.child_by_field_name("function"), n.child_by_field_name("arguments")
