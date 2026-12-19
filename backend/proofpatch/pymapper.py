@@ -131,6 +131,192 @@ def _join(*parts: str) -> str:
     return "/" + "/".join(segs) if segs else "/"
 
 
+FLASK_INPUT_ATTRS = ("args", "form", "values", "json", "get_json", "data", "cookies", "headers", "files")
+FASTAPI_EXTRACTORS = {"Body", "Query", "Path", "Header", "Cookie", "Form", "File"}
+FASTAPI_DEP_CALLS = {"Depends", "Security"}
+FRAMEWORK_MODULES = ("fastapi", "starlette", "flask", "fastapi.param_functions", "fastapi.security",
+                     "fastapi.routing", "flask.views", "flask.blueprints", "typing", "typing_extensions")
+AUTH_PRINCIPAL_HINTS = ("user", "auth", "current", "principal", "token", "oauth", "session_user", "identity")
+AUTHZ_HINTS = ("permission", "role", "admin", "authorize", "can_", "has_access", "policy")
+DB_DEP_HINTS = ("db", "session", "database", "engine", "get_db", "conn", "connection")
+
+
+def _origin(f: "_File", node: Node | None) -> tuple[str | None, str]:
+    """(module, original name) of an imported/aliased symbol (`Request as R` -> fastapi.Request;
+    `fl.Request` -> fastapi.Request; `Flask(...)` call -> flask.Flask)."""
+    if node is None:
+        return None, ""
+    if node.type == "call":
+        return _origin(f, node.child_by_field_name("function"))
+    if node.type == "identifier":
+        name = _t(node)
+        if name in f.from_names:
+            mod, real = f.from_names[name]
+            return mod, real
+        if name in f.modules:
+            return f.modules[name], ""
+        return None, name
+    if node.type == "attribute":
+        base, attr = node.child_by_field_name("object"), node.child_by_field_name("attribute")
+        attr_t = _t(attr) if attr is not None else ""
+        if base is not None and base.type == "identifier":
+            b = _t(base)
+            if b in f.modules:
+                return f.modules[b], attr_t
+            if b in f.from_names:
+                return f.from_names[b][0], attr_t
+        if base is not None and base.type == "attribute":
+            mod, _ = _origin(f, base)
+            if mod:
+                return mod, attr_t
+        return None, attr_t
+    return None, _t(node).split(".")[-1]
+
+
+def _unwrap_type_node(node: Node | None) -> Node | None:
+    cur = node
+    while cur is not None and cur.type == "type" and len(cur.named_children) == 1:
+        cur = cur.named_children[0]
+    return cur
+
+
+def _canonical_type_name(f: "_File", typ: Node | None) -> str:
+    """Canonical name of a type annotation: import aliases resolved (`IncomingRequest` ->
+    `Request`, `fa.Request` -> `Request`), generic wrappers unwrapped to their inner type."""
+    typ = _unwrap_type_node(typ)
+    if typ is None:
+        return ""
+    if typ.type == "generic_type":
+        name = typ.named_children[0] if typ.named_children else None
+        base = _canonical_type_name(f, name)
+        if base in {"Optional", "Union"}:
+            for c in _walk(typ):
+                if c.type == "type" and c.named_children:
+                    inner = _canonical_type_name(f, c.named_children[0])
+                    if inner and inner not in {"None", "NoneType"}:
+                        return inner
+        if base == "Annotated":
+            parts = _annotated_parts(f, typ)
+            return _canonical_type_name(f, parts[0]) if parts else base
+        return base
+    if typ.type in {"identifier", "dotted_name"}:
+        mod, real = _origin(f, typ)
+        if real:
+            return real
+        return _t(typ).split(".")[-1]
+    if typ.type == "attribute":
+        mod, real = _origin(f, typ)
+        return real or _t(typ).split(".")[-1]
+    text = _t(typ).strip()
+    return text.split(".")[-1].split("[")[0]
+
+
+def _annotated_parts(f: "_File", typ: Node | None) -> list[Node] | None:
+    """For `Annotated[T, Depends(...), ...]`: [T, metadata...] (type wrappers unwrapped), else None."""
+    typ = _unwrap_type_node(typ)
+    if typ is None or typ.type != "generic_type":
+        return None
+    name = typ.named_children[0] if typ.named_children else None
+    if _canonical_type_name(f, name) != "Annotated":
+        return None
+    tp = next((c for c in typ.named_children if c.type == "type_parameter"), None)
+    if tp is None:
+        return None
+    out = []
+    for c in tp.named_children:
+        out.append(_unwrap_type_node(c) or c)
+    return out or None
+
+
+def _fastapi_dep_kind(f: "_File", node: Node | None) -> str | None:
+    """'Depends' / 'Security' when `node` is a call to FastAPI's Depends/Security (aliases
+    resolved through imports); else None."""
+    if node is None:
+        return None
+    node = _unwrap_type_node(node)
+    if node is None or node.type != "call":
+        return None
+    fn = node.child_by_field_name("function")
+    mod, real = _origin(f, fn)
+    if real in FASTAPI_DEP_CALLS and (mod is None or mod.startswith("fastapi")):
+        return real
+    return None
+
+
+def _dep_list(f: "_File", node: Node | None) -> list[Node]:
+    """Dependency call nodes in a `dependencies=[Depends(a), ...]` argument."""
+    if node is None:
+        return []
+    if node.type in {"list", "tuple", "set"}:
+        return [c for c in node.named_children if _fastapi_dep_kind(f, c)]
+    return [node] if _fastapi_dep_kind(f, node) else []
+
+
+def _extract_dependency(f: "_File", default: Node | None, typ: Node | None) -> tuple[str, Node | None, Node | None] | None:
+    """(Depends|Security, target node, call node) from a parameter default or Annotated metadata."""
+    kind = _fastapi_dep_kind(f, default)
+    if kind is not None:
+        args = default.child_by_field_name("arguments") if default is not None else None
+        target = args.named_children[0] if args is not None and args.named_children else None
+        return kind, target, default
+    parts = _annotated_parts(f, typ)
+    if parts:
+        for meta in parts[1:]:
+            k = _fastapi_dep_kind(f, meta)
+            if k is not None:
+                args = meta.child_by_field_name("arguments")
+                target = args.named_children[0] if args is not None and args.named_children else None
+                return k, target, meta
+    return None
+
+
+def _is_flask_request_node(node: Node, req_names: set[str], mod_names: set[str]) -> bool:
+    if node.type == "identifier":
+        return _t(node) in req_names
+    if node.type == "attribute":
+        base = node.child_by_field_name("object")
+        attr = node.child_by_field_name("attribute")
+        if base is not None and base.type == "identifier" and attr is not None:
+            return _t(attr) == "request" and _t(base) in mod_names
+    return False
+
+
+def _update_flask_provenance(n: Node, req_names: set[str], mod_names: set[str]) -> None:
+    """Apply one import/assignment statement to the Flask request alias sets."""
+    if n.type == "expression_statement" and n.named_children:
+        n = n.named_children[0]
+    if n.type == "import_statement":
+        for d in n.named_children:
+            if d.type == "dotted_name":
+                if _t(d) == "flask" or _t(d).startswith("flask."):
+                    mod_names.add(_t(d).split(".")[0])
+            elif d.type == "aliased_import":
+                nm = _t(d.child_by_field_name("name"))
+                if nm == "flask" or nm.startswith("flask."):
+                    mod_names.add(_t(d.child_by_field_name("alias")))
+    elif n.type == "import_from_statement":
+        mod = n.child_by_field_name("module_name")
+        base = _t(mod) if mod is not None else ""
+        if base != "flask" and not base.startswith("flask."):
+            return
+        for d in n.named_children[1:]:
+            nm, alias = (d, d) if d.type == "dotted_name" else (
+                d.child_by_field_name("name"), d.child_by_field_name("alias"))
+            if nm is not None and _t(nm) == "request":
+                req_names.add(_t(alias))
+    elif n.type == "assignment":
+        left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+        if left is None or left.type != "identifier" or right is None:
+            return
+        name = _t(left)
+        if _is_flask_request_node(right, req_names, mod_names):
+            req_names.add(name)
+        elif right.type == "identifier" and _t(right) in mod_names:
+            mod_names.add(name)
+        else:
+            req_names.discard(name)
+
+
 class _File:
     def __init__(self, rel: str, code: bytes):
         self.rel, self.root = rel, PY.parse(code).root_node
@@ -138,7 +324,9 @@ class _File:
         self.from_names: dict[str, tuple[str, str]] = {}  # local name -> (module, name)
         self.funcs: dict[str, Node] = {}                # module-level function name -> def
         self.classes: dict[str, Node] = {}              # module-level class name -> class_definition
-        self.objs: dict[str, tuple[str, str]] = {}      # var -> (kind, own prefix)  kind: fastapi|router|flask|blueprint
+        # var -> (kind, own prefix, constructor dependency call nodes)
+        # kind: fastapi|router|flask|blueprint
+        self.objs: dict[str, tuple[str, str, list]] = {}
         for n in self.root.named_children:
             if n.type == "import_statement":
                 for d in n.named_children:
@@ -170,19 +358,37 @@ class _File:
                 nm = n.child_by_field_name("name")
                 if nm is not None:
                     self.classes[_t(nm)] = n
-            elif n.type == "expression_statement" and n.named_children and n.named_children[0].type == "assignment":
-                a = n.named_children[0]
-                left, right = a.child_by_field_name("left"), a.child_by_field_name("right")
-                if left is not None and right is not None and left.type == "identifier" and right.type == "call":
-                    ctor = _t(right.child_by_field_name("function")).split(".")[-1]
-                    if ctor == "FastAPI":
-                        self.objs[_t(left)] = ("fastapi", "")
-                    elif ctor == "APIRouter":
-                        self.objs[_t(left)] = ("router", _str(_kwarg(right, "prefix")) or "")
-                    elif ctor == "Flask":
-                        self.objs[_t(left)] = ("flask", "")
-                    elif ctor == "Blueprint":
-                        self.objs[_t(left)] = ("blueprint", _str(_kwarg(right, "url_prefix")) or "")
+        # app / router / Flask / Blueprint objects: module-level and inside app factories. Constructor
+        # origin is resolved through imports/aliases (`from fastapi import FastAPI as FA`).
+        for n in _walk(self.root):
+            if n.type != "assignment":
+                continue
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            if left is None or right is None or left.type != "identifier" or right.type != "call":
+                continue
+            mod, ctor = _origin(self, right.child_by_field_name("function"))
+            if ctor not in {"FastAPI", "APIRouter", "Flask", "Blueprint"}:
+                continue
+            if mod is not None and not (mod.startswith("fastapi") or mod == "flask"):
+                continue
+            deps = _dep_list(self, _kwarg(right, "dependencies"))
+            if ctor == "FastAPI":
+                self.objs.setdefault(_t(left), ("fastapi", "", deps))
+            elif ctor == "APIRouter":
+                self.objs.setdefault(_t(left), ("router", _str(_kwarg(right, "prefix")) or "", deps))
+            elif ctor == "Flask":
+                self.objs.setdefault(_t(left), ("flask", "", deps))
+            elif ctor == "Blueprint":
+                self.objs.setdefault(_t(left), ("blueprint", _str(_kwarg(right, "url_prefix")) or "", deps))
+        self.flask_request_names: set[str] = set()
+        self.flask_module_names: set[str] = set()
+        self._compute_flask_provenance(self.root)
+
+    def _compute_flask_provenance(self, body: Node) -> None:
+        """Module-level names that refer to Flask's `request` object (import aliases, module
+        aliases, assignment aliases), in source order so a shadowing assignment removes an alias."""
+        for n in body.named_children:
+            _update_flask_provenance(n, self.flask_request_names, self.flask_module_names)
 
     def _absolute(self, mod: str) -> str:
         """`.crud` from app/routers/items.py -> app.routers.crud; `..x` goes one package up."""
@@ -279,12 +485,12 @@ def _py_param_specs(fn: Node) -> list[dict]:
         if p.type == "list_splat_pattern":
             ids = [x for x in _walk(p) if x.type == "identifier"]
             if ids:
-                specs.append({"name": _t(ids[0]), "kind": "varargs", "default": None})
+                specs.append({"name": _t(ids[0]), "kind": "varargs", "default": None, "typ": None, "node": p})
             kw_only = True
         elif p.type == "dictionary_splat_pattern":
             ids = [x for x in _walk(p) if x.type == "identifier"]
             if ids:
-                specs.append({"name": _t(ids[0]), "kind": "kwargs", "default": None})
+                specs.append({"name": _t(ids[0]), "kind": "kwargs", "default": None, "typ": None, "node": p})
         elif p.type in {"identifier", "typed_parameter", "default_parameter", "typed_default_parameter"}:
             nodes = _param_name_nodes(p)
             names = [_t(x) for x in nodes for x in _walk(x) if x.type == "identifier"]
@@ -292,11 +498,15 @@ def _py_param_specs(fn: Node) -> list[dict]:
                 continue
             default = p.child_by_field_name("value") if p.type in {"default_parameter",
                                                                     "typed_default_parameter"} else None
-            specs.append({"name": names[0], "kind": "kwonly" if kw_only else "pos", "default": default})
+            typ = p.child_by_field_name("type") if p.type in {"typed_parameter",
+                                                               "typed_default_parameter"} else None
+            specs.append({"name": names[0], "kind": "kwonly" if kw_only else "pos", "default": default,
+                          "typ": typ, "node": p})
         elif p.type in {"tuple_pattern", "list_pattern"}:
             names = [_t(x) for x in _walk(p) if x.type == "identifier"]
             if names:
-                specs.append({"name": names, "kind": "kwonly" if kw_only else "pos", "default": None})
+                specs.append({"name": names, "kind": "kwonly" if kw_only else "pos", "default": None,
+                              "typ": None, "node": p})
     return specs
 
 
@@ -342,6 +552,19 @@ class _Repo:
                         tgt = next((c for c in asp.named_children[1:] if c.type == "as_pattern_target"), None)
                         if tgt is not None and _py_call_is_db(val, f, known):
                             known.update(_t(x) for x in _walk(tgt) if x.type == "identifier")
+        # Flask request re-exports: `myflask.py: from flask import request`; `from myflask import request`
+        for _ in range(4):
+            changed = False
+            for rel, f in self.files.items():
+                for local, (mod, real) in f.from_names.items():
+                    if local in f.flask_request_names:
+                        continue
+                    target = self.module_file(mod)
+                    if target and real in self.files[target].flask_request_names:
+                        f.flask_request_names.add(local)
+                        changed = True
+            if not changed:
+                break
 
     def _const_in(self, dotted: str, name: str) -> str | None:
         target = self.module_file(dotted)
@@ -502,6 +725,107 @@ class _Repo:
                     return cfile, m, f"{_t(base)}.{attr}"
         return None
 
+    def resolve_symbol(self, rel: str, node: Node | None) -> tuple[str, Node, str] | None:
+        """(file, node, label) for a dependency target: local/imported function, module function
+        or class (class callables are handled by the caller)."""
+        node = _unwrap_type_node(node)
+        if node is None:
+            return None
+        if node.type == "call":
+            node = node.child_by_field_name("function")
+        if node is None:
+            return None
+        f = self.files.get(rel)
+        if f is None:
+            return None
+        if node.type == "identifier":
+            name = _t(node)
+            if name in f.funcs:
+                return rel, f.funcs[name], name
+            if name in f.classes:
+                return rel, f.classes[name], name
+            if name in f.from_names:
+                mod, real = f.from_names[name]
+                target = self.module_file(mod)
+                if target:
+                    if real in self.files[target].funcs:
+                        return target, self.files[target].funcs[real], name
+                    if real in self.files[target].classes:
+                        return target, self.files[target].classes[real], name
+            if name in f.modules:
+                target = self.module_file(f.modules[name])
+                if target and name in self.files[target].funcs:
+                    return target, self.files[target].funcs[name], name
+            return None
+        if node.type == "attribute":
+            base, attr_node = node.child_by_field_name("object"), node.child_by_field_name("attribute")
+            attr = _t(attr_node) if attr_node is not None else ""
+            mod = None
+            if base is not None and base.type == "identifier":
+                b = _t(base)
+                if b in f.modules:
+                    mod = f.modules[b]
+                elif b in f.from_names:
+                    mod = f.from_names[b][0]
+            if mod:
+                target = self.module_file(mod)
+                if target:
+                    if attr in self.files[target].funcs:
+                        return target, self.files[target].funcs[attr], f"{_t(base)}.{attr}"
+                    if attr in self.files[target].classes:
+                        return target, self.files[target].classes[attr], f"{_t(base)}.{attr}"
+        return None
+
+    def analyze_dependency(self, rel: str, target_node: Node | None, name_hint: str,
+                           security: bool = False, stack: frozenset = frozenset(),
+                           depth: int = 0) -> dict:
+        """Resolve one FastAPI dependency (function or callable class), recursively resolving its
+        own Depends/Security parameters, and analyse its body for request-derived returns and
+        sinks. Returns {name, resolved, kind, val, fields, sinks, params, reason?}."""
+        display = name_hint or "unresolved"
+        if depth > 8:
+            return {"name": display, "resolved": True, "kind": "unresolved", "val": Val(unknown=True),
+                    "fields": {}, "sinks": [], "reason": "dependency depth exceeded"}
+        resolved = self.resolve_symbol(rel, target_node) if target_node is not None else None
+        if resolved is None:
+            step = {"kind": "dependency", "detail": f"unresolved dependency {display}",
+                    "file": rel, "line": 0, "confidence": "low"}
+            return {"name": display, "resolved": False, "kind": "unresolved",
+                    "val": Val(unknown=True, steps=(step,)), "fields": {}, "sinks": [],
+                    "reason": "dependency target not found in the repository"}
+        tfile, node, label = resolved
+        key = (tfile, node.start_byte, security)
+        if key in stack:
+            step = {"kind": "dependency", "detail": f"dependency cycle through {label}",
+                    "file": tfile, "line": _line(node), "confidence": "low"}
+            return {"name": label, "resolved": True, "kind": "unresolved",
+                    "val": Val(unknown=True, steps=(step,)), "fields": {}, "sinks": [],
+                    "reason": "dependency cycle"}
+        callable_class = node.type == "class_definition"
+        call_m = _class_method_node(node, "__call__") if callable_class else None
+        init_m = _class_method_node(node, "__init__") if callable_class else None
+        dep_fn = call_m or init_m if callable_class else node
+        if dep_fn is None:
+            return {"name": label, "resolved": True, "kind": "service_object", "val": SAFE,
+                    "fields": {}, "sinks": [], "params": []}
+        dname = f"{label}.{_t(dep_fn.child_by_field_name('name'))}" if callable_class else label
+        params = _analyze_params_for_function(self, tfile, dep_fn, "fastapi", "",
+                                              stack=stack | {key}, depth=depth + 1)
+        res = _analyze_full_py(dep_fn, req_objs=params["req_objs"], where=tfile, repo=self, rel=tfile,
+                               initial_vals=params["initial_vals"], initial_fields=params["initial_fields"])
+        _merge_analysis_info(self.stats, res.info)
+        sinks = list(params["dep_sinks"]) + [(dname, tfile, s, _t(dep_fn)) for s in res.sinks]
+        self_fields = res.state_fields.get("self", {}) if callable_class else {}
+        if callable_class:
+            val = res.return_val if call_m is not None else SAFE
+            fields = self_fields
+        else:
+            val = res.return_val
+            fields = {}
+        kind = _classify_dependency(dname, security, val, fields, callable_class)
+        return {"name": dname, "resolved": True, "kind": kind, "val": val, "fields": fields,
+                "sinks": sinks, "params": params["deps"]}
+
     def mounts(self) -> dict[tuple[str, str], list[tuple[tuple[str, str] | None, str, bool]]]:
         """child -> [(parent, prefix, replaces own prefix)], one per include (a router can be mounted
         twice). include_router prepends its prefix; register_blueprint's url_prefix replaces the
@@ -523,9 +847,10 @@ class _Repo:
                 if child is None:
                     continue
                 key = "prefix" if method == "include_router" else "url_prefix"
+                deps = _dep_list(f, _kwarg(n, "dependencies")) if method == "include_router" else []
                 out.setdefault(child, []).append(
                     (parent, self.string(rel, _kwarg(n, key)) or "",
-                     method == "register_blueprint" and _kwarg(n, key) is not None))
+                     method == "register_blueprint" and _kwarg(n, key) is not None, deps))
         return out
 
     def full_prefixes(self, obj: tuple[str, str], mounts: dict, depth: int = 0) -> list[str]:
@@ -534,10 +859,25 @@ class _Repo:
         if obj not in mounts or depth > 8:
             return [own]
         out: list[str] = []
-        for parent, prefix, replaces in mounts[obj]:
+        for parent, prefix, replaces, _deps in mounts[obj]:
             ups = self.full_prefixes(parent, mounts, depth + 1) if parent is not None else [""]
             out += [_join(up, prefix) if replaces else _join(up, prefix, own) for up in ups]
         return list(dict.fromkeys(out))
+
+    def obj_dependencies(self, obj: tuple[str, str] | None, mounts: dict, depth: int = 0) -> list[tuple[str, Node]]:
+        """App/router-level dependencies for an object: its constructor dependencies plus those of
+        every parent mount (include_router(..., dependencies=[...]) and the parent app/router)."""
+        if obj is None or depth > 8:
+            return []
+        out: list[tuple[str, Node]] = []
+        f = self.files[obj[0]]
+        info = f.objs.get(obj[1])
+        if info is not None and len(info) > 2:
+            out += [(obj[0], d) for d in info[2]]
+        for parent, _prefix, _replaces, mdeps in mounts.get(obj, []):
+            out += [(obj[0], d) for d in mdeps]
+            out += self.obj_dependencies(parent, mounts, depth + 1)
+        return out
 
 
 # ---------- request input and taint ----------
@@ -589,6 +929,98 @@ def _handler_inputs(fn: Node, rel: str, framework: str, path: str) -> tuple[dict
             continue  # FastAPI converts and validates: a number or bool cannot carry a payload
         tainted[name] = f"{name}{': ' + typ if typ else ''} parameter ({rel}:{_line(node)})"
     return tainted, req_objs
+
+
+def _classify_dependency(name: str, security: bool, val: Val, fields: dict, callable_class: bool) -> str:
+    """Semantic kind of a dependency result (brief §4.1): request-derived value, authenticated
+    principal, authorization decision, database/session/service object, or unknown."""
+    if val.tainted or any(v.tainted for v in (fields or {}).values()):
+        return "request_derived"
+    lname = name.lower()
+    if any(h in lname for h in AUTHZ_HINTS):
+        return "authorization_decision"
+    if security or any(h in lname for h in AUTH_PRINCIPAL_HINTS):
+        return "authenticated_principal"
+    if any(h in lname for h in DB_DEP_HINTS):
+        return "database_session"
+    if callable_class:
+        return "service_object"
+    return "unknown_dependency_result"
+
+
+def _analyze_params_for_function(repo: _Repo, rel: str, fn: Node, framework: str, path: str,
+                                 stack: frozenset = frozenset(), depth: int = 0) -> dict:
+    """Classify a FastAPI/Flask handler's (or dependency function's) parameters: request input,
+    framework objects, FastAPI Depends/Security metadata (resolved recursively), safe coercions.
+    Returns initial_vals/initial_fields/req_objs/tainted (legacy traces)/deps/dep_sinks/sources."""
+    f = repo.files[rel]
+    out: dict = {"initial_vals": {}, "initial_fields": {}, "req_objs": set(), "tainted": {},
+                 "deps": [], "dep_sinks": [], "sources": []}
+    view = _flask_view_args(path) if framework in {"flask", "blueprint"} else {}
+    for spec in _py_param_specs(fn):
+        name = spec["name"]
+        if not isinstance(name, str) or name in {"self", "cls"}:
+            continue
+        default, typ, pnode = spec.get("default"), spec.get("typ"), spec.get("node")
+        dep = _extract_dependency(f, default, typ)
+        if dep is not None:
+            dep_kind, target_node, _dep_call = dep
+            security = dep_kind == "Security"
+            if target_node is None:
+                parts = _annotated_parts(f, typ)
+                target_node = parts[0] if parts else _unwrap_type_node(typ)
+            name_hint = _t(target_node) if target_node is not None else "unresolved"
+            dinfo = repo.analyze_dependency(rel, target_node, name_hint, security=security,
+                                            stack=stack, depth=depth)
+            desc = {"parameter": name, "dependency": dinfo["name"], "kind": dinfo["kind"],
+                    "resolved": dinfo["resolved"], "security": security}
+            if dinfo.get("reason"):
+                desc["reason"] = dinfo["reason"]
+            if dinfo.get("params"):
+                desc["dependencies"] = dinfo["params"]
+            out["deps"].append(desc)
+            out["dep_sinks"].extend(dinfo.get("sinks", []))
+            val = dinfo["val"]
+            if val.tainted or val.unknown:
+                step = {"kind": "dependency",
+                        "detail": f"{name} <- {dinfo['name']}() [{dinfo['kind']}]", "symbol": name,
+                        "file": rel, "line": _line(pnode) if pnode is not None else 0, "confidence": "high"}
+                val = Val(val.tainted, val.trace, merge_steps(val.steps, (step,)), val.unknown,
+                          val.dynamic, val.numeric)
+                out["initial_vals"][name] = val
+                if val.tainted:
+                    out["tainted"][name] = val.trace
+                    out["sources"].append((val.trace or name, _line(pnode) if pnode is not None else 0))
+                elif val.unknown:
+                    out["sources"].append((f"{name} (dependency {dinfo['name']})",
+                                           _line(pnode) if pnode is not None else 0))
+            if dinfo.get("fields"):
+                out["initial_fields"][name] = dinfo["fields"]
+                if any(v.tainted or v.unknown for v in dinfo["fields"].values()):
+                    out["sources"].append((f"{name} (dependency {dinfo['name']})",
+                                           _line(pnode) if pnode is not None else 0))
+            continue
+        ctype = _canonical_type_name(f, typ)
+        if ctype in NOT_INPUT_TYPES or ctype in {"BackgroundTasks", "Response"}:
+            if ctype in {"Request", "WebSocket", "HTTPConnection"}:
+                out["req_objs"].add(name)
+            continue
+        if framework in {"flask", "blueprint"}:
+            if name in view and not view[name]:
+                trace = f"<{name}> path argument ({rel}:{_line(pnode) if pnode is not None else 0})"
+                out["tainted"][name] = trace
+                out["initial_vals"][name] = bound_val(trace, rel, _line(pnode) if pnode is not None else 0, name)
+                out["sources"].append((f"<{name}> path argument", _line(pnode) if pnode is not None else 0))
+            continue
+        if ctype in SAFE_TYPES or ctype == "Literal" or (typ is not None and _t(typ).strip().startswith("Literal[")):
+            continue
+        # FastAPI: Body/Query/Path/Header/Cookie/Form/File params, Pydantic models and untyped
+        # params are request input (type/field validation is not universal sanitization).
+        trace = f"{name}{': ' + _t(typ) if typ is not None else ''} parameter ({rel}:{_line(pnode) if pnode is not None else 0})"
+        out["tainted"][name] = trace
+        out["initial_vals"][name] = bound_val(trace, rel, _line(pnode) if pnode is not None else 0, name)
+        out["sources"].append((trace, _line(pnode) if pnode is not None else 0))
+    return out
 
 
 def _expr_taint(n: Node | None, tainted: dict[str, str], req_objs: set[str], where: str) -> str | None:
@@ -775,6 +1207,7 @@ class _PyResult:
     object_fields: dict = field(default_factory=dict)  # dict literal id -> key -> Val
     sources_seen: list = field(default_factory=list)
     info: dict = field(default_factory=dict)
+    state_fields: dict = field(default_factory=dict)  # base name -> property -> Val (e.g. self.x)
 
 
 class _PyAnalyzer:
@@ -807,6 +1240,8 @@ class _PyAnalyzer:
         self.nested_funcs: dict[str, tuple[Node, _PyScope]] = {}  # name -> (def, defining scope)
         self.return_stack: list[list[Val]] = []
         self.active_nested: set[int] = set()
+        self._active_nonlocals: set[str] = set()  # nonlocal/global declarations of the nested fn being analysed
+        self._active_globals: set[str] = set()
         self.sources_seen: list[tuple[str, int]] = []  # request reads here and in called nested functions
         # control flow + bounded worklist (Task 7)
         self.exit_kind: str | None = None
@@ -823,6 +1258,18 @@ class _PyAnalyzer:
         locals_, self.globals, self.nonlocals = _py_collect_locals(fn)
         for name in locals_:
             self.fn_scope.declare(name)
+        # Flask `request` provenance: module aliases/import aliases + function-local aliases;
+        # parameters and local reassignments shadow the imported request object.
+        file_obj = repo.files.get(rel) if repo is not None else None
+        self.flask_request_names: set[str] = set(getattr(file_obj, "flask_request_names", ()))
+        self.flask_module_names: set[str] = set(getattr(file_obj, "flask_module_names", ()))
+        for pname in _all_param_names(fn):
+            self.flask_request_names.discard(pname)
+        for n in _body_walk(fn):
+            if n is fn:
+                continue
+            if n.type in {"import_statement", "import_from_statement", "assignment"}:
+                _update_flask_provenance(n, self.flask_request_names, self.flask_module_names)
         # local database-handle hints: `cur = conn.cursor()`, `engine = create_engine(...)`
         self.db_hints: set[str] = set()
         if repo is not None and rel in repo.files:
@@ -872,11 +1319,30 @@ class _PyAnalyzer:
             for field_name, val in fmap.items():
                 self.state.set_field(sym, field_name, val)
 
+    def _flask_input(self, node: Node | None) -> str | None:
+        """Canonical `request.<attr>...` text when `node` reads a Flask request input through a
+        provenance-resolved request alias (`request`, `req`, `fl.request`, ...), else None."""
+        if node is None:
+            return None
+        text = _t(node)
+        for alias in self.flask_request_names:
+            for attr in FLASK_INPUT_ATTRS:
+                prefix = f"{alias}.{attr}"
+                if text == prefix or text.startswith((prefix + ".", prefix + "(", prefix + "[")):
+                    return "request" + text[len(alias):]
+        for mod in self.flask_module_names:
+            base = f"{mod}.request"
+            for attr in FLASK_INPUT_ATTRS:
+                prefix = f"{base}.{attr}"
+                if text == prefix or text.startswith((prefix + ".", prefix + "(", prefix + "[")):
+                    return "request" + text[len(base):]
+        return None
+
     def _resolve_sym(self, name: str, scope: _PyScope | None = None) -> tuple | None:
-        if name in self.globals:
+        if name in self.globals or name in self._active_globals:
             return ("global", name)
-        if name in self.nonlocals:
-            return ("nonlocal", name)
+        if name in self.nonlocals or name in self._active_nonlocals:
+            return self.fn_scope.resolve(name) or self.fn_scope.declare(name)
         if scope is not None and scope is not self.fn_scope:
             sym = scope.resolve(name)
             if sym is not None:
@@ -884,12 +1350,11 @@ class _PyAnalyzer:
         return self.fn_scope.resolve(name)
 
     def _declare(self, name: str, scope: _PyScope | None = None) -> tuple:
-        if name in self.globals:
+        if name in self.globals or name in self._active_globals:
             self.state.sym_names.setdefault(("global", name), name)
             return ("global", name)
-        if name in self.nonlocals:
-            self.state.sym_names.setdefault(("nonlocal", name), name)
-            return ("nonlocal", name)
+        if name in self.nonlocals or name in self._active_nonlocals:
+            return self.fn_scope.resolve(name) or self.fn_scope.declare(name)
         if scope is not None and scope is not self.fn_scope:
             sym = scope.resolve(name)
             if sym is not None:
@@ -1482,7 +1947,7 @@ class _PyAnalyzer:
     def _eval_attribute(self, n: Node, scope: _PyScope) -> Val:
         obj, attr = n.child_by_field_name("object"), n.child_by_field_name("attribute")
         text = _t(n)
-        if _py_flask_prefix(text):
+        if self._flask_input(n) is not None:
             self.sources_seen.append((text, _line(n)))
             v = source_val(text, self.file, _line(n))
             self.arg_vals[n.id] = v
@@ -1533,7 +1998,7 @@ class _PyAnalyzer:
     def _eval_subscript(self, n: Node, scope: _PyScope) -> Val:
         obj = n.child_by_field_name("value") or n.child_by_field_name("object")
         text = _t(n)
-        if _py_flask_prefix(text):
+        if self._flask_input(n) is not None:
             self.sources_seen.append((text, _line(n)))
             v = source_val(text, self.file, _line(n))
             self.arg_vals[n.id] = v
@@ -1571,15 +2036,18 @@ class _PyAnalyzer:
         rv = self.eval(right, scope)
         if op_text in {"+", "%"}:
             numeric = lv.numeric and rv.numeric
-            return combine([lv, rv], self.file, _line(n),
-                           detail="numeric arithmetic" if numeric else
-                           ("string concatenation" if op_text == "+" else "string formatting"),
-                           dynamic=not numeric, numeric=numeric)
-        if op_text in {"-", "*", "/", "//", "**"}:
+            v = combine([lv, rv], self.file, _line(n),
+                        detail="numeric arithmetic" if numeric else
+                        ("string concatenation" if op_text == "+" else "string formatting"),
+                        dynamic=not numeric, numeric=numeric)
+        elif op_text in {"-", "*", "/", "//", "**"}:
             numeric = lv.numeric and rv.numeric
-            return combine([lv, rv], self.file, _line(n), detail=f"arithmetic `{op_text}`",
-                           dynamic=False, numeric=numeric)
-        return combine([lv, rv], self.file, _line(n), detail=f"operator `{op_text}`", dynamic=False)
+            v = combine([lv, rv], self.file, _line(n), detail=f"arithmetic `{op_text}`",
+                        dynamic=False, numeric=numeric)
+        else:
+            v = combine([lv, rv], self.file, _line(n), detail=f"operator `{op_text}`", dynamic=False)
+        self.arg_vals[n.id] = v
+        return v
 
     def _eval_comprehension(self, n: Node, scope: _PyScope) -> Val:
         csc = self._scope_for(n, "comprehension", scope)
@@ -1613,7 +2081,7 @@ class _PyAnalyzer:
         # Flask request input accessed through a method: request.args.get('q'), request.get_json()
         if fn is not None and (fn.type == "attribute" or fn.type == "call"):
             base_id = _py_base_ident(fn)
-            if _py_flask_prefix(fn_text) or (base_id is not None and base_id in self.req_objs):
+            if self._flask_input(fn) is not None or (base_id is not None and base_id in self.req_objs):
                 self.sources_seen.append((fn_text, _line(n)))
                 arg_vals = []
                 for a in arg_nodes:
@@ -1639,6 +2107,12 @@ class _PyAnalyzer:
                 kname = a.child_by_field_name("name")
                 nm = _t(kname) if kname is not None else None
                 val_node = a.child_by_field_name("value")
+            elif a.type == "dictionary_splat":
+                nm = "**"
+                val_node = a.named_children[0] if a.named_children else a
+            elif a.type in {"list_splat", "starred_expression"}:
+                nm = "*"
+                val_node = a.named_children[0] if a.named_children else a
             else:
                 nm = None
                 val_node = a
@@ -1691,6 +2165,10 @@ class _PyAnalyzer:
             self._record_sink(n, cls, arg_nodes)
         base = combine([*arg_vals, *([fn_obj_val] if fn_obj_val.tainted else [])], self.file, _line(n),
                        detail=f"call {fn_text[:40]}" if arg_vals else "", dynamic=any(v.dynamic for v in arg_vals))
+        if fn is not None and fn.type == "attribute" \
+                and _t(fn.child_by_field_name("attribute") or fn).endswith("format"):
+            # str.format builds a new string: a propagation (dynamic) step, not itself a vuln
+            base = Val(base.tainted, base.trace, base.steps, base.unknown, dynamic=True, numeric=False)
         if base.tainted:
             self.arg_vals[n.id] = base
             return base
@@ -1749,9 +2227,10 @@ class _PyAnalyzer:
             return Val(unknown=True)
         csc = _PyScope(fn_node.id, "function", def_scope)
         self.scopes[fn_node.id] = csc
-        locals_, _, _ = _py_collect_locals(fn_node)
+        locals_, nglob, nnonloc = _py_collect_locals(fn_node)
         for name in locals_:
-            csc.declare(name)
+            if name not in nnonloc and name not in nglob:
+                csc.declare(name)
         params = _all_param_names(fn_node)
         pos_i = 0
         for a, v in zip(arg_nodes, arg_vals):
@@ -1774,6 +2253,8 @@ class _PyAnalyzer:
             return SAFE
         self.active_nested.add(fn_node.id)
         saved_exit, self.exit_kind = self.exit_kind, None
+        saved_nonloc, saved_glob = self._active_nonlocals, self._active_globals
+        self._active_nonlocals, self._active_globals = nnonloc, nglob
         try:
             self.return_stack.append([])
             self._exec_block(body, csc)
@@ -1785,6 +2266,7 @@ class _PyAnalyzer:
                 out = join(out, r)
             return out
         finally:
+            self._active_nonlocals, self._active_globals = saved_nonloc, saved_glob
             self.exit_kind = saved_exit
             self.active_nested.discard(fn_node.id)
 
@@ -1795,7 +2277,16 @@ class _PyAnalyzer:
         if payload_node is not None:
             v = self.arg_vals.get(payload_node.id)
             if v is None:
-                v = SAFE
+                # payload is nested (e.g. the first element of a command list): use the enclosing
+                # evaluated expression, else the evaluated children
+                cur = payload_node.parent
+                while cur is not None and v is None:
+                    v = self.arg_vals.get(cur.id)
+                    cur = cur.parent
+            if v is None:
+                child_vals = [self.arg_vals[c.id] for c in _walk(payload_node) if c.id in self.arg_vals]
+                v = combine(child_vals, self.file, _line(call), dynamic=any(x.dynamic for x in child_vals)) \
+                    if child_vals else SAFE
             vals.append(v)
         payload = combine(vals, self.file, _line(call), dynamic=any(x.dynamic for x in vals)) if vals else SAFE
         dynamic = payload.dynamic
@@ -1879,6 +2370,25 @@ def _bind_py_call_args(fdef: Node, records, field_maps, call_file: str, call_lin
         name, val = rec[0], rec[1]
         is_req = bool(rec[2]) if len(rec) > 2 else False
         fmap = (field_maps or {}).get(idx)
+        if name == "**":
+            if fmap:
+                for k, fv in fmap.items():
+                    spec_k = by_name.get(k)
+                    if spec_k is not None and isinstance(spec_k["name"], str):
+                        pname = spec_k["name"]
+                        vals[pname] = _binding_val(fv, pname, call_file, call_line)
+                    elif kwargs is not None:
+                        nm = kwargs["name"]
+                        vals[nm] = join(vals.get(nm, SAFE), _binding_val(fv, nm, call_file, call_line))
+            elif kwargs is not None:
+                nm = kwargs["name"]
+                vals[nm] = join(vals.get(nm, SAFE), _binding_val(val, nm, call_file, call_line))
+            continue
+        if name == "*":
+            if varargs is not None:
+                nm = varargs["name"]
+                vals[nm] = join(vals.get(nm, SAFE), _binding_val(val, nm, call_file, call_line))
+            continue
         spec = by_name.get(name) if name is not None else (
             pos_specs[pos_i] if pos_i < len(pos_specs) else None)
         if name is None and spec is not None:
@@ -1951,8 +2461,13 @@ def _analyze_full_py(fn: Node, tainted: dict[str, str] | None = None, req_objs: 
         for s in sinks:
             s.analysis_partial = True
             s.partial_reasons = list(analyzer.partial_reasons)
+    state_fields: dict[str, dict[str, Val]] = {}
+    for (sym, prop), val in analyzer.state.fields.items():
+        base = analyzer.state.sym_names.get(sym)
+        if base:
+            state_fields.setdefault(base, {})[prop] = val
     return _PyResult(flat, sinks, analyzer.return_val, analyzer.call_sites, analyzer.call_fields,
-                     analyzer.object_fields, list(analyzer.sources_seen), info)
+                     analyzer.object_fields, list(analyzer.sources_seen), info, state_fields)
 
 
 def _analyze(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str,
@@ -2080,24 +2595,45 @@ def _py_is_sqlalchemy_text(fn: Node, repo: "_Repo | None", rel: str) -> bool:
     return False
 
 
+def _canonical_call_name(repo: "_Repo | None", rel: str, fn: Node) -> str:
+    """Call target with import aliases resolved (`import subprocess as sp; sp.run` ->
+    `subprocess.run`, `from flask import send_file as sf` -> `flask.send_file`)."""
+    if repo is not None and rel in repo.files:
+        mod, real = _origin(repo.files[rel], fn)
+        if mod and real:
+            return f"{mod}.{real}"
+    return _t(fn)
+
+
 def _classify(call: Node, repo: "_Repo | None" = None, rel: str = "") -> tuple[str, str, Node | None, str, str] | None:
     """(kind, label, payload argument, sink_confidence, rule) or None. `.text()` and SQL method
     names are gated by receiver provenance (brief §6.1): `response.text()` is not SQL;
-    `sqlalchemy.text(...)` and `cursor.execute(...)` are."""
+    `sqlalchemy.text(...)` and `cursor.execute(...)` are. Shell semantics (brief §4.6): an
+    argument vector without shell=True is not shell injection; a string command with shell
+    disabled is not passed through a shell; subprocess with shell=True is."""
     fn = call.child_by_field_name("function")
     if fn is None:
         return None
     name = _t(fn)
     first = _pos(call, 0)
-    if name in SHELL_CALLS:
-        if name.startswith("subprocess.") and first is not None and first.type == "list" \
-                and _t(_kwarg(call, "shell") or call).strip() != "True":
-            return None  # an argument list without shell=True is not a shell string
-        return "shell", name, first, "high", f"command execution API `{name}`"
-    if name in {"eval", "exec"}:
+    canon = _canonical_call_name(repo, rel, fn)
+    if canon in SHELL_CALLS:
+        if canon.startswith("subprocess."):
+            shell_node = _kwarg(call, "shell")
+            shell_on = shell_node is not None and _t(shell_node).strip() == "True"
+            if first is not None and first.type in {"list", "tuple"}:
+                if not shell_on:
+                    return None  # argument vector with shell disabled: not shell injection
+                elem = first.named_children[0] if first.named_children else first
+                return "shell", name, elem, "high", f"`{canon}` with shell=True and a command list"
+            if not shell_on:
+                return None  # string command with shell disabled is exec'd directly, not via a shell
+            return "shell", name, first, "high", f"`{canon}` with shell=True"
+        return "shell", name, first, "high", f"command execution API `{canon}`"
+    if canon in {"eval", "exec"} or name in {"eval", "exec"}:
         return "eval", name, first, "high", "dynamic code evaluation"
-    if name in PATH_CALLS or name.split(".")[-1] in {"FileResponse", "send_file"}:
-        return "path", name, first or _kwarg(call, "path"), "medium", f"filesystem/path API `{name}`"
+    if canon in PATH_CALLS or canon.split(".")[-1] in {"FileResponse", "send_file"}:
+        return "path", name, first or _kwarg(call, "path"), "medium", f"filesystem/path API `{canon}`"
     if _py_is_sqlalchemy_text(fn, repo, rel) and first is not None:
         return "sql", name, first, "high", "sqlalchemy.text() constructs SQL query text"
     if fn.type == "attribute" and _t(fn.child_by_field_name("attribute")) in SQL_METHODS:
@@ -2133,11 +2669,105 @@ class PyRoute(NamedTuple):
     line: int
 
 
+def _route_methods(repo: _Repo, rel: str, call: Node, default=("GET",)) -> list[str]:
+    node = _kwarg(call, "methods")
+    if node is None:
+        return list(default)
+    vals: list[str] = []
+    if node.type in {"list", "tuple", "set"}:
+        for m in node.named_children:
+            s = repo.string(rel, m) or _str(m)
+            if s:
+                vals.append(s.upper())
+    else:
+        s = repo.string(rel, node) or _str(node)
+        if s:
+            vals.append(s.upper())
+    return vals or list(default)
+
+
+def _resolve_view_func(repo: _Repo, rel: str, node: Node | None) -> tuple[str, Node, str] | None:
+    """(file, function/lambda node, label) for an endpoint/view expression."""
+    if node is None:
+        return None
+    if node.type == "lambda":
+        return rel, node, "<lambda>"
+    if node.type in {"identifier", "attribute"}:
+        hit = repo.resolve_symbol(rel, node)
+        if hit is not None and hit[1].type in {"function_definition", "lambda"}:
+            return hit
+    return None
+
+
+def _resolve_class(repo: _Repo, rel: str, node: Node | None) -> tuple[str, Node, str] | None:
+    node = _unwrap_type_node(node)
+    if node is None:
+        return None
+    if node.type == "call":
+        node = node.child_by_field_name("function")
+    if node is None:
+        return None
+    hit = repo.resolve_symbol(rel, node)
+    if hit is not None and hit[1].type == "class_definition":
+        return hit
+    f = repo.files[rel]
+    if node.type == "identifier":
+        name = _t(node)
+        if name in f.classes:
+            return rel, f.classes[name], name
+        if name in f.from_names:
+            mod, real = f.from_names[name]
+            target = repo.module_file(mod)
+            if target and real in repo.files[target].classes:
+                return target, repo.files[target].classes[real], name
+    return None
+
+
+def _flask_class_view(repo: _Repo, rel: str, node: Node | None, depth: int = 0) -> tuple[str, Node, str] | None:
+    """Resolve `MyView.as_view('name')` (directly or through an assignment alias) to its class."""
+    if node is None or depth > 4:
+        return None
+    if node.type == "call":
+        fn = node.child_by_field_name("function")
+        if fn is not None and fn.type == "attribute" \
+                and _t(fn.child_by_field_name("attribute")) == "as_view":
+            return _resolve_class(repo, rel, fn.child_by_field_name("object"))
+        return None
+    if node.type == "identifier":
+        name = _t(node)
+        for n in _walk(repo.files[rel].root):
+            if n.type == "assignment":
+                left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+                if left is not None and left.type == "identifier" and _t(left) == name and right is not None:
+                    hit = _flask_class_view(repo, rel, right, depth + 1)
+                    if hit is not None:
+                        return hit
+    return None
+
+
+def _class_view_methods(cls: Node) -> list[tuple[str, Node]]:
+    body = cls.child_by_field_name("body")
+    out: list[tuple[str, Node]] = []
+    for c in (body.named_children if body is not None else []):
+        fn = c
+        if c.type == "decorated_definition":
+            fn = c.child_by_field_name("definition")
+        if fn is None or fn.type != "function_definition":
+            continue
+        nm = fn.child_by_field_name("name")
+        if nm is not None and _t(nm) in ROUTE_METHODS:
+            out.append((_t(nm).upper(), fn))
+    return out
+
+
 def _iter_routes(repo: _Repo):
-    """Yield (rel, fn, kind, path, full_path, methods) for every decorated route on a known app,
-    router or blueprint (safe ones included: the exploit context lists them all)."""
+    """Yield (rel, fn, kind, path, full_path, methods, route_deps, dynamic_path) for every route
+    on a known app/router/blueprint: decorators (incl. WebSocket), `add_api_route`,
+    `add_url_rule`, Flask `MethodView.as_view`, blueprints, app factories and include_router /
+    register_blueprint prefixes and dependencies."""
     mounts = repo.mounts()
     for rel, f in repo.files.items():
+        # --- decorator routes ---
         for n in _walk(f.root):
             if n.type != "decorated_definition":
                 continue
@@ -2153,19 +2783,83 @@ def _iter_routes(repo: _Repo):
                     continue
                 verb = _t(target.child_by_field_name("attribute"))
                 obj = repo.obj(rel, target.child_by_field_name("object"))
-                if obj is None or (verb not in ROUTE_METHODS and verb != "route"):
+                if obj is None or (verb not in ROUTE_METHODS and verb not in {"route", "websocket"}):
                     continue
                 kind = repo.files[obj[0]].objs[obj[1]][0]
-                path = _str(_pos(call, 0)) or _str(_kwarg(call, "path")) or "<dynamic>"
+                path_node = _pos(call, 0) or _kwarg(call, "path")
+                path_s = repo.string(rel, path_node) or _str(path_node)
+                dynamic = path_s is None
+                path = path_s or "<dynamic>"
                 if verb == "route":
-                    methods_node = _kwarg(call, "methods")
-                    methods = [_str(m) for m in methods_node.named_children] if methods_node is not None \
-                        and methods_node.type == "list" else ["GET"]
-                    methods = [m.upper() for m in methods if m]
+                    methods = _route_methods(repo, rel, call, ("GET",))
+                elif verb == "websocket":
+                    methods = ["WEBSOCKET"]
                 else:
                     methods = [verb.upper()]
+                deps = _dep_list(f, _kwarg(call, "dependencies")) + [
+                    d for _df, d in repo.obj_dependencies(obj, mounts)]
                 for prefix in repo.full_prefixes(obj, mounts):
-                    yield rel, fn, kind, path, _join(prefix, path), methods
+                    yield rel, fn, kind, path, _join(prefix, path), methods, deps, dynamic
+        # --- explicit registrations: add_api_route / add_url_rule ---
+        for n in _walk(f.root):
+            if n.type != "call":
+                continue
+            fn_node = n.child_by_field_name("function")
+            if fn_node is None or fn_node.type != "attribute":
+                continue
+            method = _t(fn_node.child_by_field_name("attribute"))
+            if method not in {"add_api_route", "add_url_rule"}:
+                continue
+            obj = repo.obj(rel, fn_node.child_by_field_name("object"))
+            if obj is None:
+                continue
+            kind = repo.files[obj[0]].objs[obj[1]][0]
+            if method == "add_api_route" and kind not in {"fastapi", "router"}:
+                continue
+            if method == "add_url_rule" and kind not in {"flask", "blueprint"}:
+                continue
+            path_node = _pos(n, 0) or _kwarg(n, "path") or _kwarg(n, "rule")
+            path_s = repo.string(rel, path_node) or _str(path_node)
+            dynamic = path_s is None
+            path = path_s or "<dynamic>"
+            if method == "add_api_route":
+                endpoint = _pos(n, 1) or _kwarg(n, "endpoint")
+                resolved = _resolve_view_func(repo, rel, endpoint)
+                if resolved is None:
+                    continue
+                hrel, hfn, _label = resolved
+                methods = _route_methods(repo, rel, n, ("GET",))
+                deps = _dep_list(f, _kwarg(n, "dependencies")) + [
+                    d for _df, d in repo.obj_dependencies(obj, mounts)]
+                for prefix in repo.full_prefixes(obj, mounts):
+                    yield hrel, hfn, kind, path, _join(prefix, path), methods, deps, dynamic
+            else:  # add_url_rule
+                view_node = _kwarg(n, "view_func") or _pos(n, 2)
+                if view_node is None:
+                    endpoint = _kwarg(n, "endpoint") or _pos(n, 1)
+                    if endpoint is not None and endpoint.type == "identifier":
+                        view_node = endpoint
+                if view_node is None:
+                    continue
+                cls_hit = _flask_class_view(repo, rel, view_node)
+                if cls_hit is not None:
+                    crel, cls, _clabel = cls_hit
+                    methods_req = _kwarg(n, "methods")
+                    defined = _class_view_methods(cls)
+                    if methods_req is not None:
+                        wanted = _route_methods(repo, rel, n, ())
+                        defined = [(m, fn) for m, fn in defined if m in wanted]
+                    for m, mfn in defined:
+                        for prefix in repo.full_prefixes(obj, mounts):
+                            yield crel, mfn, kind, path, _join(prefix, path), [m], [], dynamic
+                    continue
+                resolved = _resolve_view_func(repo, rel, view_node)
+                if resolved is None:
+                    continue
+                hrel, hfn, _label = resolved
+                methods = _route_methods(repo, rel, n, ("GET",))
+                for prefix in repo.full_prefixes(obj, mounts):
+                    yield hrel, hfn, kind, path, _join(prefix, path), methods, [], dynamic
 
 
 def map_python(sources: dict[str, bytes], stats: dict | None = None) -> list:
@@ -2176,19 +2870,21 @@ def map_python(sources: dict[str, bytes], stats: dict | None = None) -> list:
     stats["nodes_visited"] = stats.get("nodes_visited", 0) + sum(
         sum(1 for _ in _walk(f.root)) for f in repo.files.values())
     paths: list = []
-    for rel, fn, kind, path, full, methods in _iter_routes(repo):
+    for rel, fn, kind, path, full, methods, deps, dynamic in _iter_routes(repo):
         stats["routes"] = stats.get("routes", 0) + 1
-        paths += _paths_for(repo, rel, fn, kind, path, full, methods, Path_, Source, stats)
+        paths += _paths_for(repo, rel, fn, kind, path, full, methods, Path_, Source, stats, deps, dynamic)
     return paths
 
 
 def python_routes(sources: dict[str, bytes]) -> list[PyRoute]:
-    """Every route FastAPI/Flask decorators register, with its full path, for the exploit context."""
+    """Every route FastAPI/Flask registers (decorators, add_api_route, add_url_rule, class views),
+    with its full path, for the exploit context."""
     repo = _Repo(sources)
-    return [PyRoute(m, full, rel, _line(fn)) for rel, fn, _, _, full, methods in _iter_routes(repo) for m in methods]
+    return [PyRoute(m, full, rel, _line(fn))
+            for rel, fn, _k, _p, full, methods, _d, _dyn in _iter_routes(repo) for m in methods]
 
 
-def _py_dimensions(sink, via: str, safe_fields: bool) -> dict:
+def _py_dimensions(sink, via: str, safe_fields: bool, dynamic_path: bool = False) -> dict:
     certainty = sink.taint_certainty or ("tainted" if sink.tainted else "untainted")
     mit = mitigation_confidence(sink.kind, sink.dynamic, sink.tainted, certainty, safe_fields)
     mitigations: list[dict] = []
@@ -2197,8 +2893,8 @@ def _py_dimensions(sink, via: str, safe_fields: bool) -> dict:
                             "detail": "SQL text is a literal; values are bound separately as parameters"})
     partial = bool(getattr(sink, "analysis_partial", False))
     return {
-        "discovery_confidence": "high",
-        "flow_confidence": flow_confidence(sink.tainted, certainty, bool(via) or partial, True),
+        "discovery_confidence": "low" if dynamic_path else "high",
+        "flow_confidence": flow_confidence(sink.tainted, certainty, bool(via) or partial, not dynamic_path),
         "sink_confidence": sink.sink_confidence or "medium",
         "mitigation_confidence": mit,
         "mitigations": mitigations,
@@ -2209,29 +2905,64 @@ def _py_dimensions(sink, via: str, safe_fields: bool) -> dict:
 
 
 def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str, methods: list[str],
-               Path_, Source, stats: dict | None = None) -> list:
+               Path_, Source, stats: dict | None = None, route_deps: list | None = None,
+               dynamic_path: bool = False) -> list:
     stats = stats if stats is not None else {}
-    inputs, req_objs = _handler_inputs(fn, rel, kind, path)
-    if not inputs and not req_objs and not any(p in _t(fn) for p in FLASK_INPUT):
-        return []  # no request input can reach this handler; nothing to analyze
-    hres = _analyze_full_py(fn, inputs, req_objs, rel, repo=repo, rel=rel)
+    f = repo.files[rel]
+    hparams = _analyze_params_for_function(repo, rel, fn, kind, path)
+    hres = _analyze_full_py(fn, req_objs=hparams["req_objs"], where=rel, repo=repo, rel=rel,
+                            initial_vals=hparams["initial_vals"], initial_fields=hparams["initial_fields"])
     _merge_analysis_info(stats, hres.info)
     stats["handlers_analysed"] = stats.get("handlers_analysed", 0) + 1
     seen_sources, sinks = hres.sources_seen, hres.sinks
-    sources = [Source(label.split(" (")[0], _line(fn)) for label in inputs.values()]
-    if req_objs or any(_expr_taint(c, {}, set(), rel) for c in _body_walk(fn) if c.type in {"attribute", "call"}):
-        sources += [Source(f"{name} (request)", _line(fn)) for name in sorted(req_objs)]
-        if kind in {"flask", "blueprint"}:
-            sources += [Source(p, _line(fn)) for p in FLASK_INPUT if p in _t(fn)]
+    deps = list(hparams["deps"])
+    dep_sinks = list(hparams["dep_sinks"])
+    # route-level / app-level / router-level dependencies (no parameter binding, still analysed)
+    for dep_call in route_deps or []:
+        dep_kind = _fastapi_dep_kind(f, dep_call) or "Depends"
+        args = dep_call.child_by_field_name("arguments")
+        target = args.named_children[0] if args is not None and args.named_children else None
+        name_hint = _t(target) if target is not None else "unresolved"
+        dinfo = repo.analyze_dependency(rel, target, name_hint, security=dep_kind == "Security")
+        desc = {"parameter": None, "scope": "route", "dependency": dinfo["name"], "kind": dinfo["kind"],
+                "resolved": dinfo["resolved"], "security": dep_kind == "Security"}
+        if dinfo.get("reason"):
+            desc["reason"] = dinfo["reason"]
+        if not any(d.get("dependency") == desc["dependency"] and d.get("kind") == desc["kind"]
+                   and d.get("parameter") == desc["parameter"] for d in deps):
+            deps.append(desc)
+        dep_sinks.extend(dinfo.get("sinks", []))
+    # one path per dependency sink (the same dependency can be registered at several levels)
+    uniq: dict = {}
+    for lbl, sfile, s, src in dep_sinks:
+        uniq.setdefault((sfile, s.kind, s.line, lbl), (lbl, sfile, s, src))
+    dep_sinks = list(uniq.values())
+    sources = [Source(label.split(" (")[0], _line(fn)) for label in hparams["tainted"].values()]
     known_sources = {s.expr for s in sources}
+    for expr, line in hparams["sources"]:
+        key = expr.split(" (")[0]
+        if key not in known_sources:
+            known_sources.add(key)
+            sources.append(Source(key, line or _line(fn)))
+    for name in sorted(hparams["req_objs"]):
+        key = f"{name} (request)"
+        if key not in known_sources:
+            known_sources.add(key)
+            sources.append(Source(key, _line(fn)))
     for expr, line in seen_sources:
-        if expr not in known_sources:
-            known_sources.add(expr)
-            sources.append(Source(expr, line))
+        key = expr.split(" (")[0]
+        if key not in known_sources:
+            known_sources.add(key)
+            sources.append(Source(key, line))
+    if not sources and dep_sinks:
+        for _lbl, _sf, s, _src in dep_sinks[:1]:
+            sources.append(Source(s.trace.split(" (")[0] if s.trace else "dependency", s.line))
     if not sources:
         return []
     snippet = _t(fn)
     candidates = [("", rel, s, snippet) for s in sinks]
+    for lbl, sfile, s, dep_src in dep_sinks:
+        candidates.append((lbl, sfile, s, dep_src))
     hop_out, truncated = _trace_hops_py(repo, rel, fn, hres, stats)
     if truncated:
         reason = f"call chain truncated (MAX_HOPS={MAX_HOPS} / call budget); deeper calls were not analysed"
@@ -2250,12 +2981,15 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
                 s.analysis_partial = True
             if reason not in s.partial_reasons:
                 s.partial_reasons.append(reason)
+    unres = ["dynamic route path (not a literal)"] if dynamic_path else []
     out = []
     for method in methods:
         for i, (via, sfile, s, snip) in enumerate(candidates):
             out.append(Path_(id=f"{method} {full}:{sfile}:{s.line}:{i}", file=rel, route=full, method=method,
                              handler_line=_line(fn), sources=sources, sink=s, route_file=rel, via=via,
-                             snippet=snip, lang="python", **_py_dimensions(s, via, False)))
+                             snippet=snip, lang="python", unresolved=list(unres), dependencies=list(deps),
+                             confidence="low" if dynamic_path else "high",
+                             **_py_dimensions(s, via, False, dynamic_path)))
     return out
 
 

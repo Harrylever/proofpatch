@@ -87,6 +87,7 @@ def build_facts(result: dict) -> dict:
                  "exploitable": f["exploitable"], "reason": f["reason"],
                  "confidence": _confidence(p), "unresolved": p.get("unresolved") or [],
                  "partial_reasons": p.get("partial_reasons") or [],
+                 "dependencies": p.get("dependencies") or [],
                  "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or ""}
         if p["id"] == proven_id:
             continue
@@ -109,6 +110,7 @@ def build_facts(result: dict) -> dict:
             "judge": (hit.get("judge") or {}).get("reason"), "patch": None,
             "confidence": _confidence(p), "unresolved": p.get("unresolved") or [],
             "partial_reasons": p.get("partial_reasons") or [],
+            "dependencies": p.get("dependencies") or [],
             "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or "",
         }
         pt = ex.get("patch")
@@ -283,6 +285,10 @@ def to_markdown(report: dict) -> str:
             out.append(f"- **Not shown to the analysis:** {', '.join(pf['unresolved'])}")
         if pf.get("partial_reasons"):
             out.append(f"- **Partially analysed:** {'; '.join(pf['partial_reasons'])}")
+        if pf.get("dependencies"):
+            out.append("- **Dependencies:** " + "; ".join(
+                f"{d.get('dependency')} ({d.get('kind')}"
+                + ("" if d.get("resolved", True) else ", unresolved") + ")" for d in pf["dependencies"]))
         out += ["", "### What was wrong", "", prose["what_was_wrong"], "",
                 "### How it was proven", "", prose["how_it_was_proven"], "",
                 f"Proof: **{pf['proof']}**"
@@ -322,7 +328,10 @@ def to_markdown(report: dict) -> str:
             cls = o["tags"]["title"] if o["tags"] else o["kind"]
             dims = o.get("confidence") or {}
             conf = ", ".join(f"{k.replace('_confidence', '')} {v}" for k, v in dims.items()) or "-"
-            unknown = "; ".join(list(o.get("unresolved") or []) + list(o.get("partial_reasons") or [])) or "-"
+            unknown = "; ".join(list(o.get("unresolved") or []) + list(o.get("partial_reasons") or [])
+                                + [f"dep {d.get('dependency')}: {d.get('kind')}"
+                                   + ("" if d.get("resolved", True) else " (unresolved)")
+                                   for d in (o.get("dependencies") or [])]) or "-"
             out.append(f"| `{o['route']}` | `{o['where']}` | {cls} | {tag} | {o['score']}/10 | {o['status']} "
                        f"| {conf} | {unknown} |")
         out.append("")

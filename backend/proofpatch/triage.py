@@ -44,6 +44,13 @@ def _prompt(p: Path_) -> str:
                         + ("; ".join(partial_reasons) if partial_reasons else "convergence budget reached"))
     for m in getattr(p, "mitigations", None) or []:
         evidence.append(f"- control fact: {m.get('kind')} (confidence {m.get('confidence')}): {m.get('detail', '')}")
+    deps = getattr(p, "dependencies", None) or []
+    if deps:
+        evidence.append("- FastAPI dependencies (facts, not sanitization): " + "; ".join(
+            f"{d.get('dependency')} -> {d.get('kind')}"
+            + ("" if d.get("resolved", True) else " (unresolved)")
+            + (f" for parameter {d.get('parameter')}" if d.get("parameter") else " (route-level)")
+            for d in deps))
     rendered = render_provenance(steps, max_chars=PROVENANCE_BUDGET)
     if rendered:
         evidence.append("Provenance steps:")

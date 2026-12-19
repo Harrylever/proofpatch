@@ -117,6 +117,7 @@ class Path_:
     provenance: list = field(default_factory=list)   # same structured steps as sink.provenance
     analysis_partial: bool = False                   # analysis incomplete (budget / non-convergence)
     partial_reasons: list = field(default_factory=list)
+    dependencies: list = field(default_factory=list)  # FastAPI Depends/Security facts (Task 9)
 
     def to_dict(self) -> dict:
         return asdict(self)

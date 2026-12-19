@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1, 7 and 8). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
+  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1, 7, 8 and 9). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
   "cases": [
     {
       "id": "js-stale-taint-killed",
@@ -1543,6 +1543,242 @@
       ],
       "status": "fails-before",
       "notes": "Task 8: Python class method hop"
+    },
+    {
+      "id": "py-flask-request-alias",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "app.py": "import sqlite3\nfrom flask import Flask, request as req\napp = Flask(__name__)\ndb = sqlite3.connect(':memory:')\n\n@app.get('/search')\ndef search():\n    q = req.args.get('q')\n    db.execute('SELECT ' + q)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /search",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: Flask request import alias"
+    },
+    {
+      "id": "py-flask-lookalike-request-safe",
+      "framework": "flask",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "app.py": "import sqlite3\nfrom flask import Flask\napp = Flask(__name__)\ndb = sqlite3.connect(':memory:')\nclass Fake:\n    args = {'q': 'safe'}\n@app.get('/search')\ndef search():\n    request = Fake()\n    db.execute('SELECT ' + request.args.get('q'))\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 9: a lookalike named request is not Flask input"
+    },
+    {
+      "id": "py-flask-add-url-rule",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "app.py": "import sqlite3\nfrom flask import Flask, request\napp = Flask(__name__)\ndb = sqlite3.connect(':memory:')\ndef search():\n    db.execute('SELECT ' + request.args.get('q'))\napp.add_url_rule('/s', 'search', search, methods=['GET', 'POST'])\n"
+      },
+      "expected": [
+        {
+          "route": "GET /s",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "POST /s",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: Flask add_url_rule with multiple methods"
+    },
+    {
+      "id": "py-flask-methodview",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "app.py": "import sqlite3\nfrom flask import Flask, request\nfrom flask.views import MethodView\napp = Flask(__name__)\ndb = sqlite3.connect(':memory:')\nclass ItemView(MethodView):\n    def get(self):\n        db.execute('SELECT ' + request.args.get('q'))\n    def post(self):\n        db.execute('SELECT ' + request.form.get('q'))\napp.add_url_rule('/items', view_func=ItemView.as_view('items'))\n"
+      },
+      "expected": [
+        {
+          "route": "GET /items",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "POST /items",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: Flask MethodView.as_view"
+    },
+    {
+      "id": "py-flask-app-factory",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "app.py": "import sqlite3\nfrom flask import Flask, request\ndef create_app():\n    app = Flask(__name__)\n    db = sqlite3.connect(':memory:')\n    @app.get('/x')\n    def x():\n        db.execute('SELECT ' + request.args.get('q'))\n    return app\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: Flask app factory"
+    },
+    {
+      "id": "py-fastapi-annotated-depends",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom typing import Annotated\nfrom fastapi import FastAPI, Depends, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef get_filter(request: Request):\n    return request.query_params.get('q')\n@app.get('/x')\ndef x(q: Annotated[str, Depends(get_filter)]):\n    conn.execute('SELECT ' + q)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: Annotated[..., Depends(...)] request-derived return"
+    },
+    {
+      "id": "py-fastapi-unresolved-dependency",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "ambiguous",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Depends\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n@app.get('/x')\ndef x(q = Depends(external_filter)):\n    conn.execute('SELECT ' + q)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false,
+          "certainty": "unknown"
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: unresolved dependency preserved as unknown"
+    },
+    {
+      "id": "py-fastapi-add-api-route",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, APIRouter\napp = FastAPI()\nrouter = APIRouter(prefix='/r')\nconn = sqlite3.connect(':memory:')\ndef search(q: str):\n    conn.execute('SELECT ' + q)\nrouter.add_api_route('/s', search, methods=['GET', 'POST'])\napp.include_router(router, prefix='/api')\n"
+      },
+      "expected": [
+        {
+          "route": "GET /api/r/s",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "POST /api/r/s",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: FastAPI add_api_route + include_router prefix"
+    },
+    {
+      "id": "py-fastapi-websocket",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, WebSocket\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n@app.websocket('/ws')\nasync def ws(websocket: WebSocket):\n    data = await websocket.receive_text()\n    conn.execute('SELECT ' + data)\n"
+      },
+      "expected": [
+        {
+          "route": "WEBSOCKET /ws",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: WebSocket route"
+    },
+    {
+      "id": "py-formatting-dynamic",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n@app.get('/f')\ndef f(request: Request):\n    q = request.args.get('q')\n    conn.execute(f'SELECT {q}')\n    conn.execute('SELECT %s' % q)\n    conn.execute('SELECT {}'.format(q))\n"
+      },
+      "expected": [
+        {
+          "route": "GET /f",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "GET /f",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "GET /f",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": "Task 9: f-string, % and .format propagate and are dynamic"
+    },
+    {
+      "id": "py-kwargs-unpack",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\ndef helper(**kw):\n    conn.execute('SELECT ' + kw['q'])\n@app.get('/x')\ndef x(request: Request):\n    helper(**{'q': request.args.get('q')})\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: **kwargs unpacking"
+    },
+    {
+      "id": "py-shell-import-alias",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "from subprocess import run as run_cmd\nfrom fastapi import FastAPI, Request\napp = FastAPI()\n@app.get('/x')\ndef x(request: Request):\n    q = request.args.get('q')\n    run_cmd('ping ' + q, shell=True)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "shell",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 9: shell import alias with shell=True"
     }
   ]
 }
