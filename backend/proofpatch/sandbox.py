@@ -366,8 +366,10 @@ def python_spec(root: Path) -> TargetSpec:
             raise SandboxError("could not find manage.py for this Django project to start")
         port = _guess_python_port(root, framework)
         return TargetSpec(label=_py_label(root) or root.name, port=port,
+                          # (DJANGO_SETTINGS_MODULE=pp_settings is set by the generated Dockerfile, the
+                          # only image that has the wrapper; a repo's own Dockerfile keeps its settings)
                           env={"PORT": str(port), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
-                               "HOME": "/tmp", "DJANGO_SETTINGS_MODULE": "pp_settings"},
+                               "HOME": "/tmp"},
                           notes="The app is a Python Django app.", lang="python")
     if python_entry(root, framework) is None:
         example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
@@ -433,8 +435,9 @@ def _django_dockerfile(root: Path) -> str:
     # container's writable /tmp (the root filesystem is read-only) and accept the sandbox host name.
     wrapper = [
         f"from {settings} import *",
-        ('DATABASES = {**DATABASES, "default": {**DATABASES.get("default", {}), '
-         '"ENGINE": "django.db.backends.sqlite3", "NAME": "/tmp/db.sqlite3"}}'),
+        # a fresh SQLite entry: OPTIONS of the old backend (`sslmode`) would make SQLite fail
+        ('DATABASES = {**globals().get("DATABASES", {}), '
+         '"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "/tmp/db.sqlite3"}}'),
         'ALLOWED_HOSTS = ["*"]',
         "DEBUG = False",
         'SECRET_KEY = globals().get("SECRET_KEY") or "proofpatch-sandbox-only-key"',
@@ -520,11 +523,12 @@ def php_spec(root: Path) -> TargetSpec:
         port = int(m.group(1))
     workdir = _php_workdir(root)
     # Laravel writes compiled views, cache, sessions and logs under storage/; the app container's
-    # root filesystem is read-only, so those directories are tmpfs mounts owned by nobody.
+    # root filesystem is read-only, so those directories are tmpfs mounts owned by nobody. Sessions
+    # use the file driver there, so a login or CSRF token carries over between proof requests.
     tmpfs = [f"{workdir}/storage/framework/{d}:uid=65534,gid=65534" for d in ("views", "cache", "sessions")]
     tmpfs += [f"{workdir}/storage/logs:uid=65534,gid=65534", f"{workdir}/bootstrap/cache:uid=65534,gid=65534"]
     env = {"APP_ENV": "production", "APP_DEBUG": "false", "APP_KEY": PHP_SANDBOX_APP_KEY,
-           "DB_CONNECTION": "sqlite", "DB_DATABASE": "/tmp/database.sqlite", "SESSION_DRIVER": "array",
+           "DB_CONNECTION": "sqlite", "DB_DATABASE": "/tmp/database.sqlite", "SESSION_DRIVER": "file",
            "CACHE_STORE": "array", "QUEUE_CONNECTION": "sync", "LOG_CHANNEL": "stderr", "HOME": "/tmp"}
     return TargetSpec(label=_php_label(root) or root.name, port=port, env=env, tmpfs=tmpfs,
                       notes="The app is a PHP Laravel app (routes in routes/api.php are under /api).",
@@ -544,16 +548,19 @@ def _php_dockerfile(root: Path) -> str:
     rel = posixpath.relpath(_php_workdir(root), "/app")
     prefix = "" if rel in ("", ".") else f"/{rel}"
     port = PHP_DEFAULT_PORT
+    app = root / rel if prefix else root  # the directory holding artisan (and its composer.json)
     lines = [f"FROM {PHP_IMAGE}", "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
              "ENV COMPOSER_ALLOW_SUPERUSER=1 HOME=/tmp",
              "RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*",
              f"WORKDIR /app{prefix}"]
-    if (root / "composer.json").is_file():
-        lines += ["COPY composer.json ./",
+    if (app / "composer.json").is_file():
+        manifests = [m for m in ("composer.json", "composer.lock") if (app / m).is_file()]
+        lines += [f"COPY {' '.join(f'{rel}/{m}' if prefix else m for m in manifests)} ./",
                   "RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts"]
-        lines += ["COPY . .", "RUN composer dump-autoload --optimize --no-interaction"]
+        # the whole repo at /app, so WORKDIR (/app/<dir with artisan>) is the app itself
+        lines += ["COPY . /app", "RUN composer dump-autoload --optimize --no-interaction"]
     else:
-        lines += ["COPY . ."]
+        lines += ["COPY . /app"]
     cmd = ["sh", "-c", f"php artisan migrate --force --no-interaction && exec php artisan serve --host=0.0.0.0 --port={port}"]
     lines += ["USER 65534:65534", f"EXPOSE {port}", "CMD " + json.dumps(cmd)]
     return "\n".join(lines) + "\n"
@@ -578,19 +585,19 @@ def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
                    "password=User1_123 (log in with POST /login as a form, which sets a session cookie "
                    "and redirects to /dashboard). Forms are urlencoded. Cookies carry over between steps."),
         )
-    if "next" in deps:
-        port = _guess_port(root)
-        return TargetSpec(
-            label=pkg.get("name") or root.name, port=port,
-            env={"PORT": str(port), "NODE_ENV": "production", "NEXT_TELEMETRY_DISABLED": "1"},
-            tmpfs=["/app/.next/cache:uid=1000,gid=1000"],  # next start writes its image cache here
-            notes=("The app is a Next.js app: App Router handlers live in app/**/route.ts, Pages API routes "
-                   "in pages/api/**; JSON bodies are read with request.json(), query values with "
-                   "request.nextUrl.searchParams."))
     services, env = [], {}
     if "mongodb" in deps or "mongoose" in deps:
         services.append(MONGO)
         env = {k: "mongodb://mongo:27017/app" for k in ("MONGODB_URI", "MONGO_URL", "MONGO_URI", "DATABASE_URL")}
+    if "next" in deps:
+        port = _guess_port(root)
+        return TargetSpec(
+            label=pkg.get("name") or root.name, port=port, services=services,
+            env={**env, "PORT": str(port), "NODE_ENV": "production", "NEXT_TELEMETRY_DISABLED": "1"},
+            tmpfs=["/app/.next/cache:uid=1000,gid=1000"],  # next start writes its image cache here
+            notes=("The app is a Next.js app: App Router handlers live in app/**/route.ts, Pages API routes "
+                   "in pages/api/**; JSON bodies are read with request.json(), query values with "
+                   "request.nextUrl.searchParams."))
     port = _guess_port(root)
     env.setdefault("PORT", str(port))  # apps that read process.env.PORT listen where the probe looks
     return TargetSpec(label=pkg.get("name") or root.name, port=port, env=env, services=services,
@@ -678,8 +685,11 @@ class Sandbox:
         if pre:  # prepared target: no step of the repo's own Dockerfile runs
             df = self.src.parent / f"{self.src.name}.proofpatch.Dockerfile"
             chown = pre.get("chown") or f"{pre['user']}:{pre['user']}"
+            # a compiled target (Next.js) rebuilds from the copied source, so a patch takes effect;
+            # the command is ours (targets.py), not the repo's, and the build has no network
+            compile_ = f"RUN {pre['compile']}\n" if pre.get("compile") else ""
             df.write_text(f"FROM {pre['image']}\nCOPY --chown={chown} . {pre['workdir']}\n"
-                          f"USER {pre['user']}\n")
+                          f"USER {pre['user']}\n{compile_}")
             args = ["build", "-q", "--network", "none", "-f", str(df), "-t", self.image, str(self.src)]
         elif OFFLINE_BUILD and not self.env:  # a throwaway remote sandbox may build anything
             raise SandboxError("this worker only builds prepared targets (see scripts/public_prepare.sh)")

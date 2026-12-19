@@ -549,6 +549,10 @@ def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> lis
                     break
             if is_next_file(rel) and _base_ident(n) in _next_params(handler):
                 seen.setdefault(t, Source(t, _line(n)))
+        elif n.type == "call_expression" and is_next_file(rel):  # `await request.json()`
+            fn = n.child_by_field_name("function")
+            if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
+                seen.setdefault(f"{_text(fn)}()", Source(f"{_text(fn)}()", _line(n)))
     for _, label, line, _ in _nest_param_inputs(handler, ri, rel):
         seen.setdefault(label, Source(label, line))
     if is_next_file(rel):

@@ -164,6 +164,10 @@ class _Repo:
                     found.setdefault(_t(left), set()).add(val)
             self.file_consts[rel] = local
         self.consts = {k: next(iter(v)) for k, v in found.items() if len(v) == 1}  # unambiguous fallback
+        # directories a Django project runs from (`backend/manage.py`): its modules import as
+        # `users.urls`, not `backend.users.urls`
+        self.roots = sorted({rel.rsplit("/", 1)[0] + "/" for rel in self.files
+                             if rel.endswith("/manage.py")}, key=len)
 
     def _const_in(self, dotted: str, name: str) -> str | None:
         target = self.module_file(dotted)
@@ -203,9 +207,10 @@ class _Repo:
 
     def module_file(self, dotted: str) -> str | None:
         path = dotted.replace(".", "/")
-        for cand in (f"{path}.py", f"{path}/__init__.py"):
-            if cand in self.files:
-                return cand
+        for root in ["", *self.roots]:
+            for cand in (f"{root}{path}.py", f"{root}{path}/__init__.py"):
+                if cand in self.files:
+                    return cand
         return None
 
     def obj(self, rel: str, expr: Node) -> tuple[str, str] | None:
@@ -321,6 +326,8 @@ def _handler_inputs(fn: Node, rel: str, framework: str, path: str) -> tuple[dict
     view = _flask_view_args(path) if framework in {"flask", "blueprint", "django"} else {}
     for name, typ, default, node in _params(fn):
         if name in {"self", "cls"}:
+            if framework == "django" and name == "self":
+                req_objs.add("self.request")  # a class-based view: Django sets self.request
             continue
         if framework == "django":
             short = typ.split(".")[-1] if typ else None
@@ -362,6 +369,8 @@ def _expr_taint(n: Node | None, tainted: dict[str, str], req_objs: set[str], whe
                     return f"{p} ({where}:{_line(cur)})"
             base = cur
             while base.type in {"attribute", "call", "subscript", "await"}:
+                if base.type == "attribute" and _t(base) in req_objs:  # `self.request.GET[...]`
+                    return f"{text.split('(')[0]} ({where}:{_line(cur)})"
                 nxt = (base.child_by_field_name("object") or base.child_by_field_name("function")
                        or base.child_by_field_name("value")
                        or (base.named_children[0] if base.named_children else None))
@@ -446,8 +455,22 @@ def _classify(call: Node) -> tuple[str, str, Node | None] | None:
         return "sql", "RawSQL", first
     if fn.type == "attribute" and _t(fn.child_by_field_name("attribute")) in SQL_METHODS:
         label = name if len(name) < 40 else _t(fn.child_by_field_name("attribute"))
-        return "sql", label, first if first is not None else _kwarg(call, "where")  # QuerySet.extra(where=[...])
+        return "sql", label, first
     return None
+
+
+# QuerySet.extra(select, where, params, tables, order_by, select_params): the raw SQL arguments, by
+# position and keyword. `params` and `select_params` are bound values, never raw SQL.
+EXTRA_SQL_ARGS = (("select", 0), ("where", 1), ("tables", 3), ("order_by", 4))
+
+
+def _extra_sql_args(call: Node) -> list[Node]:
+    out = []
+    for kw, i in EXTRA_SQL_ARGS:
+        node = _kwarg(call, kw) or _pos(call, i)
+        if node is not None:
+            out.append(node)
+    return out
 
 
 def _sinks(fn: Node, rel: str, tainted: dict[str, str], req_objs: set[str]):
@@ -465,6 +488,10 @@ def _sinks(fn: Node, rel: str, tainted: dict[str, str], req_objs: set[str]):
         if not cls:
             continue
         kind, label, payload = cls
+        if kind == "sql" and label.split(".")[-1] == "extra":
+            args = _extra_sql_args(n)  # the first raw SQL argument that carries input, else any dynamic one
+            payload = next((a for a in args if _expr_taint(a, tainted, req_objs, rel)), None) \
+                or next((a for a in args if _dynamic(a, fn)), None)
         hit = _expr_taint(payload, tainted, req_objs, rel)
         dynamic = _dynamic(payload, fn) or (kind == "eval" and payload is not None and payload.type != "string")
         if not dynamic and not hit:
@@ -521,8 +548,13 @@ def _django_module(repo: _Repo, rel: str, name: str) -> str | None:
 
 def _class_methods(cls: Node) -> dict[str, Node]:
     body = cls.child_by_field_name("body")
-    return {_t(c.child_by_field_name("name")): c for c in (body.named_children if body is not None else [])
-            if c.type == "function_definition" and c.child_by_field_name("name") is not None}
+    out: dict[str, Node] = {}
+    for c in (body.named_children if body is not None else []):
+        if c.type == "decorated_definition":  # `@method_decorator(csrf_exempt) def get(...)`
+            c = c.child_by_field_name("definition") or c
+        if c.type == "function_definition" and c.child_by_field_name("name") is not None:
+            out[_t(c.child_by_field_name("name"))] = c
+    return out
 
 
 def _django_class(repo: _Repo, rel: str, ref: Node | None) -> tuple[str, Node] | None:
@@ -621,11 +653,14 @@ def _django_router_routes(repo: _Repo, rel: str, var: str) -> list[tuple[str, No
     out: list[tuple[str, Node, str, str]] = []
     f = repo.files[rel]
     if var not in _django_router_vars(f) and var in f.from_names:
-        # `router` was imported: the register calls live in the module that defines it
-        mod, _ = f.from_names[var]
+        # `router` was imported: the register calls live in the module that defines it, under the
+        # name it has there (`from app.routes import router as api_router`)
+        mod, real = f.from_names[var]
+        if mod.startswith("."):
+            mod = f._absolute(mod)
         target = repo.module_file(mod)
         if target:
-            rel = target
+            rel, var = target, real
     for n in _walk(repo.files[rel].root):
         if n.type != "call":
             continue
@@ -678,9 +713,17 @@ def _django_included(repo: _Repo, patterns_files: list[str]) -> set[str]:
     return out
 
 
+def _pattern_join(prefix: str, route: str) -> str:
+    """Raw Django patterns joined as Django does (plain concatenation, one `/` between)."""
+    if not prefix:
+        return route
+    return prefix if not route else prefix.rstrip("/") + "/" + route.lstrip("/")
+
+
 def _regex_route(route: str) -> str:
+    """`^run/(?P<cmd>[^/]+)/$` -> `run/<cmd>/`: the trailing slash stays, Django requires it."""
     r = route.strip("^$").replace(r"\/", "/")
-    return URL_ROUTE_RE.sub(lambda m: f"<{m.group(1)}>", r).strip("/")
+    return URL_ROUTE_RE.sub(lambda m: f"<{m.group(1)}>", r).lstrip("/")
 
 
 def _django_routes(repo: _Repo):
@@ -689,7 +732,9 @@ def _django_routes(repo: _Repo):
     patterns_files = [rel for rel, f in repo.files.items() if _django_patterns(f)]
     included: set[str] = set()
 
-    def walk(rel: str, prefix: str, seen: frozenset):
+    def walk(rel: str, prefix: str, slash: bool, seen: frozenset):
+        """`prefix`: the raw Django pattern of the includes so far (`tenant/<slug:t>/`); `slash`:
+        whether the include boundary ends in `/`, which an empty child route (`path('', v)`) keeps."""
         for call in _django_patterns(repo.files[rel]):
             name = _t(call.child_by_field_name("function")).split(".")[-1]
             if name not in {"path", "re_path", "url"}:
@@ -702,34 +747,37 @@ def _django_routes(repo: _Repo):
             view = _pos(call, 1)
             if view is None:
                 continue
+            pattern = _pattern_join(prefix, route)  # parent path parameters reach the view too
+            ends = route.endswith("/") if route else slash
             if view.type == "call" and _t(view.child_by_field_name("function")).split(".")[-1] == "include":
                 inc = _pos(view, 0)
                 if inc is not None and inc.type == "attribute" \
                         and _t(inc.child_by_field_name("attribute")) == "urls":
                     base = inc.child_by_field_name("object")
                     if base is not None and base.type == "identifier":
-                        for crel, fn, pattern, verb in _django_router_routes(repo, rel, _t(base)):
-                            yield crel, fn, "django", pattern, _join(prefix, route, pattern) + "/", [verb]
+                        # (router routes keep the trailing slash Django gives them: APPEND_SLASH
+                        # redirects a request without it, and the probe does not follow redirects)
+                        for crel, fn, rpattern, verb in _django_router_routes(repo, rel, _t(base)):
+                            yield (crel, fn, "django", _pattern_join(pattern, rpattern),
+                                   _join(pattern, rpattern) + "/", [verb])
                     continue
-                # (router routes keep the trailing slash Django gives them: APPEND_SLASH redirects
-                # a request without it, and the probe does not follow redirects)
                 mod = repo.string(rel, inc)
                 if mod is None and inc is not None and inc.type == "tuple" and inc.named_children:
                     mod = repo.string(rel, inc.named_children[0])
                 target = repo.module_file(mod) if mod else None
                 if target and target not in seen:
                     included.add(target)
-                    yield from walk(target, _join(prefix, route), seen | {target})
+                    yield from walk(target, pattern, ends, seen | {target})
                 continue
-            full = _join(prefix, route)
-            if route.endswith("/") and route.strip("/") and not full.endswith("/"):
+            full = _join(pattern)
+            if ends and full != "/" and not full.endswith("/"):
                 full += "/"  # Django's APPEND_SLASH redirects the slash-less URL; the probe won't follow it
             for trel, fn, method in _django_view_funcs(repo, rel, view):
-                yield trel, fn, "django", route, full, [method]
+                yield trel, fn, "django", pattern, full, [method]
 
     roots = [rel for rel in patterns_files if rel not in _django_included(repo, patterns_files)] or patterns_files
     for rel in roots:
-        yield from walk(rel, "", frozenset({rel}))
+        yield from walk(rel, "", False, frozenset({rel}))
 
 
 def _iter_routes(repo: _Repo):

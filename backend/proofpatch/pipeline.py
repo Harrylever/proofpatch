@@ -194,11 +194,13 @@ def pick_lang(paths: list) -> str:
     return next(iter(langs)) if len(langs) == 1 else "js"
 
 
-def _mixed_note(lang: str, others: set[str]) -> str:
+def _mixed_note(lang: str, others: set[str], has_targets: bool) -> str:
     names = ", ".join(LANG_NAMES.get(o, o) for o in sorted(others))
     mine = LANG_NAMES.get(lang, lang)
-    return (f"{names} findings stay \"found, not yet proven\" in a repo that also has {mine} "
-            f"findings: the sandbox runs the {mine} app")
+    policy = f"a repo with more than one language is proven in its {mine} sandbox only"
+    if has_targets:
+        return f"{names} findings stay \"found, not yet proven\": {policy}"
+    return f"{names} findings stay \"found, not yet proven\": {policy}, and no {mine} finding is exploitable"
 
 
 def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,
@@ -252,7 +254,7 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     others = {f["path"].get("lang", "js") for f in ranked
               if f["parsed"] and f["exploitable"] and f["path"].get("lang", "js") != lang}
     if others:
-        out["note"] = _mixed_note(lang, others)
+        out["note"] = _mixed_note(lang, others, bool(targets))
     unprovable = [f for f in ranked if f["parsed"] and f["exploitable"] and not f["path"].get("provable", True)]
     if unprovable:
         note = (f"{len(unprovable)} finding(s) on Next.js Server Actions have no URL to fire at "

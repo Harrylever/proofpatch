@@ -199,3 +199,61 @@ def test_next_repo_only_runs_js_findings_in_the_sandbox(tmp_path, monkeypatch):
     ing = IngestResult(root=tmp_path, files=[], truncated=False)
     pipeline.run_exploits([finding], ing, object(), tmp_path / "r", top=1)
     assert seen["lang"] == "js"
+
+
+def test_review_fixes_body_only_handler_private_folders_and_methods():
+    body_only = b"""import { exec } from 'child_process';
+export async function POST(request: Request) {
+  const body = await request.json();
+  exec('echo ' + body.cmd);
+  return new Response('ok');
+}
+"""
+    got = {(p.method, p.route, p.sink.tainted) for p in map_sources({"app/api/b/route.ts": body_only})}
+    assert ("POST", "/api/b", True) in got  # request.json() is a source even with no route params
+    files = {
+        "app/_internal/run/route.ts": b"export async function GET() { return new Response('x') }\n",
+        "pages/api/refuse.ts": b"export default function h(req, res) {\n"
+                               b"  if (req.method === 'POST') return res.status(405).end();\n"
+                               b"  res.end(req.query.cmd);\n}\n",
+        "pages/api/fall.ts": b"export default function h(req, res) {\n"
+                             b"  if (req.method === 'POST') { res.end('a'); return }\n"
+                             b"  res.end('b');\n}\n",
+        "pages/api/chain.ts": b"export default function h(req, res) {\n"
+                              b"  if (req.method === 'GET') { res.end('a') } else { res.status(405).end() }\n}\n",
+    }
+    got = routes(files)
+    assert not any(r[1] == "/run" for r in got)  # a private `_x` folder hides its whole subtree
+    assert ("ANY", "/api/refuse", "pages/api/refuse.ts") in got  # `=== 'POST'` refusing POST
+    assert ("ANY", "/api/fall", "pages/api/fall.ts") in got  # other methods fall through
+    assert ("GET", "/api/chain", "pages/api/chain.ts") in got
+
+
+def test_review_fixes_actions_and_middleware_exclusions():
+    files = {
+        "app/actions.ts": b"import { exec } from 'child_process';\n"
+                          b"export async function run({ cmd: command }) {\n  /* explain */ 'use server';\n"
+                          b"  exec('echo ' + command);\n}\n",
+        "middleware.ts": b"export function middleware() {}\n"
+                         b"export const config = { matcher: ['/((?!api|_next).*)'] };\n",
+        "app/api/ping/route.ts": b"export async function GET() { return new Response('x') }\n",
+        "app/admin/route.ts": b"export async function GET() { return new Response('x') }\n",
+    }
+    paths = map_sources(files)
+    action = [p for p in paths if p.route == "app/actions.ts#run"]
+    assert action and action[0].sink.tainted and not action[0].provable  # renamed binding, comment first
+    found_routes = {r.full_path: r for r in discover(RepoIndex(files))}
+    assert found_routes["/api/ping"].guards == []  # excluded by the negative lookahead
+    assert found_routes["/admin"].guards
+
+
+def test_next_spec_keeps_mongo_and_prepared_target_compiles(tmp_path):
+    import json
+
+    from proofpatch.targets import ALLOWED
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"next": "14", "mongoose": "8"}}))
+    spec = detect_spec(tmp_path)
+    assert [s.name for s in spec.services] == ["mongo"] and "MONGODB_URI" in spec.env
+    assert spec.env["NODE_ENV"] == "production"
+    target = next(t for t in ALLOWED if t.key == "vuln-next")
+    assert "next build" in target.prebuilt()["compile"]  # a patched source is rebuilt, not ignored

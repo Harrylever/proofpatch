@@ -214,6 +214,8 @@ def _pattern_names(pat: Node | None) -> set[str]:
         return out
     if pat.type in {"identifier", "shorthand_property_identifier_pattern"}:
         out.add(_text(pat))
+    elif pat.type == "pair_pattern":  # `{ cmd: command }` binds `command`
+        out |= _pattern_names(pat.child_by_field_name("value"))
     elif pat.type in {"assignment_pattern", "object_pattern", "array_pattern", "rest_pattern"}:
         for c in pat.named_children:
             out |= _pattern_names(c)
@@ -820,12 +822,15 @@ def is_next_file(rel: str) -> bool:
     return bool(NEXT_APP_ROUTE.search(rel) or NEXT_PAGES_API.search(rel))
 
 
-def _next_url(segments: list[str]) -> str:
-    """File-system segments -> URL: route groups `(x)`, parallel slots `@x` and private `_x` folders
-    are not in the URL; `[id]` -> `:id`, `[...slug]` -> `*slug`."""
+def _next_url(segments: list[str], app: bool = False) -> str | None:
+    """File-system segments -> URL: route groups `(x)` and parallel slots `@x` are not in the URL;
+    `[id]` -> `:id`, `[...slug]` -> `*slug`. None for an App Router file under a private `_x` folder:
+    Next.js leaves that whole subtree out of routing."""
     out: list[str] = []
     for s in segments:
-        if not s or (s.startswith("(") and s.endswith(")")) or s.startswith(("@", "_")):
+        if app and s.startswith("_"):
+            return None
+        if not s or (s.startswith("(") and s.endswith(")")) or (app and s.startswith("@")):
             continue
         m = re.fullmatch(r"\[\[\.\.\.(.+)\]\]|\[\.\.\.(.+)\]|\[(.+)\]", s)
         if m:
@@ -892,9 +897,40 @@ def _next_page_handler(sym: "_Syms", root: Node) -> Node | None:
     return None
 
 
+def _exits(n: Node | None) -> bool:
+    """Does this branch leave the handler (`return ...`, `throw ...`, a 405 response)?"""
+    if n is None:
+        return False
+    t = _text(n)
+    return n.type in {"return_statement", "throw_statement"} or "return" in t or "throw" in t or "405" in t
+
+
+def _ends_handler(stmt: Node, body: Node) -> bool:
+    """Is nothing reachable after `stmt`: it is the handler's last statement, or an if/else-if chain
+    that ends in a plain `else`?"""
+    rest = [c for c in body.named_children if c.type != "comment"]
+    if rest and rest[-1] == stmt:
+        return True
+    cur = stmt
+    while cur is not None and cur.type == "if_statement":
+        alt = cur.child_by_field_name("alternative")
+        if alt is None:
+            return False
+        inner = next((c for c in alt.named_children if c.type != "comment"), None)
+        if inner is None or inner.type != "if_statement":
+            return True  # a final `else { ... }`: every other method lands there
+        cur = inner
+    return False
+
+
 def _method_checks(fn: Node, req: str) -> list[str]:
-    """HTTP methods a Pages API handler branches on: `req.method === 'POST'` or `switch (req.method)`."""
+    """HTTP methods a Pages API handler serves, when its method checks say so for certain:
+    `if (req.method !== 'POST') return 405`, an if/else-if chain or `switch (req.method)` with
+    nothing after it. Empty (= any method) when a method that is not listed can still reach code."""
     found: list[str] = []
+    body = fn.child_by_field_name("body")
+    if body is None or body.type != "statement_block":
+        return []
 
     def add(m: str) -> None:
         if m.upper() in NEXT_METHODS and m.upper() not in found:
@@ -906,25 +942,59 @@ def _method_checks(fn: Node, req: str) -> list[str]:
             t = t[1:-1].strip()
         return t
 
+    def top(n: Node) -> Node | None:  # the handler-body statement that holds `n`
+        while n.parent is not None and n.parent != body:
+            n = n.parent
+        return n if n.parent == body else None
+
+    def enclosing_if(n: Node) -> Node | None:  # the if whose condition is (or holds) `n`
+        cur = n
+        while cur.parent is not None and cur.parent.type in {"parenthesized_expression", "binary_expression",
+                                                             "unary_expression"}:
+            cur = cur.parent
+        parent = cur.parent
+        if parent is not None and parent.type == "if_statement" and parent.child_by_field_name("condition") == cur:
+            return parent
+        return None
+
     for n in _walk(fn):
         if n.type == "binary_expression":
             op = n.child_by_field_name("operator")
             left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
-            # `!==` is the usual guard (`if (req.method !== 'POST') return 405`): the literal is the
-            # method the handler serves, just like `===`
             if op is None or _text(op) not in {"==", "===", "!=", "!=="} or left is None or right is None:
                 continue
             if bare(left) == f"{req}.method" and right.type == "string":
-                add(_strval(right))
+                lit = _strval(right)
             elif bare(right) == f"{req}.method" and left.type == "string":
-                add(_strval(left))
+                lit = _strval(left)
+            else:
+                continue
+            branch = enclosing_if(n)
+            if branch is None:
+                return []  # a comparison outside an if (a ternary, a flag): no contract
+            cons = branch.child_by_field_name("consequence")
+            if _text(op) in {"!=", "!=="}:
+                if not _exits(cons):
+                    return []  # `if (req.method !== 'POST') log()`: other methods still run on
+                add(lit)  # the usual guard: anything but `lit` leaves
+            else:
+                if "405" in _text(cons or branch):
+                    return []  # `if (req.method === 'POST') return 405`: the literal is the one refused
+                stmt = top(branch)
+                if stmt is None or not _ends_handler(stmt, body):
+                    return []  # code after the if runs for every other method
+                add(lit)
         elif n.type == "switch_statement":
             value = n.child_by_field_name("value")
             if value is not None and bare(value) == f"{req}.method":
+                stmt = top(n)
+                has_default = any(c.type == "switch_default" for c in _walk(n))
+                if not has_default and (stmt is None or not _ends_handler(stmt, body)):
+                    return []  # an unlisted method falls through to the code after the switch
                 for c in _walk(n):
                     if c.type == "switch_case":
                         v = c.child_by_field_name("value")
-                        if v is not None and v.type == "string":
+                        if v is not None and v.type == "string" and "405" not in _text(c):
                             add(_strval(v))
     return found
 
@@ -958,6 +1028,8 @@ def _fn_use_server(fn: Node) -> bool:
     if body is None or body.type != "statement_block":
         return False
     for n in body.named_children:
+        if n.type == "comment":
+            continue  # a comment does not end the directive prologue
         d = _directive(n)
         if d is not None:
             if d == "use server":
@@ -1049,15 +1121,61 @@ def _next_middlewares(ri) -> list[tuple[str, str, list[str]]]:
     return out
 
 
-def _matcher_matches(matcher: str, path: str) -> bool:
-    """Next.js matcher -> does this route path fall under it? Negative-lookahead matchers
-    (`/((?!api|_next).*)`) and `/` apply everywhere; `/admin/:path*` matches its subtree."""
-    if matcher.startswith("/((?!") or matcher in {"/", "/:path*"}:
-        return True
-    prefix = re.split(r"[:(*]", matcher, maxsplit=1)[0].rstrip("/")
-    if not prefix:
-        return True
-    return path == prefix or path.startswith(prefix + "/")
+def _matcher_regex(matcher: str) -> re.Pattern | None:
+    """A Next.js (path-to-regexp) matcher as a regex: `:name` is one segment, `:name*` zero or more,
+    `:name+` one or more, `:name?` an optional one; a `( ... )` group is raw regex
+    (`/((?!api|_next).*)`). None when the matcher is not understood."""
+    out, i = "", 0
+    while i < len(matcher):
+        c = matcher[i]
+        if c == "(":
+            depth, j = 0, i
+            while j < len(matcher):
+                if matcher[j] == "\\":
+                    j += 2
+                    continue
+                depth += {"(": 1, ")": -1}.get(matcher[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            if depth != 0:
+                return None
+            out += matcher[i:j + 1]
+            i = j + 1
+            if i < len(matcher) and matcher[i] in "*+?":
+                out += matcher[i]
+                i += 1
+        elif c == ":":
+            j = i + 1
+            while j < len(matcher) and (matcher[j].isalnum() or matcher[j] == "_"):
+                j += 1
+            mod = matcher[j] if j < len(matcher) and matcher[j] in "*+?" else ""
+            if mod in {"*", "?"} and out.endswith("/"):
+                out = out[:-1] + ("(?:/[^/]+)*" if mod == "*" else "(?:/[^/]+)?")
+            elif mod == "+":
+                out += "[^/]+(?:/[^/]+)*"
+            else:
+                out += "[^/]+"
+            i = j + (1 if mod else 0)
+        else:
+            out += re.escape(c)
+            i += 1
+    try:
+        return re.compile(out)
+    except re.error:
+        return None
+
+
+def _matcher_matches(matcher: str, path: str) -> bool | None:
+    """Does this Next.js middleware matcher cover the route path? `/` is the home page only,
+    `/admin/:path*` its subtree, and `/((?!api|_next).*)` everything except what it excludes.
+    None when the matcher is not understood."""
+    rx = _matcher_regex(matcher)
+    if rx is None:
+        return None
+    # a sample URL for the route: `:id` and `*slug` placeholders become one plain segment
+    sample = re.sub(r"[:*][A-Za-z_][A-Za-z0-9_]*", "x", path)
+    return rx.fullmatch(sample) is not None
 
 
 def discover_next(ri) -> list[FoundRoute]:
@@ -1070,7 +1188,9 @@ def discover_next(ri) -> list[FoundRoute]:
             continue
         sym = _Syms(rel, fi.root)
         if m := NEXT_APP_ROUTE.search(rel):
-            url = _next_url(m.group(1).split("/") if m.group(1) else [])
+            url = _next_url(m.group(1).split("/") if m.group(1) else [], app=True)
+            if url is None:
+                continue
             for method, fn, line in _next_app_handlers(sym, fi.root):
                 out.append(FoundRoute(method, url, url, rel, line, [fn], fn, obj_id=f"next:{rel}"))
         elif m := NEXT_PAGES_API.search(rel):
@@ -1079,7 +1199,7 @@ def discover_next(ri) -> list[FoundRoute]:
                 segs = segs[:-1]
             url = _next_url(segs)
             fn = _next_page_handler(sym, fi.root)
-            if fn is None:
+            if fn is None or url is None:
                 continue
             params = _param_list(fn)
             req = params[0] if params and params[0] else "req"
@@ -1091,8 +1211,13 @@ def discover_next(ri) -> list[FoundRoute]:
         for base, label, matchers in middleware:
             if base and not r.file.startswith(base):
                 continue  # middleware in apps/web only guards apps/web's routes
-            if matchers and not any(_matcher_matches(m, r.full_path) for m in matchers):
-                continue
+            if matchers:
+                hits = [_matcher_matches(m, r.full_path) for m in matchers]
+                if not any(h is not False for h in hits):
+                    continue  # every matcher excludes this route
+                if not any(hits):  # only matchers we could not read: say so, don't claim coverage
+                    r.guards.append(f"{label} (matcher not understood: may not apply)")
+                    continue
             r.guards.append(label)
     return out
 

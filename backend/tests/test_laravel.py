@@ -196,3 +196,17 @@ def test_mixed_php_and_js_repo_keeps_php_findings_unproven(tmp_path, monkeypatch
     ing = IngestResult(root=tmp_path, files=[], truncated=False)
     out = pipeline.run_exploits([finding("PHP", "php"), finding("JS", "js")], ing, object(), tmp_path / "r", top=1)
     assert tried == ["JS"] and "PHP findings" in out["note"]
+
+
+def test_laravel_in_a_subdirectory_installs_and_copies_there(tmp_path):
+    app = tmp_path / "backend"
+    app.mkdir()
+    (app / "artisan").write_text("<?php\n")
+    (app / "composer.json").write_text('{"name": "acme/shop"}')
+    spec = detect_spec(tmp_path, lang="php")
+    assert spec.env["SESSION_DRIVER"] == "file"  # sessions survive between proof requests (tmpfs)
+    assert any(t.startswith("/app/backend/storage/framework/sessions") for t in spec.tmpfs)
+    df = default_dockerfile(tmp_path, "php").splitlines()
+    assert "WORKDIR /app/backend" in df
+    assert "COPY backend/composer.json ./" in df and "COPY . /app" in df  # not /app/backend/backend
+    assert any("composer install" in line for line in df)

@@ -9,7 +9,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 @csrf_exempt
 def search(request):
-    """GET /api/users/search?username=...: the parameter is concatenated into raw SQL."""
+    """GET /api/users/search/?username=...: the parameter is concatenated into raw SQL."""
     username = request.GET.get("username", "")
     with connection.cursor() as cursor:
         cursor.execute("SELECT id, username, role FROM users_user WHERE username = '" + username + "'")
@@ -19,7 +19,7 @@ def search(request):
 
 @csrf_exempt
 def ping(request):
-    """POST /api/ping {"host": "..."}: the host is interpolated into a shell command."""
+    """POST /api/ping/ {"host": "..."}: the host is interpolated into a shell command."""
     host = "localhost"
     if request.body:
         try:

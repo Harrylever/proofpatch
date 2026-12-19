@@ -38,9 +38,9 @@ def test_django_function_views_includes_and_regex_routes():
     }
     got = found(files)
     assert ("ANY", "/api/search/", "sql", True) in got    # include() prefix, trailing slash kept
-    assert ("ANY", "/run/<cmd>", "shell", True) in got    # re_path named group is user input
+    assert ("ANY", "/run/<cmd>/", "shell", True) in got   # re_path named group is user input; `/$` kept
     assert not any(r == "/users/<int:id>/" for _, r, _, _ in got)  # <int:> is coerced: no input in the view
-    assert sorted(r.full_path for r in python_routes(files)) == ["/api/search/", "/run/<cmd>", "/users/<int:id>/"]
+    assert sorted(r.full_path for r in python_routes(files)) == ["/api/search/", "/run/<cmd>/", "/users/<int:id>/"]
 
 
 def test_django_class_based_views_and_method_maps():
@@ -113,8 +113,10 @@ def test_django_sandbox_spec_and_dockerfile(tmp_path):
     (tmp_path / "proj" / "settings.py").write_text("SECRET_KEY = 'x'\nDATABASES = {}\n")
     spec = detect_spec(tmp_path, lang="python")
     assert (spec.lang, spec.port) == ("python", 8000) and "Django" in spec.notes
-    assert spec.env["DJANGO_SETTINGS_MODULE"] == "pp_settings"
+    assert "DJANGO_SETTINGS_MODULE" not in spec.env  # a repo's own Dockerfile has no pp_settings
     df = default_dockerfile(tmp_path, "python")
+    assert "DJANGO_SETTINGS_MODULE=pp_settings" in df  # only the generated image has the wrapper
+    assert "**DATABASES.get" not in df  # a fresh SQLite entry: no OPTIONS left from another backend
     assert "manage.py migrate --noinput" in df and "from proj.settings import *" in df
     assert "/tmp/db.sqlite3" in df  # the read-only root filesystem only allows the database in /tmp
     assert _django_settings(tmp_path, tmp_path / "manage.py") == "proj.settings"
@@ -125,3 +127,35 @@ def test_django_project_without_manage_py_says_so(tmp_path):
     (tmp_path / "views.py").write_text("from django.http import HttpResponse\n")
     with pytest.raises(SandboxError, match="manage.py"):
         detect_spec(tmp_path, lang="python")
+
+
+def test_django_review_fixes_routes_and_inputs():
+    files = {
+        "backend/manage.py": b"",
+        "backend/proj/urls.py": b"from django.urls import path, include\n"
+                                b"urlpatterns = [path('api/', include('users.urls')),\n"
+                                b"    path('tenant/<slug:tenant>/', include('users.tenant_urls'))]\n",
+        "backend/users/urls.py": b"from django.urls import path\nfrom . import views\n"
+                                 b"from users.routes import router as api_router\n"
+                                 b"urlpatterns = [path('', views.home), path('q/', views.Q.as_view()),\n"
+                                 b"    path('v/', include(api_router.urls))]\n",
+        "backend/users/tenant_urls.py": b"from django.urls import path\nfrom . import views\n"
+                                        b"urlpatterns = [path('run/', views.run)]\n",
+        "backend/users/routes.py": b"from rest_framework.routers import DefaultRouter\nfrom .views import ItemSet\n"
+                                   b"router = DefaultRouter()\nrouter.register('items', ItemSet)\n",
+        "backend/users/views.py": (
+            b"import os\nfrom django.views import View\nfrom django.utils.decorators import method_decorator\n"
+            b"from django.views.decorators.csrf import csrf_exempt\nfrom rest_framework import viewsets\n"
+            b"from .models import User\n"
+            b"def home(request):\n    return os.system(request.GET['cmd'])\n"
+            b"def run(request, tenant):\n    return os.system(tenant)\n"
+            b"class Q(View):\n    @method_decorator(csrf_exempt)\n    def get(self, request):\n"
+            b"        return os.system(self.request.GET['cmd'])\n"
+            b"class ItemSet(viewsets.ViewSet):\n    def list(self, request):\n"
+            b"        return User.objects.extra(select={'v': request.GET['expr']})\n"),
+    }
+    got = found(files)
+    assert ("ANY", "/api/", "shell", True) in got           # empty child keeps the include's slash; app root
+    assert ("GET", "/api/q/", "shell", True) in got         # decorated method + self.request
+    assert ("GET", "/api/v/items/", "sql", True) in got     # aliased router import; extra(select=...)
+    assert ("ANY", "/tenant/<slug:tenant>/run/", "shell", True) in got  # parent path parameter is input

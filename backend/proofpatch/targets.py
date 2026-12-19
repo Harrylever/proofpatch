@@ -4,6 +4,7 @@ Each is a fixed repo at a pinned commit, prepared on the server ahead of time by
 scripts/public_prepare.sh, which builds its image once (dependencies included) and tags it
 proofpatch/cache:<key>. A public run starts from that image and only copies the source files
 (original or patched) in: no step of the repo's Dockerfile runs, and the build has no network.
+A target that serves compiled output (Next.js) also runs its fixed `compile` command, offline.
 Anything else runs in reasoning mode only, so no visitor's code is ever built or run.
 """
 import subprocess
@@ -23,6 +24,8 @@ class AllowedTarget:
     user: str = "node"     # who the app runs as
     chown: str = ""        # user:group for COPY --chown (defaults to user:user)
     commit: str = ""       # pinned commit, for targets cloned by the prepare script
+    compile: str = ""      # run (offline, as `user`) after the source is copied in: for apps that
+                           # serve a build output, so a patched source is what runs
 
     @property
     def image(self) -> str:
@@ -32,6 +35,8 @@ class AllowedTarget:
         out = {"image": self.image, "workdir": self.workdir, "user": self.user}
         if self.chown:
             out["chown"] = self.chown
+        if self.compile:
+            out["compile"] = self.compile
         return out
 
 
@@ -62,6 +67,7 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         key="vuln-next", label="Next.js app",
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-next",),
         path=REPO_ROOT / "targets" / "vuln-next", workdir="/app",
+        compile="node_modules/.bin/next build",  # `next start` serves .next/, not the source
     ),
     AllowedTarget(
         key="vuln-django", label="Django app",
