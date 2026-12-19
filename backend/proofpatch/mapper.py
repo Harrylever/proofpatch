@@ -17,6 +17,9 @@ import tree_sitter_typescript as tsts
 from tree_sitter import Language, Node, Parser
 
 from .routes import FoundRoute, _param_list, discover
+from .dataflow import (SCHEMA_VERSION, ProgramState, Val, SAFE, assign_step, bound_val, combine,
+                       flow_confidence, join, merge_steps, mitigation_confidence, source_val,
+                       transform)
 
 PARSER = Parser(Language(tsjs.language()))
 TS_PARSERS = {
@@ -70,6 +73,12 @@ class Sink:
     file: str = ""
     tainted: bool = False  # request input reaches the argument that forms the call
     trace: str = ""        # how it gets there, e.g. "req.body.username (19) -> q (21)"
+    # --- additive, schema-versioned evidence fields (brief §2.4, §10) ---
+    schema_version: str = SCHEMA_VERSION
+    provenance: list = field(default_factory=list)  # structured steps: source -> ... -> sink
+    taint_certainty: str = ""  # tainted | untainted | unknown ("" on runs saved before v1.1)
+    sink_confidence: str = ""  # high | medium | low | unresolved
+    rule: str = ""             # which classification rule matched, for explanation
 
 
 @dataclass
@@ -90,6 +99,16 @@ class Path_:
     lang: str = "js"  # js | python (Python findings are mapped and triaged, never run)
     lines: list[int] = field(default_factory=list)  # every sink line when similar calls are grouped
     snippet: str = field(repr=False, default="")
+    # --- additive, schema-versioned evidence fields (brief §10) ---
+    schema_version: str = SCHEMA_VERSION
+    discovery_confidence: str = ""   # high | low (from route discovery)
+    flow_confidence: str = ""        # high | medium | low | unknown
+    sink_confidence: str = ""        # high | medium | low | unresolved
+    mitigation_confidence: str = ""  # high | medium | none_found
+    execution_status: str = "not_attempted"  # not_attempted | attempted | inconclusive | proven
+    fix_status: str = "not_attempted"        # not_attempted | attempted | fix_verified
+    mitigations: list = field(default_factory=list)  # typed facts (kind, families, confidence, ...)
+    provenance: list = field(default_factory=list)   # same structured steps as sink.provenance
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -100,9 +119,41 @@ def _text(n: Node) -> str:
 
 
 def _walk(n: Node):
+    """Structural traversal: everything, including nested function bodies (declarations, imports,
+    module indexes). Analysis uses `_body_walk` instead."""
     yield n
     for c in n.children:
         yield from _walk(c)
+
+
+def _is_inline_invoked(fn: Node) -> bool:
+    """A function expression that is directly an argument to a call (`arr.map(x => ...)`,
+    `dao.update(..., (err, row) => ...)`), an IIFE, or a `.then`/`.catch` callback: the call may
+    invoke it. A nested `function unused() {}` or `const f = () => {}` is not invoked here."""
+    p = fn.parent
+    if p is None:
+        return False
+    if p.type == "arguments":
+        return True
+    if p.type == "parenthesized_expression" and p.parent is not None and p.parent.type == "call_expression":
+        return True
+    return p.type == "call_expression" and p.child_by_field_name("function") is fn
+
+
+def _body_walk(n: Node, _root: Node | None = None):
+    """Function-body traversal (brief §2.2): walks the current function, stopping at nested
+    function boundaries. Inline-invoked callbacks are the one exception: they are syntactically
+    nested but run under the call they are passed to, so their bodies are visited with their own
+    parameter scope (closures still see outer symbols)."""
+    root = _root or n
+    stack = [n]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        for c in reversed(cur.children):
+            if c is not root and c.type in FUNC_TYPES and not _is_inline_invoked(c):
+                continue
+            stack.append(c)
 
 
 def _line(n: Node) -> int:
@@ -146,7 +197,9 @@ class FileIndex:
         self.requires: dict[str, str] = {}    # local var -> require spec
         self.imports: dict[str, str] = {}     # local name -> import spec (TS/ESM)
         self.instances: dict[str, str] = {}   # var -> class var (`var = new Class(...)`)
+        self.node_count = 0
         for n in _walk(self.root):
+            self.node_count += 1
             if n.type == "variable_declarator":
                 self._declarator(n)
             elif n.type == "assignment_expression":
@@ -219,10 +272,13 @@ def _nest_decorator_name(fi: FileIndex, expr: Node) -> str | None:
 
 
 class RepoIndex:
-    def __init__(self, sources: dict[str, bytes]):
+    def __init__(self, sources: dict[str, bytes], stats: dict | None = None):
         self.files = set(sources)
         self.top_dirs = {f.split("/", 1)[0] for f in sources if "/" in f}
         self.idx = {rel: FileIndex(rel, code) for rel, code in sources.items()}
+        self.stats = stats if stats is not None else {}
+        self.stats["nodes_visited"] = self.stats.get("nodes_visited", 0) + sum(
+            fi.node_count for fi in self.idx.values())
         self.nosql = True  # map_repo turns this off when the repo has no mongodb/mongoose dependency
         # NestJS DI tokens -> (file, class name): { provide: TOKEN, useClass|useExisting: Class }
         self.providers: dict[str, tuple[str, str]] = {}
@@ -315,7 +371,135 @@ class RepoIndex:
 
 # ---------- classification ----------
 
-def _classify(call: Node) -> tuple[str, str] | None:
+# Packages whose objects are database clients. Used for receiver provenance: a `.query()` on an
+# object constructed from one of these is a SQL sink; the same method name on an unrelated object
+# (an HTTP response, an array helper, a DOM node) is not.
+DB_PACKAGES = {"better-sqlite3", "sqlite3", "sql.js", "pg", "pg-pool", "mysql", "mysql2", "knex",
+               "typeorm", "sequelize", "mongoose", "mongodb", "mssql", "oracledb", "prisma",
+               "@prisma/client", "drizzle-orm", "postgres", "slonik", "@neondatabase/serverless"}
+DB_CTORS = {"Pool", "Client", "Database", "PrismaClient", "DataSource", "Sequelize", "Knex",
+            "MongoClient", "SqliteDatabase"}
+DB_FACTORIES = {"createConnection", "createPool", "createClient", "knex", "connect", "drizzle"}
+FS_PACKAGES = {"fs", "node:fs", "fs/promises", "node:fs/promises"}
+DB_RECEIVER_RE = re.compile(r"(^|[._])(db|conn|connection|pool|client|sql|knex|database|sequelize|"
+                            r"datasource|prisma|sqlite|mysql|pg|mongo)([._(]|$)", re.I)
+
+
+def _db_import_names(fi: FileIndex) -> set[str]:
+    """Local names in a file that refer to a database package or constructor."""
+    out: set[str] = set()
+    for local, spec in {**fi.imports, **fi.requires}.items():
+        if spec in DB_PACKAGES or spec.split("/", 1)[0] in DB_PACKAGES:
+            out.add(local)
+    for local, ctor in fi.instances.items():
+        root = ctor.split(".")[0]
+        if ctor.split(".")[-1] in DB_CTORS or root in out:
+            out.add(local)
+    return out
+
+
+def _init_is_db(init: Node | None, fi: FileIndex, db_names: set[str]) -> bool:
+    """Is this initializer a database client construction/factory call?"""
+    if init is None:
+        return False
+    if init.type == "new_expression":
+        ctor = init.child_by_field_name("constructor")
+        if ctor is not None:
+            ctext = _text(ctor)
+            if ctext.split(".")[-1] in DB_CTORS or ctext.split(".")[0] in db_names:
+                return True
+    if init.type == "call_expression":
+        fn = init.child_by_field_name("function")
+        if fn is not None:
+            ftext = _text(fn)
+            if fn.type == "identifier" and ftext in db_names:
+                return True
+            if fn.type == "member_expression":
+                prop = fn.child_by_field_name("property")
+                base = fn.child_by_field_name("object")
+                if prop is not None and _text(prop) in DB_FACTORIES:
+                    if base is not None and (_text(base) in db_names or _require_spec(base) in DB_PACKAGES
+                                             or _require_spec(fn) in DB_PACKAGES):
+                        return True
+                if base is not None and base.type == "call_expression" and _require_spec(base) in DB_PACKAGES:
+                    return True
+    if init.type == "call_expression" and _require_spec(init) in DB_PACKAGES:
+        return True
+    return False
+
+
+def _scan_db_decls(scope: Node, fi: FileIndex, db_names: set[str]) -> dict[str, str]:
+    """Names in one AST scope that are bound to a database client (declarator, assignment or
+    typed parameter), with the rule that identified them. Scanned once per scope and cached."""
+    found: dict[str, str] = {}
+    for n in _walk(scope):
+        if n.type == "variable_declarator":
+            nm, val = n.child_by_field_name("name"), n.child_by_field_name("value")
+            if nm is not None and val is not None and _init_is_db(val, fi, db_names):
+                found.setdefault(_text(nm), "receiver constructed from a database package")
+        elif n.type == "assignment_expression":
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            if left is not None and right is not None and _init_is_db(right, fi, db_names):
+                found.setdefault(_text(left), "receiver constructed from a database package")
+        elif n.type in {"required_parameter", "optional_parameter"}:
+            pat = n.child_by_field_name("pattern")
+            ann = next((x for x in n.children if x.type == "type_annotation"), None)
+            if pat is not None and ann is not None:
+                tn = ann.named_children[0] if ann.named_children else None
+                if tn is not None and tn.type == "generic_type":
+                    tn = tn.child_by_field_name("name") or (tn.named_children[0] if tn.named_children else None)
+                if tn is not None and _text(tn) in db_names:
+                    found.setdefault(_text(pat), "parameter typed with a database client")
+    return found
+
+
+def _db_receiver(obj_node: Node | None, obj: str, ri: "RepoIndex | None", rel: str,
+                 fn_node: Node | None) -> tuple[bool, str, str]:
+    """(is_database_receiver, confidence, rule) for a SQL call's receiver. Construction/import/
+    type provenance (high) is checked before the receiver-name heuristic (medium)."""
+    name_match = bool(DB_RECEIVER.search(obj))
+    if ri is None or rel not in ri.idx:
+        return (True, "medium", "receiver name matches a database-handle pattern") if name_match \
+            else (False, "low", "")
+    fi = ri.idx[rel]
+    db_names = _db_import_names(fi)
+    if obj_node is not None and obj_node.type == "member_expression" and _text(obj_node).startswith("this.") \
+            and fn_node is not None:
+        prop = _text(obj_node).split(".", 1)[1]
+        if prop in _db_clients(ri, rel, fn_node):
+            return True, "high", "injected or typed database client"
+    root = obj_node
+    while root is not None and root.type == "member_expression":
+        root = root.child_by_field_name("object")
+    name = _text(root) if root is not None and root.type == "identifier" else None
+    if name:
+        if name in db_names:
+            return True, "high", "receiver constructed from a database package"
+        # `const conn = new Pool(...)` / `conn = mysql.createConnection(...)` in the function or file.
+        # Each scope is scanned once and cached on the RepoIndex (many calls per file).
+        cache = getattr(ri, "_db_decl_cache", None)
+        if cache is None:
+            cache = {}
+            ri._db_decl_cache = cache
+        scopes = [(fn_node.id if fn_node is not None else 0, fn_node)] if fn_node is not None else []
+        scopes.append((0, fi.root))
+        for key_id, scope in scopes:
+            key = (rel, key_id)
+            decls = cache.get(key)
+            if decls is None:
+                decls = _scan_db_decls(scope, fi, db_names)
+                cache[key] = decls
+            if name in decls:
+                return True, "high", decls[name]
+    if name_match:
+        return True, "medium", "receiver name matches a database-handle pattern"
+    return False, "low", ""
+
+
+def _classify(call: Node, ri: "RepoIndex | None" = None, rel: str = "",
+              fn_node: Node | None = None) -> tuple[str, str, str, str] | None:
+    """(kind, label, sink_confidence, rule) or None. Receiver provenance gates SQL: a method
+    named `query`/`execute`/`prepare`/`raw` on an unrelated receiver is not a SQL sink."""
     fn = call.child_by_field_name("function")
     args = call.child_by_field_name("arguments")
     first = args.named_children[0] if args and args.named_children else None
@@ -323,31 +507,46 @@ def _classify(call: Node) -> tuple[str, str] | None:
         return None
     if fn.type == "member_expression":
         prop = _text(fn.child_by_field_name("property"))
-        obj = _text(fn.child_by_field_name("object"))
+        obj_node = fn.child_by_field_name("object")
+        obj = _text(obj_node) if obj_node is not None else ""
         label = f"{obj}.{prop}" if len(obj) < 40 else prop
-        if prop in SHELL_FUNCS and obj in {"child_process", "cp"}:
-            return "shell", label
-        if prop in SQL_STRICT:
-            return "sql", label
-        if prop in SQL_AMBIGUOUS and DB_RECEIVER.search(obj):
-            return "sql", label
+        if prop in SHELL_FUNCS and obj in {"child_process", "cp", "child_process"}:
+            return "shell", label, "high", "child_process command function"
+        if prop in SQL_STRICT or prop in SQL_AMBIGUOUS:
+            is_db, conf, rule = _db_receiver(obj_node, obj, ri, rel, fn_node)
+            if not is_db:
+                return None
+            if prop in SQL_STRICT:
+                return "sql", label, conf, f"{rule}; method `{prop}` is a SQL API"
+            return "sql", label, conf, f"{rule}; method `{prop}` on a database handle"
         if prop in NOSQL_METHODS and first is not None and first.type not in FUNC_TYPES \
                 and not NOT_A_COLLECTION.search(obj) \
                 and (prop != "update" or first.type == "object"):
-            return "nosql", label
+            return "nosql", label, "medium", f"collection method `{prop}` (MongoDB-style API)"
         if prop in FS_FUNCS:
-            return "path", label
+            conf = "medium"
+            rule = f"filesystem method `{prop}`"
+            if ri is not None and rel in ri.idx and obj in _fs_import_names(ri.idx[rel]):
+                conf, rule = "high", "filesystem method on an `fs` import"
+            return "path", label, conf, rule
         if prop in EVAL_FUNCS:
-            return "eval", prop
+            return "eval", prop, "high", "dynamic code evaluation"
     elif fn.type == "identifier":
         name = _text(fn)
         if name in SHELL_FUNCS:
-            return "shell", name
+            return "shell", name, "high", "command execution function"
         if name in FS_FUNCS:
-            return "path", name
+            conf, rule = "medium", f"filesystem function `{name}`"
+            if ri is not None and rel in ri.idx and name in _fs_import_names(ri.idx[rel]):
+                conf, rule = "high", "filesystem function imported from `fs`"
+            return "path", name, conf, rule
         if name in EVAL_FUNCS:
-            return "eval", name
+            return "eval", name, "high", "dynamic code evaluation"
     return None
+
+
+def _fs_import_names(fi: FileIndex) -> set[str]:
+    return {local for local, spec in {**fi.imports, **fi.requires}.items() if spec in FS_PACKAGES}
 
 
 def _decorator_call(d: Node) -> tuple[Node | None, list[Node]]:
@@ -520,7 +719,7 @@ def _nest_param_inputs(fn_node: Node, ri: "RepoIndex | None" = None, rel: str = 
 
 def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> list[Source]:
     seen: dict[str, Source] = {}
-    for n in _walk(handler):
+    for n in _body_walk(handler):
         if n.type == "member_expression":
             t = _text(n)
             for p in INPUT_PREFIXES:
@@ -595,28 +794,758 @@ def _child_taint(n: Node, tainted: dict[str, str], where: str = "") -> str | Non
     return None
 
 
-def _taint(fn_node: Node, initial: dict[str, str] | None = None, where: str = "") -> dict[str, str]:
-    """Local names that carry request input -> the chain from the request to the name.
-    Follows assignments, destructuring and property access within one function."""
-    tainted: dict[str, str] = dict(initial or {})
-    at = f"{where}:" if where else "line "
-    for _ in range(4):
-        before = dict(tainted)
-        for n in _walk(fn_node):
-            if n.type == "variable_declarator":
-                name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
-                hit = _expr_taint(value, tainted, where) if name is not None else None
-                for v in _pattern_vars(name) if hit else []:
-                    tainted.setdefault(v, f"{hit} -> {v} ({at}{_line(n)})")
-            elif n.type == "assignment_expression":
+# ---------- statement-ordered, scope-keyed taint analysis (brief §2.1, §2.3) ----------
+
+JS_SAFE_NAMESPACES = {"JSON", "Math", "Object", "Array", "Number", "String", "Boolean", "Date",
+                      "Buffer", "URL", "URLSearchParams", "path", "util", "crypto", "qs",
+                      "console", "Intl", "Reflect"}
+JS_SAFE_FUNCS = {"String", "Number", "Boolean", "parseInt", "parseFloat", "isNaN", "isFinite",
+                 "encodeURIComponent", "encodeURI", "decodeURIComponent", "decodeURI", "escape",
+                 "unescape", "Array", "Object", "Symbol", "BigInt", "Date", "require"}
+JS_SAFE_METHODS = {"trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toString",
+                   "toFixed", "slice", "substring", "substr", "split", "join", "replace",
+                   "replaceAll", "concat", "includes", "indexOf", "lastIndexOf", "startsWith",
+                   "endsWith", "padStart", "padEnd", "repeat", "charAt", "at", "map", "filter",
+                   "reduce", "reduceRight", "forEach", "find", "findIndex", "some", "every",
+                   "flat", "flatMap", "keys", "values", "entries", "push", "pop", "shift",
+                   "unshift", "sort", "reverse", "test", "exec", "match", "matchAll", "abs",
+                   "floor", "ceil", "round", "max", "min", "stringify", "parse", "stringify",
+                   "isArray", "from", "assign", "freeze", "hasOwnProperty", "then", "catch",
+                   "finally", "json", "send", "status", "end", "write", "redirect", "render"}
+JS_CALLBACK_TYPES = FUNC_TYPES | {"generator_function_declaration"}
+
+
+class _JsScope:
+    __slots__ = ("sid", "kind", "parent", "decls")
+
+    def __init__(self, sid, kind: str, parent: "_JsScope | None"):
+        self.sid, self.kind, self.parent = sid, kind, parent
+        self.decls: set[str] = set()
+
+    def declare(self, name: str) -> tuple:
+        self.decls.add(name)
+        return (self.sid, name)
+
+    def resolve(self, name: str) -> tuple | None:
+        s: _JsScope | None = self
+        while s is not None:
+            if name in s.decls:
+                return (s.sid, name)
+            s = s.parent
+        return None
+
+    def function_scope(self) -> "_JsScope":
+        s = self
+        while s.parent is not None:
+            s = s.parent
+        return s
+
+
+def _param_pattern(c: Node) -> Node | None:
+    if c.type in {"required_parameter", "optional_parameter"}:
+        return c.child_by_field_name("pattern")
+    if c.type in {"identifier", "rest_pattern", "object_pattern", "array_pattern", "assignment_pattern"}:
+        return c
+    return None
+
+
+def _bind_names(pat: Node | None, out: list[str] | None = None) -> list[str]:
+    """Names bound by a JS binding pattern (no type identifiers: patterns only)."""
+    out = [] if out is None else out
+    if pat is None:
+        return out
+    t = pat.type
+    if t in {"identifier", "shorthand_property_identifier_pattern", "shorthand_property_identifier"}:
+        out.append(_text(pat))
+    elif t == "pair_pattern":
+        _bind_names(pat.child_by_field_name("value"), out)
+    elif t == "assignment_pattern":
+        _bind_names(pat.child_by_field_name("left"), out)
+    elif t == "rest_pattern":
+        for c in pat.named_children:
+            _bind_names(c, out)
+    elif t in {"object_pattern", "array_pattern", "pattern_list"}:
+        for c in pat.named_children:
+            _bind_names(c, out)
+    return out
+
+
+class _JsAnalyzer:
+    """Abstract interpretation of one JS/TS function in statement order. Last write wins; a safe
+    constant kills taint; an unresolved call records `unknown`; symbols are (scope, name) pairs."""
+
+    def __init__(self, fn_node: Node, initial: dict[str, str] | None, where: str,
+                 ri: "RepoIndex | None" = None, rel: str = ""):
+        self.root = fn_node
+        self.where = where
+        self.file = rel or where
+        self.ri = ri
+        self.rel = rel or where
+        self.initial = dict(initial or {})
+        self.state = ProgramState()
+        self.sinks: list[Sink] = []
+        self.arg_vals: dict[int, Val] = {}
+        self.scopes: dict[int, _JsScope] = {}
+        self.safe_fields: set[str] = set()
+        self.nodes = 0
+        self.nested_funcs: dict[tuple, tuple[Node, _JsScope]] = {}  # sym -> (function, defining scope)
+        self.return_stack: list[list[Val]] = []
+        self.active_nested: set[int] = set()
+        self.sources_seen: list[tuple[str, int]] = []  # request reads in this function and called nested ones
+        self.fn_scope = _JsScope(fn_node.id, "function", None)
+        self.scopes[fn_node.id] = self.fn_scope
+        params = fn_node.child_by_field_name("parameters")
+        for c in (params.named_children if params is not None else []):
+            for name in _bind_names(_param_pattern(c)):
+                self.fn_scope.declare(name)
+        self._seed()
+
+    def _seed(self) -> None:
+        for key, trace in self.initial.items():
+            if "." in key:
+                base, field_name = key.split(".", 1)
+                sym = self.fn_scope.resolve(base) or self.fn_scope.declare(base)
+                val = bound_val(trace, self.where, 0, base, detail=trace) if trace else SAFE
+                self.state.set_field(sym, field_name, val)
+                self.state.sym_names.setdefault(sym, base)
+                if not trace:
+                    self.safe_fields.add(key)
+            else:
+                sym = self.fn_scope.resolve(key) or self.fn_scope.declare(key)
+                val = bound_val(trace, self.where, 0, key, detail=trace) if trace else SAFE
+                self.state.set(sym, val, key)
+
+    # --- scopes -------------------------------------------------------------------------
+    def _scope_for(self, node: Node, kind: str, parent: _JsScope) -> _JsScope:
+        sc = self.scopes.get(node.id)
+        if sc is None:
+            sc = _JsScope(node.id, kind, parent)
+            self.scopes[node.id] = sc
+        return sc
+
+    def _declare_in(self, name: str, scope: _JsScope) -> tuple:
+        existing = scope.resolve(name)
+        if existing is not None:
+            return existing
+        return scope.declare(name)
+
+    # --- binding ------------------------------------------------------------------------
+    def _bind(self, pat: Node | None, val: Val, scope: _JsScope, line: int,
+              kind: str = "assignment", rhs_sym: tuple | None = None) -> Val:
+        if pat is None:
+            return val
+        t = pat.type
+        if t in {"identifier", "shorthand_property_identifier_pattern"}:
+            name = _text(pat)
+            sym = self._declare_in(name, scope)
+            v = assign_step(val, name, self.file, line, kind)
+            self.state.set(sym, v, name)
+            return v
+        if t == "pair_pattern":
+            key, value = pat.child_by_field_name("key"), pat.child_by_field_name("value")
+            fname = _string_value(key) if key is not None and key.type == "string" else (
+                _text(key) if key is not None else "")
+            fv = self.state.get_field(rhs_sym, fname) if rhs_sym is not None else None
+            if fv is None:
+                fv = val
+            return self._bind(value, fv, scope, line, "destructuring")
+        if t == "assignment_pattern":
+            left, right = pat.child_by_field_name("left"), pat.child_by_field_name("right")
+            if not (val.tainted or val.unknown) and right is not None:
+                val = self.eval(right, scope)
+            return self._bind(left, val, scope, line, kind)
+        if t == "rest_pattern":
+            for c in pat.named_children:
+                return self._bind(c, val, scope, line, "destructuring")
+            return val
+        if t in {"object_pattern", "array_pattern", "pattern_list"}:
+            for c in pat.named_children:
+                self._bind(c, val, scope, line, "destructuring", rhs_sym=rhs_sym)
+            return val
+        return val
+
+    # --- statements ---------------------------------------------------------------------
+    def run(self) -> tuple[dict, list[Sink]]:
+        body = self.root.child_by_field_name("body")
+        if body is None:
+            return {}, []
+        if body.type == "statement_block":
+            self._exec_block(body, self.fn_scope)
+        else:  # arrow function with an expression body
+            self.eval(body, self.fn_scope)
+        return self.state.flatten(self.safe_fields), _dedupe_sinks(self.sinks)
+
+    def _exec_block(self, node: Node, scope: _JsScope) -> None:
+        for c in node.named_children:
+            self._exec_stmt(c, scope)
+
+    def _exec_stmt(self, n: Node, scope: _JsScope) -> None:
+        self.nodes += 1
+        t = n.type
+        if t == "statement_block":
+            if n is self.root.child_by_field_name("body"):
+                self._exec_block(n, scope)
+            else:
+                self._exec_block(n, self._scope_for(n, "block", scope))
+        elif t in {"variable_declaration", "lexical_declaration"}:
+            for c in n.named_children:
+                self._exec_declarator(c, scope)
+        elif t == "expression_statement":
+            for c in n.named_children:
+                self.eval(c, scope)
+        elif t == "if_statement":
+            self.eval(n.child_by_field_name("condition"), scope)
+            before = self.state.copy()
+            cons = n.child_by_field_name("consequence")
+            if cons is not None:
+                self._exec_stmt(cons, scope)
+            after_cons = self.state
+            self.state = before.copy()
+            alt = n.child_by_field_name("alternative")
+            if alt is not None:
+                self._exec_stmt(alt, scope)
+            self.state = after_cons.join_with(self.state)
+        elif t in {"for_statement", "for_in_statement"}:
+            fsc = self._scope_for(n, "block", scope)
+            if t == "for_in_statement":
                 left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
-                if left is not None and left.type == "identifier" and right is not None:
-                    hit = _expr_taint(right, tainted, where)
-                    if hit:
-                        tainted.setdefault(_text(left), f"{hit} -> {_text(left)} ({at}{_line(n)})")
-        if tainted == before:
-            break
-    return tainted
+                rv = self.eval(right, fsc)
+                elem = Val(rv.tainted, rv.trace, rv.steps, unknown=rv.unknown and not rv.tainted)
+                if left is not None:
+                    if left.type in {"variable_declaration", "lexical_declaration"}:
+                        for c in left.named_children:
+                            self._bind(c.child_by_field_name("name"), elem, fsc, _line(c), "assignment")
+                    else:
+                        self._bind(left, elem, fsc, _line(n), "assignment")
+                body = n.child_by_field_name("body")
+                if body is not None:
+                    self._exec_stmt(body, fsc)
+            else:
+                for c in n.named_children:
+                    if c.type in {"variable_declaration", "lexical_declaration"}:
+                        self._exec_stmt(c, fsc)
+                    elif c.type == "statement_block":
+                        self._exec_stmt(c, fsc)
+                    elif c.type in {"expression_statement"}:
+                        self._exec_stmt(c, fsc)
+                    elif c.type not in {"empty_statement"}:
+                        self.eval(c, fsc)
+        elif t in {"while_statement", "do_statement"}:
+            self.eval(n.child_by_field_name("condition"), scope)
+            body = n.child_by_field_name("body")
+            if body is not None:
+                self._exec_stmt(body, scope)
+        elif t == "switch_statement":
+            self.eval(n.child_by_field_name("value"), scope)
+            for b in n.named_children:
+                if b.type != "switch_body":
+                    continue
+                ssc = self._scope_for(b, "block", scope)
+                for case in b.named_children:
+                    if case.type in {"switch_case", "switch_default"}:
+                        for c in case.named_children:
+                            if c.type == "statement_block":
+                                self._exec_block(c, ssc)
+                            else:
+                                self._exec_stmt(c, ssc)
+        elif t == "try_statement":
+            for c in n.named_children:
+                if c.type == "catch_clause":
+                    csc = self._scope_for(c, "catch", scope)
+                    param = c.child_by_field_name("parameter")
+                    for name in _bind_names(param):
+                        csc.declare(name)
+                    body = c.child_by_field_name("body")
+                    if body is not None:
+                        self._exec_stmt(body, csc)
+                elif c.type == "finally_clause":
+                    for cc in c.named_children:
+                        self._exec_stmt(cc, scope)
+                elif c.type == "statement_block":
+                    self._exec_stmt(c, scope)
+        elif t in {"return_statement", "throw_statement"}:
+            rv = SAFE
+            for c in n.named_children:
+                rv = self.eval(c, scope)
+            if t == "return_statement" and self.return_stack:
+                self.return_stack[-1].append(rv)
+        elif t == "labeled_statement":
+            for c in n.named_children:
+                if c.type != "statement_identifier":
+                    self._exec_stmt(c, scope)
+        elif t in {"function_declaration", "generator_function_declaration"}:
+            name = n.child_by_field_name("name")
+            if name is not None:
+                # analysed independently; connected to this function only through a resolved call
+                self.nested_funcs[scope.declare(_text(name))] = (n, scope)
+        elif t == "class_declaration":
+            name = n.child_by_field_name("name")
+            if name is not None:
+                scope.declare(_text(name))
+        elif t in {"break_statement", "continue_statement", "empty_statement", "import_statement",
+                   "debugger_statement"}:
+            pass
+        elif t in {"comment", "type_alias_declaration", "interface_declaration"}:
+            pass
+        else:
+            self.eval(n, scope)
+
+    def _exec_declarator(self, n: Node, scope: _JsScope) -> None:
+        name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
+        if name is None:
+            return
+        val = self.eval(value, scope) if value is not None else SAFE
+        is_var = n.parent is not None and n.parent.type == "variable_declaration"
+        target = scope.function_scope() if is_var else scope
+        if name.type == "identifier":
+            sym = self._declare_in(_text(name), target)
+            v = assign_step(val, _text(name), self.file, _line(n), "assignment")
+            self.state.set(sym, v, _text(name))
+            if value is not None and value.type in JS_CALLBACK_TYPES:
+                self.nested_funcs[sym] = (value, scope)  # called by name -> local call edge
+        else:
+            for b in _bind_names(name):
+                self._declare_in(b, target)
+            self._bind(name, val, target, _line(n), "destructuring")
+
+    # --- expressions --------------------------------------------------------------------
+    def eval(self, n: Node | None, scope: _JsScope) -> Val:
+        if n is None:
+            return SAFE
+        self.nodes += 1
+        t = n.type
+        if t == "identifier":
+            sym = scope.resolve(_text(n))
+            v = self.state.get(sym) if sym is not None else SAFE
+            self.arg_vals[n.id] = v
+            return v
+        if t == "member_expression":
+            return self._eval_member(n, scope)
+        if t in {"string", "regex"}:
+            v = SAFE
+            self.arg_vals[n.id] = v
+            return v
+        if t in {"number", "true", "false", "null", "undefined"}:
+            v = Val(numeric=(t == "number"))
+            self.arg_vals[n.id] = v
+            return v
+        if t in {"this", "super"}:
+            return SAFE
+        if t == "template_string":
+            subs = []
+            for c in n.named_children:
+                if c.type == "template_substitution":
+                    for e in c.named_children:
+                        subs.append(self.eval(e, scope))
+            v = combine(subs, self.file, _line(n), detail="template literal", dynamic=bool(subs))
+            self.arg_vals[n.id] = v
+            return v
+        if t == "binary_expression":
+            return self._eval_binary(n, scope)
+        if t == "unary_expression":
+            arg = self.eval(n.child_by_field_name("argument") or (n.named_children[-1] if n.named_children else None), scope)
+            op = _text(n).lstrip()[:1]
+            return Val(arg.tainted, arg.trace, arg.steps, arg.unknown, arg.dynamic,
+                       numeric=arg.numeric if op in {"-", "+", "~"} else False)
+        if t in {"await_expression", "parenthesized_expression", "non_null_expression",
+                 "type_assertion", "as_expression", "satisfies_expression"}:
+            cur = n
+            while cur is not None and cur.type in {"await_expression", "parenthesized_expression",
+                                                    "non_null_expression", "type_assertion",
+                                                    "as_expression", "satisfies_expression"}:
+                cur = next((c for c in cur.named_children if c.type not in {
+                    "type_annotation", "type_identifier", "generic_type", "union_type", "predefined_type"}), None)
+            return self.eval(cur, scope)
+        if t == "call_expression":
+            return self._eval_call(n, scope)
+        if t == "new_expression":
+            args = []
+            args_node = n.child_by_field_name("arguments")
+            for a in (args_node.named_children if args_node is not None else []):
+                args.append(self.eval(a, scope))
+            v = combine(args, self.file, _line(n), detail="constructor call")
+            return Val(v.tainted, v.trace, v.steps, unknown=not v.tainted, dynamic=v.dynamic)
+        if t in {"assignment_expression", "augmented_assignment_expression"}:
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            rv = self.eval(right, scope)
+            if t == "augmented_assignment_expression" and left is not None:
+                lv = self.eval(left, scope)
+                rv = combine([lv, rv], self.file, _line(n), detail=_text(n)[:40],
+                             dynamic=(lv.tainted or rv.tainted) and not (lv.numeric and rv.numeric))
+            if left is not None:
+                if left.type == "identifier":
+                    name = _text(left)
+                    sym = self._declare_in(name, scope)
+                    v = assign_step(rv, name, self.file, _line(n), "assignment")
+                    self.state.set(sym, v, name)
+                    return v
+                if left.type == "member_expression":
+                    self._assign_member(left, rv, scope, _line(n))
+                    return rv
+                if left.type == "subscript_expression":
+                    obj = left.child_by_field_name("object")
+                    if obj is not None and obj.type == "identifier":
+                        name = _text(obj)
+                        sym = self._declare_in(name, scope)
+                        self.state.set_field(sym, "*", rv)
+                        self.state.sym_names.setdefault(sym, name)
+                    return rv
+                if left.type in {"object_pattern", "array_pattern"}:
+                    for b in _bind_names(left):
+                        self._declare_in(b, scope)
+                    self._bind(left, rv, scope, _line(n), "destructuring")
+            return rv
+        if t == "update_expression":
+            return self.eval(next((c for c in n.named_children), None), scope)
+        if t == "conditional_expression":
+            self.eval(n.child_by_field_name("condition"), scope)
+            before = self.state.copy()
+            a = self.eval(n.child_by_field_name("consequence"), scope)
+            after_a = self.state
+            self.state = before.copy()
+            b = self.eval(n.child_by_field_name("alternative"), scope)
+            self.state = after_a.join_with(self.state)
+            return join(a, b)
+        if t == "sequence_expression":
+            v = SAFE
+            for c in n.named_children:
+                v = self.eval(c, scope)
+            return v
+        if t == "object":
+            vals = []
+            for c in n.named_children:
+                if c.type == "pair":
+                    key, value = c.child_by_field_name("key"), c.child_by_field_name("value")
+                    if key is not None and key.type == "computed_property_name":
+                        for kc in key.named_children:
+                            self.eval(kc, scope)
+                    v = self.eval(value, scope)
+                    vals.append(v)
+                    if key is not None and _string_value(key) == "$where" and value is not None:
+                        self._record_where(c, v)
+                elif c.type == "spread_element":
+                    vals.append(self.eval(c.named_children[0] if c.named_children else None, scope))
+                elif c.type == "method_definition":
+                    continue
+                else:
+                    vals.append(self.eval(c, scope))
+            return combine(vals, self.file, _line(n))
+        if t == "array":
+            return combine([self.eval(c, scope) for c in n.named_children], self.file, _line(n))
+        if t in JS_CALLBACK_TYPES:
+            if _is_inline_invoked(n):
+                return self._run_callback(n, scope)
+            return SAFE
+        if t == "class":
+            return SAFE
+        if t == "subscript_expression":
+            obj = self.eval(n.child_by_field_name("object"), scope)
+            idx = self.eval(n.child_by_field_name("index"), scope)
+            return combine([obj, idx], self.file, _line(n), detail="index access")
+        if t == "spread_element":
+            return self.eval(n.named_children[0] if n.named_children else None, scope)
+        if t in {"type_annotation", "type_identifier", "predefined_type", "generic_type", "union_type",
+                 "intersection_type", "type_arguments", "type_parameters", "literal_type", "array_type",
+                 "function_type", "object_type", "tuple_type", "parenthesized_type"}:
+            return SAFE
+        # default: combine the values of the named children (conservative)
+        return combine([self.eval(c, scope) for c in n.named_children
+                        if c.type not in {"property_identifier", "private_property_identifier"}],
+                       self.file, _line(n))
+
+    def _run_callback(self, fn: Node, scope: _JsScope) -> Val:
+        csc = _JsScope(fn.id, "function", scope)
+        self.scopes[fn.id] = csc
+        params = fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter")
+        plist = []
+        if params is not None:
+            plist = params.named_children if params.type == "formal_parameters" else [params]
+        for c in plist:
+            for name in _bind_names(_param_pattern(c)):
+                csc.declare(name)
+        body = fn.child_by_field_name("body")
+        if body is None:
+            return SAFE
+        if body.type == "statement_block":
+            self._exec_block(body, csc)
+            return SAFE
+        return self.eval(body, csc)
+
+    def _call_nested(self, fn_node: Node, def_scope: _JsScope, arg_vals: list[Val]) -> Val:
+        """Analyse a nested function that is actually called by name: parameters bound from the
+        call arguments, outer symbols visible through the defining scope (closure capture). An
+        uncalled nested function is never visited, so it cannot contaminate this function."""
+        if fn_node.id in self.active_nested:  # recursion cycle
+            return Val(unknown=True)
+        csc = _JsScope(fn_node.id, "function", def_scope)
+        self.scopes[fn_node.id] = csc
+        params = fn_node.child_by_field_name("parameters") or fn_node.child_by_field_name("parameter")
+        plist = []
+        if params is not None:
+            plist = params.named_children if params.type == "formal_parameters" else [params]
+        for i, c in enumerate(plist):
+            pat = _param_pattern(c)
+            if pat is None:
+                continue
+            val = arg_vals[i] if i < len(arg_vals) else SAFE
+            if pat.type == "assignment_pattern" and i >= len(arg_vals):
+                val = SAFE
+            self._bind(pat, val, csc, _line(fn_node), "argument_binding")
+        body = fn_node.child_by_field_name("body")
+        if body is None:
+            return SAFE
+        self.active_nested.add(fn_node.id)
+        try:
+            if body.type != "statement_block":
+                return self.eval(body, csc)
+            self.return_stack.append([])
+            self._exec_block(body, csc)
+            rets = self.return_stack.pop()
+            if not rets:
+                return SAFE
+            out = rets[0]
+            for r in rets[1:]:
+                out = join(out, r)
+            return out
+        finally:
+            self.active_nested.discard(fn_node.id)
+
+    def _eval_binary(self, n: Node, scope: _JsScope) -> Val:
+        left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+        op = n.child_by_field_name("operator")
+        op_text = _text(op) if op is not None else ""
+        lv = self.eval(left, scope)
+        rv = self.eval(right, scope)
+        if op_text == "+":
+            numeric = lv.numeric and rv.numeric
+            return combine([lv, rv], self.file, _line(n),
+                           detail="numeric addition" if numeric else "string concatenation",
+                           dynamic=not numeric, numeric=numeric)
+        if op_text in {"-", "*", "/", "%", "**"}:
+            numeric = lv.numeric and rv.numeric
+            return combine([lv, rv], self.file, _line(n), detail=f"arithmetic `{op_text}`",
+                           dynamic=False, numeric=numeric)
+        return combine([lv, rv], self.file, _line(n), detail=f"operator `{op_text}`", dynamic=False)
+
+    def _eval_member(self, n: Node, scope: _JsScope) -> Val:
+        obj, prop = n.child_by_field_name("object"), n.child_by_field_name("property")
+        text = _text(n)
+        if _input_prefix(text):
+            self.sources_seen.append((text, _line(n)))
+            v = source_val(text, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        prop_name = _text(prop) if prop is not None else ""
+        if obj is not None and obj.type == "identifier":
+            base = _text(obj)
+            sym = scope.resolve(base)
+            if sym is not None:
+                fv = self.state.get_field(sym, prop_name)
+                if fv is not None:
+                    self.arg_vals[n.id] = fv
+                    return fv
+                bv = self.state.get(sym)
+                if bv.tainted:
+                    v = transform(bv, f"property access .{prop_name} on {base}", self.file, _line(n), "property_access")
+                    self.arg_vals[n.id] = v
+                    return v
+                if bv.unknown:
+                    v = transform(bv, f"property access .{prop_name} on unresolved {base}", self.file, _line(n),
+                                  "property_access")
+                    self.arg_vals[n.id] = v
+                    return v
+                # reading an untracked property of an object that holds tainted properties: conservative
+                if any(k[0] == sym and v2.tainted for k, v2 in self.state.fields.items()):
+                    v = transform(Val(True, "", bv.steps), f"property access .{prop_name} on {base}",
+                                  self.file, _line(n), "property_access")
+                    v = Val(True, f"{base}.{prop_name} ({self.file}:{_line(n)})", v.steps)
+                    self.arg_vals[n.id] = v
+                    return v
+                return SAFE
+        base_val = self.eval(obj, scope) if obj is not None else SAFE
+        if base_val.tainted:
+            v = transform(base_val, f"property access .{prop_name}", self.file, _line(n), "property_access")
+        elif base_val.unknown:
+            v = transform(base_val, f"property access .{prop_name} on unresolved value", self.file, _line(n),
+                          "property_access")
+        else:
+            v = SAFE
+        self.arg_vals[n.id] = v
+        return v
+
+    def _assign_member(self, left: Node, rv: Val, scope: _JsScope, line: int) -> None:
+        obj, prop = left.child_by_field_name("object"), left.child_by_field_name("property")
+        if obj is None or prop is None:
+            return
+        prop_name = _text(prop)
+        if obj.type == "identifier":
+            base = _text(obj)
+            sym = self._declare_in(base, scope)
+            self.state.sym_names.setdefault(sym, base)
+            v = transform(rv, f"property write {base}.{prop_name}", self.file, line, "property_access")
+            if v.tainted:
+                v = Val(True, f"{v.trace} -> {base}.{prop_name} ({self.file}:{line})", v.steps)
+            self.state.set_field(sym, prop_name, v)
+        elif obj.type == "this":
+            base = "this"
+            sym = ("this", self.fn_scope.sid, base)
+            self.state.sym_names.setdefault(sym, base)
+            self.state.set_field(sym, prop_name, rv)
+
+    def _eval_call(self, n: Node, scope: _JsScope) -> Val:
+        fn = n.child_by_field_name("function")
+        args_node = n.child_by_field_name("arguments")
+        arg_nodes = list(args_node.named_children) if args_node is not None else []
+        arg_vals = []
+        for a in arg_nodes:
+            v = self.eval(a, scope)
+            self.arg_vals[a.id] = v
+            arg_vals.append(v)
+        fn_val = SAFE
+        if fn is not None:
+            if fn.type == "member_expression":
+                obj = fn.child_by_field_name("object")
+                if obj is not None and obj.type == "call_expression":
+                    fn_val = self.eval(obj, scope)
+            elif fn.type in {"call_expression", "parenthesized_expression"}:
+                fn_val = self.eval(fn, scope)
+        if fn is not None and fn.type == "identifier":
+            sym = scope.resolve(_text(fn))
+            if sym in self.nested_funcs:
+                def_node, def_scope = self.nested_funcs[sym]
+                v = self._call_nested(def_node, def_scope, arg_vals)
+                self.arg_vals[n.id] = v
+                return v
+        cls = _classify(n, self.ri, self.rel, self.root)
+        if cls:
+            self._record_sink(n, cls, arg_nodes)
+        # result value of the call
+        base = combine([*arg_vals, *([fn_val] if fn_val.tainted else [])], self.file, _line(n),
+                       detail=f"call {_text(fn)[:40]}" if arg_vals else "", dynamic=any(v.dynamic for v in arg_vals))
+        if base.tainted:
+            self.arg_vals[n.id] = base
+            return base
+        if fn_val.unknown:
+            v = Val(unknown=True, dynamic=base.dynamic)
+            self.arg_vals[n.id] = v
+            return v
+        if fn is None:
+            v = Val(unknown=True, dynamic=base.dynamic)
+            self.arg_vals[n.id] = v
+            return v
+        if fn.type == "identifier":
+            name = _text(fn)
+            if name in JS_SAFE_FUNCS:
+                v = Val(False, "", (), False, dynamic=base.dynamic, numeric=name in {"Number", "parseInt", "parseFloat"})
+            else:
+                v = Val(unknown=True, dynamic=base.dynamic)
+            self.arg_vals[n.id] = v
+            return v
+        if fn.type == "member_expression":
+            obj = fn.child_by_field_name("object")
+            prop = fn.child_by_field_name("property")
+            pname = _text(prop) if prop is not None else ""
+            obj_text = _text(obj) if obj is not None else ""
+            if obj_text in JS_SAFE_NAMESPACES:
+                v = Val(unknown=pname not in JS_SAFE_METHODS, dynamic=base.dynamic,
+                        numeric=obj_text == "Math" or (obj_text == "Number" and pname in {"parseInt", "parseFloat"}))
+            elif obj is not None and obj.type == "identifier" and scope.resolve(_text(obj)) is None:
+                if pname in JS_SAFE_METHODS:
+                    v = Val(unknown=False, dynamic=base.dynamic)
+                elif obj_text in {"db", "conn", "pool", "client", "col", "knex", "database"}:
+                    v = Val(unknown=True, dynamic=base.dynamic)
+                else:
+                    v = Val(unknown=True, dynamic=base.dynamic)
+            elif obj is not None and obj.type == "identifier":
+                bv = self.state.get(scope.resolve(_text(obj)))
+                if bv.tainted:
+                    v = bv
+                elif bv.unknown:
+                    v = Val(unknown=True, dynamic=base.dynamic)
+                else:
+                    v = Val(unknown=False, dynamic=base.dynamic)
+            else:
+                v = Val(unknown=True, dynamic=base.dynamic)
+            self.arg_vals[n.id] = v
+            return v
+        v = Val(unknown=True, dynamic=base.dynamic)
+        self.arg_vals[n.id] = v
+        return v
+
+    def _record_sink(self, call: Node, cls: tuple[str, str, str, str], _arg_nodes: list[Node]) -> None:
+        kind, name, conf, rule = cls
+        inner = _innermost_call(call)
+        iargs = inner.child_by_field_name("arguments")
+        nodes = list(iargs.named_children) if iargs is not None else []
+        if kind == "sql":
+            nodes = nodes[:1]  # SQL: only the query text counts; bound parameters are values
+        vals = [self.arg_vals.get(p.id, SAFE) for p in nodes]
+        payload = combine(vals, self.file, _line(call), dynamic=any(v.dynamic for v in vals)) if vals else SAFE
+        dynamic = payload.dynamic
+        if kind == "eval" and any(a.type not in {"string", "number"} for a in nodes):
+            dynamic = True
+        tainted = payload.tainted
+        unknown = payload.unknown and not tainted
+        steps = merge_steps(payload.steps, ({"kind": "sink_argument", "detail": f"argument to {name}",
+                                             "file": self.file, "line": _line(call), "confidence": "high"},)) \
+            if (tainted or unknown) else ()
+        self.sinks.append(Sink(
+            kind, name, _line(call), dynamic, self.file, tainted=tainted, trace=payload.trace,
+            schema_version=SCHEMA_VERSION, provenance=list(steps),
+            taint_certainty="tainted" if tainted else ("unknown" if unknown else "untainted"),
+            sink_confidence=conf, rule=rule))
+
+    def _record_where(self, pair: Node, payload: Val) -> None:
+        tainted = payload.tainted
+        unknown = payload.unknown and not tainted
+        steps = merge_steps(payload.steps, ({"kind": "sink_argument", "detail": "value of $where",
+                                             "file": self.file, "line": _line(pair), "confidence": "high"},)) \
+            if (tainted or unknown) else ()
+        self.sinks.append(Sink(
+            "nosql", "$where", _line(pair), payload.dynamic, self.file, tainted=tainted, trace=payload.trace,
+            schema_version=SCHEMA_VERSION, provenance=list(steps),
+            taint_certainty="tainted" if tainted else ("unknown" if unknown else "untainted"),
+            sink_confidence="medium", rule="MongoDB $where server-side JavaScript"))
+
+
+def _dedupe_sinks(out: list[Sink]) -> list[Sink]:
+    """Chained calls like db.prepare(sql).all() hit one sink twice: keep one per (kind, line),
+    preferring the dynamic one and keeping any taint evidence from either."""
+    best: dict[tuple[str, int], Sink] = {}
+    for s in out:
+        k = (s.kind, s.line)
+        b = best.get(k)
+        if b is None:
+            best[k] = s
+        elif s.dynamic and not b.dynamic:
+            if not s.provenance:
+                s.provenance = b.provenance
+            if b.tainted and not s.tainted:
+                s.taint_certainty = b.taint_certainty
+            s.tainted, s.trace = s.tainted or b.tainted, s.trace or b.trace
+            best[k] = s
+        else:
+            if not b.provenance:
+                b.provenance = s.provenance
+            if s.tainted and not b.tainted:
+                b.taint_certainty = s.taint_certainty
+            b.tainted, b.trace = b.tainted or s.tainted, b.trace or s.trace
+    return sorted(best.values(), key=lambda s: s.line)
+
+
+def _analyze(fn_node: Node, initial: dict[str, str] | None = None, where: str = "",
+             ri: "RepoIndex | None" = None, rel: str = "",
+             sources_out: list | None = None) -> tuple[dict[str, str], list[Sink]]:
+    analyzer = _JsAnalyzer(fn_node, initial, where, ri, rel)
+    result = analyzer.run()
+    if sources_out is not None:
+        sources_out.extend(analyzer.sources_seen)
+    return result
+
+
+def _taint(fn_node: Node, initial: dict[str, str] | None = None, where: str = "") -> dict[str, str]:
+    """Compatibility wrapper: the flattened `name -> trace` view of the analyzed function state."""
+    return _analyze(fn_node, initial, where)[0]
 
 
 def _innermost_call(call: Node) -> Node:
@@ -649,51 +1578,11 @@ def _payload_taint(call: Node, kind: str, tainted: dict[str, str], where: str = 
     return None
 
 
-def _sinks(fn_node: Node, file: str, tainted: dict[str, str] | None = None) -> list[Sink]:
-    tainted = _taint(fn_node, where=file) if tainted is None else tainted
-    out: list[Sink] = []
-    for n in _walk(fn_node):
-        if n.type == "pair":  # {$where: "..."} server-side JS in a Mongo query
-            key, val = n.child_by_field_name("key"), n.child_by_field_name("value")
-            if key is not None and val is not None and _string_value(key) == "$where":
-                hit = _expr_taint(val, tainted, file)
-                out.append(Sink("nosql", "$where", _line(n), _is_dynamic(val), file,
-                                tainted=bool(hit), trace=hit or ""))
-            continue
-        if n.type != "call_expression":
-            continue
-        cls = _classify(n)
-        if not cls:
-            continue
-        kind, name = cls
-        args = n.child_by_field_name("arguments")
-        dynamic = bool(args and _is_dynamic(args))
-        if args and not dynamic:
-            # argument is a variable assigned a dynamic string somewhere in the function
-            idents = {_text(a) for a in args.named_children if a.type == "identifier"}
-            for d in _walk(fn_node):
-                if d.type == "variable_declarator":
-                    nm, val = d.child_by_field_name("name"), d.child_by_field_name("value")
-                    if nm is not None and val is not None and _text(nm) in idents and _is_dynamic(val):
-                        dynamic = True
-        if kind == "eval" and args and any(a.type not in {"string", "number"} for a in args.named_children):
-            dynamic = True
-        hit = _payload_taint(n, kind, tainted, file)
-        out.append(Sink(kind, name, _line(n), dynamic, file, tainted=bool(hit), trace=hit or ""))
-    # chained calls like db.prepare(sql).all() hit one sink twice: keep one per (kind, line),
-    # preferring the dynamic one and keeping any taint evidence from either.
-    best: dict[tuple[str, int], Sink] = {}
-    for s in out:
-        k = (s.kind, s.line)
-        b = best.get(k)
-        if b is None:
-            best[k] = s
-        elif s.dynamic and not b.dynamic:
-            s.tainted, s.trace = s.tainted or b.tainted, s.trace or b.trace
-            best[k] = s
-        else:
-            b.tainted, b.trace = b.tainted or s.tainted, b.trace or s.trace
-    return sorted(best.values(), key=lambda s: s.line)
+def _sinks(fn_node: Node, file: str, tainted: dict[str, str] | None = None,
+           ri: "RepoIndex | None" = None, rel: str = "") -> list[Sink]:
+    """Compatibility wrapper: analyze the function with `tainted` as the initial parameter state
+    and return the sinks recorded at their program points."""
+    return _analyze(fn_node, tainted or {}, where=file, ri=ri, rel=rel or file)[1]
 
 
 # ---------- mapping ----------
@@ -876,7 +1765,9 @@ def _db_clients(ri: RepoIndex, rel: str, node: Node) -> set[str]:
             if tn is not None and tn.type == "type_identifier":
                 tname = _text(tn)
         spec = (fi.imports.get(tname) or fi.requires.get(tname)) if tname else None
-        from_package = bool(spec) and not spec.startswith(".") and spec.split("/", 1)[0] not in ri.top_dirs
+        internal_roots = ri.top_dirs | {"src", "app", "lib", "packages", "apps", "services", "server"}
+        from_package = bool(spec) and not spec.startswith((".", "@/", "~/", "#")) \
+            and spec.split("/", 1)[0] not in internal_roots
         if decos & DB_INJECT_DECORATORS or from_package or DB_RECEIVER.search(name):
             out.add(name)
     return out
@@ -901,7 +1792,7 @@ def _calls(ri: RepoIndex, file: str, node: Node, unresolved: list[str] | None = 
     read because of the file cap) are appended there, so triage knows the deciding code is missing."""
     injected = _injected(ri, file, node)
     clients = _db_clients(ri, file, node) if unresolved is not None else set()
-    for n in _walk(node):
+    for n in _body_walk(node):
         if n.type != "call_expression":
             continue
         fn = n.child_by_field_name("function")
@@ -936,16 +1827,17 @@ MAX_HOPS = 3
 
 def _trace_hops(ri: RepoIndex, hfile: str, handler: Node, htaint: dict[str, str]):
     """Follow calls out of the handler up to MAX_HOPS deep, carrying taint across each hop.
-    Yields (steps, file, method, taint) where steps is [(label, summary, caller file, callee file)]
-    along the chain. A method already visited without user input is visited again if a later
-    call reaches it with user input, so a shared helper is never silently skipped."""
-    out: list[tuple[list, str, Node, dict[str, str]]] = []
+    Yields (steps, file, method, taint, sinks) where steps is [(label, summary, caller file,
+    callee file)] along the chain. A method already visited without user input is visited again if
+    a later call reaches it with user input, so a shared helper is never silently skipped."""
+    out: list[tuple[list, str, Node, dict[str, str], list[Sink]]] = []
     done: set[tuple[str, int, bool]] = set()  # (file, method, reached with user input)
 
     def rec(file: str, node: Node, taint: dict[str, str], steps: list, depth: int,
             ancestors: frozenset) -> None:
         for label, call, tfile, tnode in list(_calls(ri, file, node)):
             if depth > MAX_HOPS:
+                ri.stats["hop_cap_hits"] = ri.stats.get("hop_cap_hits", 0) + 1
                 continue
             key = (tfile, tnode.start_byte)
             if key in ancestors:  # recursion cycle, not a new hop
@@ -964,17 +1856,41 @@ def _trace_hops(ri: RepoIndex, hfile: str, handler: Node, htaint: dict[str, str]
                     for k, v in taint.items():
                         if k.startswith(prefix) and not v:
                             initial[params[i] + k[len(prefix) - 1:]] = ""
-            dtaint = _taint(tnode, initial, where=tfile)
+            dtaint, dsinks = _analyze(tnode, initial, where=tfile, ri=ri, rel=tfile)
+            ri.stats["handlers_analysed"] = ri.stats.get("handlers_analysed", 0) + 1
             dkey = (tfile, tnode.start_byte, any(dtaint.values()))
             if dkey in done:
                 continue
             done.add(dkey)
+            ri.stats["hops_traversed"] = ri.stats.get("hops_traversed", 0) + 1
             nsteps = steps + [(label, _call_summary(label, call), file, tfile)]
-            out.append((nsteps, tfile, tnode, dtaint))
+            out.append((nsteps, tfile, tnode, dtaint, dsinks))
             rec(tfile, tnode, dtaint, nsteps, depth + 1, ancestors | {key})
 
     rec(hfile, handler, htaint, [], 1, frozenset({(hfile, handler.start_byte)}))
     return out
+
+
+def _dimensions(sink: Sink, discovery: str, via: str, unresolved: list, safe_fields: bool) -> dict:
+    """Split confidence dimensions and typed mitigation facts for a candidate path (additive)."""
+    certainty = sink.taint_certainty or ("tainted" if sink.tainted else "untainted")
+    mit = mitigation_confidence(sink.kind, sink.dynamic, sink.tainted, certainty, safe_fields)
+    mitigations: list[dict] = []
+    if mit == "high":
+        mitigations.append({"kind": "query_parameterisation", "families": ["sql"], "confidence": "high",
+                            "detail": "SQL text is a literal; values are bound separately as parameters"})
+    elif mit == "medium":
+        mitigations.append({"kind": "input_validation", "families": ["sql", "nosql", "shell", "path", "eval"],
+                            "confidence": "medium",
+                            "detail": "DTO field coerced to a non-string type by an active validation pipe"})
+    return {
+        "discovery_confidence": discovery,
+        "flow_confidence": flow_confidence(sink.tainted, certainty, bool(via), not unresolved),
+        "sink_confidence": sink.sink_confidence or "medium",
+        "mitigation_confidence": mit,
+        "mitigations": mitigations,
+        "provenance": list(sink.provenance),
+    }
 
 
 def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
@@ -988,9 +1904,12 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
                   confidence=fr.confidence, condition=fr.condition, guards=list(fr.guards))
     if fr.non_prod:  # a route that only exists outside production is a finding on its own
         out.append(Path_(id=f"{fr.method} {fr.full_path}:env:{fr.line}", sources=sources, snippet=hsnip,
-                         sink=Sink("env_route", f"only when {fr.condition}", fr.line, False, fr.file),
-                         **common))
-    if handler is None or not sources:
+                         sink=Sink("env_route", f"only when {fr.condition}", fr.line, False, fr.file,
+                                   taint_certainty="untainted", sink_confidence="high",
+                                   rule="route registered only outside production"),
+                         discovery_confidence=fr.confidence, flow_confidence="high", sink_confidence="high",
+                         mitigation_confidence="none_found", **common))
+    if handler is None:
         return out
     hinit: dict[str, str] = {}
     unresolved: list[str] = []
@@ -998,16 +1917,29 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         hinit[name] = f"{label} ({hfile}:{line})"
         for f in safe:
             hinit[f"{name}.{f}"] = ""  # a DTO field coerced to a number/boolean/enum: not tainted
-    htaint = _taint(handler, hinit, where=hfile)
+    if not sources and not hinit and "req." not in _text(handler):
+        return out  # no request input can reach this handler; nothing to analyze
+    seen_sources: list = []
+    htaint, hsinks = _analyze(handler, hinit, where=hfile, ri=ri, rel=hfile, sources_out=seen_sources)
+    known_sources = {s.expr for s in sources}
+    for expr, line in seen_sources:
+        if expr not in known_sources:
+            known_sources.add(expr)
+            sources.append(Source(expr, line))
+    if not sources:
+        return out
+    ri.stats["handlers_analysed"] = ri.stats.get("handlers_analysed", 0) + 1
+    ri.stats["analysis_nodes"] = ri.stats.get("analysis_nodes", 0)
+    safe_fields = any(v == "" for v in hinit.values())
     # `dao.insert(...)` in the handler looks like a database call, but it is the hop itself:
     # the real query is inside the method, so keep only the hop to avoid reporting it twice.
     # A call on an injected service (`this.items.remove(id)`) is a hop even when its file was not
     # read: the method body holds the query, so the call itself is not a database sink.
     injected_names = set(_injected(ri, hfile, handler)) - _db_clients(ri, hfile, handler)
     hop_vias = {label for label, *_ in _calls(ri, hfile, handler, unresolved)}
-    candidates = [("", hfile, s, hsnip, unresolved) for s in _sinks(handler, hfile, htaint)
+    candidates = [("", hfile, s, hsnip, unresolved, safe_fields) for s in hsinks
                   if s.call not in hop_vias and not _is_service_call(s.call, injected_names)]
-    for steps, dfile, dnode, dtaint in _trace_hops(ri, hfile, handler, htaint):
+    for steps, dfile, dnode, dtaint, dsinks in _trace_hops(ri, hfile, handler, htaint):
         via = " -> ".join(label for label, *_ in steps)
         # Show the call at each hop and the deepest method's own body: the rest may hold
         # unrelated risky calls, and the model would credit them to this sink.
@@ -1021,23 +1953,27 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         deeper = {label for label, *_ in _calls(ri, dfile, dnode, hop_unresolved)}
         injected_d = set(_injected(ri, dfile, dnode)) - _db_clients(ri, dfile, dnode)
         chain_unresolved = list(dict.fromkeys(unresolved + hop_unresolved))
-        candidates += [(via, dfile, s, dsnip, chain_unresolved) for s in _sinks(dnode, dfile, dtaint)
+        candidates += [(via, dfile, s, dsnip, chain_unresolved, safe_fields) for s in dsinks
                        if s.call not in deeper and not _is_service_call(s.call, injected_d)]
-    for i, (via, sfile, s, snip, unres) in enumerate(candidates):
+    for i, (via, sfile, s, snip, unres, sf) in enumerate(candidates):
         out.append(Path_(id=f"{fr.method} {fr.full_path}:{sfile}:{s.line}:{i}", sources=sources, sink=s,
-                         via=via, snippet=snip, unresolved=list(unres), **common))
+                         via=via, snippet=snip, unresolved=list(unres),
+                         **_dimensions(s, fr.confidence, via, unres, sf), **common))
     if not ri.nosql:  # NoSQL calls are only risky where the repo actually uses MongoDB/mongoose
         out = [p for p in out if p.sink.kind != "nosql"]
     return out
 
 
-def map_sources(sources: dict[str, bytes]) -> list[Path_]:
-    ri = RepoIndex(sources)
-    return [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
+def map_sources(sources: dict[str, bytes], stats: dict | None = None) -> list[Path_]:
+    ri = RepoIndex(sources, stats=stats)
+    out = [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
+    if stats is not None:
+        stats["routes"] = stats.get("routes", 0)
+    return out
 
 
-def map_source(code: bytes, file: str) -> list[Path_]:
-    return map_sources({file: code})
+def map_source(code: bytes, file: str, stats: dict | None = None) -> list[Path_]:
+    return map_sources({file: code}, stats=stats)
 
 
 def _is_service_call(call: str, injected_names: set[str]) -> bool:
@@ -1068,15 +2004,20 @@ def _has_nosql_dep(root: Path, files: list[str] | None = None) -> bool:
     return not found
 
 
-def map_repo(root: Path, files: list[str]) -> list[Path_]:
+def map_repo(root: Path, files: list[str], stats: dict | None = None) -> list[Path_]:
+    """Map every route in a repo. `stats` (optional) is filled with §14.1 instrumentation:
+    nodes_visited, handlers_analysed, hops_traversed, hop_cap_hits, routes."""
+    stats = stats if stats is not None else {}
     js = [f for f in files if not f.endswith(".py")]
     py = [f for f in files if f.endswith(".py")]
-    ri = RepoIndex({f: (root / f).read_bytes() for f in js})
+    ri = RepoIndex({f: (root / f).read_bytes() for f in js}, stats=stats)
     ri.nosql = _has_nosql_dep(root, js)
-    out = [p for fr in discover(ri) for p in _paths_for_route(ri, fr)]
+    found = discover(ri)
+    stats["routes"] = stats.get("routes", 0) + len(found)
+    out = [p for fr in found for p in _paths_for_route(ri, fr)]
     if py:
         from .pymapper import map_python
-        out += map_python({f: (root / f).read_bytes() for f in py})
+        out += map_python({f: (root / f).read_bytes() for f in py}, stats=stats)
     return out
 
 
@@ -1100,7 +2041,14 @@ def group_paths(paths: list[Path_]) -> list[Path_]:
         else:
             g = groups[key]
             g.lines = sorted(set(g.lines) | {p.sink.line})
+            if p.sink.tainted and not g.sink.tainted:
+                g.sink.taint_certainty = p.sink.taint_certainty
+                g.provenance = list(p.sink.provenance)
+            elif p.sink.taint_certainty == "unknown" and g.sink.taint_certainty != "tainted":
+                g.sink.taint_certainty = "unknown"
             g.sink.dynamic = g.sink.dynamic or p.sink.dynamic
             g.sink.tainted = g.sink.tainted or p.sink.tainted
             g.sink.trace = g.sink.trace or p.sink.trace
+            if not g.sink.provenance:
+                g.sink.provenance = list(p.sink.provenance)
     return list(groups.values())

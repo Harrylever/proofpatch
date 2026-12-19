@@ -33,6 +33,26 @@ def _inputs(sources: list[dict]) -> list[str]:
     return [e for e in exprs if not any(o != e and o.startswith(e + ".") for o in exprs)]
 
 
+DIMENSIONS = ("discovery_confidence", "flow_confidence", "sink_confidence", "mitigation_confidence")
+
+
+def _confidence(path: dict) -> dict:
+    """Split confidence dimensions (v1.1+); empty dict for runs saved before they existed."""
+    sink = path.get("sink") or {}
+    dims = {}
+    for k in DIMENSIONS:
+        v = path.get(k) or sink.get(k)
+        if v:
+            dims[k] = v
+    return dims
+
+
+def _confidence_line(dims: dict) -> str:
+    if not dims:
+        return ""
+    return "- **Confidence:** " + ", ".join(f"{k.replace('_confidence', '')} {v}" for k, v in dims.items())
+
+
 def _step_text(step: dict) -> str:
     body = "" if step.get("body") is None else " " + (json.dumps(step["body"]) if not isinstance(step["body"], str)
                                                        else step["body"])
@@ -53,7 +73,8 @@ def build_facts(result: dict) -> dict:
     findings = result["findings"]
     facts: dict = {"source": result["source"], "files": result["files"], "candidates": result["candidates"],
                    "triaged": result["triaged"], "sandbox": ex.get("sandbox"), "proven": None, "others": [],
-                   "mode": ex.get("mode") or result.get("mode") or "full", "planned": []}
+                   "mode": ex.get("mode") or result.get("mode") or "full", "planned": [],
+                   "metrics": result.get("metrics") or None}
     for rec in ex.get("planned", []):
         if rec.get("plan"):
             facts["planned"].append({"finding_id": rec["finding_id"], "steps": [_step_text(s) for s in rec["plan"]["steps"]],
@@ -63,7 +84,9 @@ def build_facts(result: dict) -> dict:
         p = f["path"]
         entry = {"id": p["id"], "route": f"{p['method']} {p['route']}", "where": _where(p),
                  "kind": p["sink"]["kind"], "tags": tags_for(p["sink"]["kind"]), "score": f["score"],
-                 "exploitable": f["exploitable"], "reason": f["reason"]}
+                 "exploitable": f["exploitable"], "reason": f["reason"],
+                 "confidence": _confidence(p), "unresolved": p.get("unresolved") or [],
+                 "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or ""}
         if p["id"] == proven_id:
             continue
         entry["status"] = "found, not yet proven" if f["exploitable"] else "judged unlikely"
@@ -83,6 +106,8 @@ def build_facts(result: dict) -> dict:
             "attack_idea": proven["plan"]["explanation"],
             "evidence": _evidence(hit["responses"], hit.get("marker_found_in_steps") or []),
             "judge": (hit.get("judge") or {}).get("reason"), "patch": None,
+            "confidence": _confidence(p), "unresolved": p.get("unresolved") or [],
+            "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or "",
         }
         pt = ex.get("patch")
         if pt and pt.get("skipped"):
@@ -250,6 +275,10 @@ def to_markdown(report: dict) -> str:
                 f"- **Standards:** {_tag_line(pf['tags'])}"]
         if pf["tags"]:
             out.append(f"- **ASVS requirement:** {pf['tags']['asvs']['text']}")
+        if _confidence_line(pf.get("confidence") or {}):
+            out.append(_confidence_line(pf["confidence"]))
+        if pf.get("unresolved"):
+            out.append(f"- **Not shown to the analysis:** {', '.join(pf['unresolved'])}")
         out += ["", "### What was wrong", "", prose["what_was_wrong"], "",
                 "### How it was proven", "", prose["how_it_was_proven"], "",
                 f"Proof: **{pf['proof']}**"
@@ -282,10 +311,34 @@ def to_markdown(report: dict) -> str:
     if f["others"]:
         out += ["## Other findings", "",
                 "These were found in the code but not proven here, so treat them as leads, not facts.", "",
-                "| Route | Where | Class | Standards | Score | Status |", "|---|---|---|---|---|---|"]
+                "| Route | Where | Class | Standards | Score | Status | Confidence | Unknown |",
+                "|---|---|---|---|---|---|---|---|"]
         for o in f["others"]:
             tag = f"{o['tags']['cwe']['id']}, ASVS {o['tags']['asvs']['id']}" if o["tags"] else "-"
             cls = o["tags"]["title"] if o["tags"] else o["kind"]
-            out.append(f"| `{o['route']}` | `{o['where']}` | {cls} | {tag} | {o['score']}/10 | {o['status']} |")
+            dims = o.get("confidence") or {}
+            conf = ", ".join(f"{k.replace('_confidence', '')} {v}" for k, v in dims.items()) or "-"
+            unknown = "; ".join(o.get("unresolved") or []) or "-"
+            out.append(f"| `{o['route']}` | `{o['where']}` | {cls} | {tag} | {o['score']}/10 | {o['status']} "
+                       f"| {conf} | {unknown} |")
+        out.append("")
+    if f.get("metrics"):
+        m = f["metrics"]
+        phases = ", ".join(f"{k} {v} ms" for k, v in (m.get("phases_ms") or {}).items())
+        mapper = m.get("mapper") or {}
+        model = m.get("model") or {}
+        budgets = m.get("budgets") or {}
+        out += ["## Run metrics", ""]
+        if phases:
+            out.append(f"- Phases: {phases}")
+        if mapper:
+            out.append(f"- Mapper: {mapper.get('routes', 0)} routes, {mapper.get('handlers_analysed', 0)} handlers, "
+                       f"{mapper.get('hops_traversed', 0)} hops, {mapper.get('nodes_visited', 0)} nodes")
+        if model:
+            out.append(f"- Model: {model.get('calls', 0)} calls ({model.get('retries', 0)} retries), "
+                       f"{model.get('total_tokens', 0)} tokens")
+        if budgets.get("file_cap") or budgets.get("hop_cap_hits"):
+            out.append(f"- Budgets reached: file cap {'hit' if budgets.get('file_cap') else 'not hit'}, "
+                       f"hop cap hits {budgets.get('hop_cap_hits', 0)}; analysis is partial")
         out.append("")
     return "\n".join(out)

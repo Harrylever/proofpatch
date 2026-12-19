@@ -1,0 +1,112 @@
+{
+  "schema_version": "1",
+  "python": "3.13.5",
+  "platform": "macOS-26.7.3-x86_64-i386-64bit-Mach-O",
+  "time_tolerance": 3.0,
+  "time_slack_ms": 250.0,
+  "repos": {
+    "vuln-express": {
+      "files_scanned": 1,
+      "truncated": false,
+      "map_ms": 3.25,
+      "map_ms_samples": [
+        4.66,
+        2.71,
+        3.25
+      ],
+      "candidates": 1,
+      "candidates_by_kind": {
+        "sql": 1
+      },
+      "tainted": 1,
+      "model_calls": 0,
+      "map_ms_min": 2.71
+    },
+    "vuln-nest": {
+      "files_scanned": 9,
+      "truncated": false,
+      "map_ms": 8.82,
+      "map_ms_samples": [
+        21.2,
+        8.82,
+        8.04
+      ],
+      "candidates": 2,
+      "candidates_by_kind": {
+        "sql": 2
+      },
+      "tainted": 2,
+      "model_calls": 0,
+      "map_ms_min": 8.04
+    },
+    "vuln-fastapi": {
+      "files_scanned": 1,
+      "truncated": false,
+      "map_ms": 3.16,
+      "map_ms_samples": [
+        15.05,
+        2.72,
+        3.16
+      ],
+      "candidates": 1,
+      "candidates_by_kind": {
+        "sql": 1
+      },
+      "tainted": 1,
+      "model_calls": 0,
+      "map_ms_min": 2.72
+    },
+    "vuln-flask": {
+      "files_scanned": 1,
+      "truncated": false,
+      "map_ms": 2.81,
+      "map_ms_samples": [
+        3.43,
+        2.81,
+        2.04
+      ],
+      "candidates": 1,
+      "candidates_by_kind": {
+        "sql": 1
+      },
+      "tainted": 1,
+      "model_calls": 0,
+      "map_ms_min": 2.04
+    },
+    "NodeGoat": {
+      "files_scanned": 33,
+      "truncated": false,
+      "map_ms": 1441.47,
+      "map_ms_samples": [
+        1297.73,
+        1441.47,
+        1533.3
+      ],
+      "candidates": 15,
+      "candidates_by_kind": {
+        "eval": 3,
+        "nosql": 12
+      },
+      "tainted": 10,
+      "model_calls": 0,
+      "map_ms_min": 1297.73
+    },
+    "immich": {
+      "files_scanned": 200,
+      "truncated": true,
+      "map_ms": 1746.26,
+      "map_ms_samples": [
+        1746.26,
+        1757.82,
+        1608.42
+      ],
+      "candidates": 10,
+      "candidates_by_kind": {
+        "path": 10
+      },
+      "tainted": 10,
+      "model_calls": 0,
+      "map_ms_min": 1608.42
+    }
+  }
+}

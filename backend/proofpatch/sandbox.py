@@ -498,12 +498,15 @@ class Sandbox:
         self.containers: list[str] = []
         self.build_log = ""
         self.env = spec.docker_env
+        self.build_s: float | None = None   # §14.1: sandbox build and startup timings
+        self.up_s: float | None = None
 
     def _d(self, *args: str, **kw) -> subprocess.CompletedProcess:
         return _docker(*args, env=self.env, **kw)
 
     # lifecycle -------------------------------------------------------------------------------
     def build(self) -> None:
+        t_build = time.time()
         pre = self.spec.prebuilt
         if pre:  # prepared target: no step of the repo's own Dockerfile runs
             df = self.src.parent / f"{self.src.name}.proofpatch.Dockerfile"
@@ -529,6 +532,7 @@ class Sandbox:
                     "try the repository root or a standalone app")
             args = ["build", "-q", "-t", self.image, str(self.src)]
         r = self._d(*args, timeout=600, check=False)
+        self.build_s = round(time.time() - t_build, 2)
         self.build_log = (r.stdout + r.stderr)[-2000:]
         if r.returncode != 0:
             hint = " (is this target prepared? run scripts/public_prepare.sh)" if pre else ""
@@ -539,6 +543,7 @@ class Sandbox:
             raise SandboxError(f"image build failed{hint}: {self.build_log[-400:]}")
 
     def up(self) -> "Sandbox":
+        t_up = time.time()
         self.build()
         self._d("network", "create", "--internal", self.net)
         for svc in self.spec.services:
@@ -555,6 +560,7 @@ class Sandbox:
                 self.image, *self.spec.cmd)
         self.containers.append(self.app)
         self._wait_healthy()
+        self.up_s = round(time.time() - t_up, 2)
         return self
 
     def _wait_healthy(self) -> None:

@@ -18,6 +18,10 @@ from typing import NamedTuple
 import tree_sitter_python as tspy
 from tree_sitter import Language, Node, Parser
 
+from .dataflow import (SCHEMA_VERSION, ProgramState, Val, SAFE, assign_step, bound_val, combine,
+                       flow_confidence, join, merge_steps, mitigation_confidence, source_val,
+                       transform)
+
 PY = Parser(Language(tspy.language()))
 ROUTE_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
 SAFE_TYPES = {"int", "float", "bool", "UUID", "uuid.UUID", "date", "datetime", "Decimal", "EmailStr"}
@@ -29,6 +33,32 @@ SHELL_CALLS = {"os.system", "os.popen", "subprocess.run", "subprocess.call", "su
                "subprocess.check_output", "subprocess.check_call", "commands.getoutput"}
 PATH_CALLS = {"open", "FileResponse", "send_file", "os.remove", "os.unlink", "shutil.rmtree"}
 SQL_METHODS = {"execute", "executescript", "executemany", "raw"}
+
+# Database packages/constructors for receiver provenance (brief §6.1): `.execute()` on a known
+# DB handle is a SQL sink; `.text()` on an HTTP response is not; sqlalchemy's `text()` is.
+PY_DB_PACKAGES = ("sqlite3", "psycopg2", "psycopg", "pymysql", "MySQLdb", "mysql", "sqlalchemy",
+                  "flask_sqlalchemy", "sqlmodel", "databases", "asyncpg", "aiomysql", "aiosqlite",
+                  "pymongo", "motor", "peewee", "tortoise", "mongoengine", "duckdb")
+PY_DB_CTORS = {"connect", "create_connection", "create_engine", "Session", "sessionmaker",
+               "SQLAlchemy", "create_pool", "ClientSession", "Client", "MongoClient", "Pool",
+               "Database", "cursor", "begin", "Connection", "Engine"}
+PY_DB_TYPES = {"Session", "AsyncSession", "Connection", "Cursor", "Engine", "Database", "Client",
+               "Pool", "SQLAlchemy", "AsyncConnection", "scoped_session"}
+PY_DB_NAME = __import__("re").compile(
+    r"(^|_)(db|conn|connection|cursor|cur|session|engine|pool|database|sqlite|psycopg|sqlalchemy)"
+    r"(_|$)", __import__("re").I)
+PY_SAFE_FUNCS = {"str", "int", "float", "bool", "len", "list", "dict", "tuple", "set", "sorted",
+                 "repr", "isinstance", "range", "enumerate", "zip", "min", "max", "abs", "round",
+                 "sum", "any", "all", "print", "open", "type", "hasattr", "getattr", "hash", "id",
+                 "chr", "ord", "hex", "oct", "bin", "format", "bytes", "bytearray", "frozenset",
+                 "reversed", "map", "filter", "super", "object"}
+PY_SAFE_METHODS = {"get", "join", "format", "strip", "lstrip", "rstrip", "lower", "upper", "title",
+                   "capitalize", "replace", "split", "rsplit", "splitlines", "encode", "decode",
+                   "append", "extend", "insert", "remove", "pop", "items", "keys", "values",
+                   "getlist", "get_json", "resolve", "basename", "dirname", "abspath", "realpath",
+                   "normpath", "exists", "isdir", "isfile", "startswith", "endswith", "isdigit",
+                   "isalnum", "zfill", "count", "index", "find", "update", "copy", "setdefault",
+                   "fetchall", "fetchone", "fetchmany", "cursor", "close", "commit", "rollback"}
 
 
 def _t(n: Node) -> str:
@@ -46,6 +76,31 @@ def _walk(n: Node):
 
 def _line(n: Node) -> int:
     return n.start_point[0] + 1
+
+
+def _is_inline_callback(fn: Node) -> bool:
+    """A lambda passed straight to a call (`sorted(xs, key=lambda v: ...)`): it runs under that
+    call. A nested `def` or a lambda stored in a variable is a separate function (brief §2.2)."""
+    p = fn.parent
+    return p is not None and p.type in {"argument_list", "keyword_argument"}
+
+
+def _body_walk(n: Node, _root: Node | None = None):
+    """Function-body traversal for Python: walks the current function but stops at nested
+    function/class/lambda boundaries (inline-callback lambdas excepted). Iterative: deeply
+    nested code must not hit the recursion limit."""
+    root = _root or n
+    stack = [n]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        for c in reversed(cur.children):
+            if c is not root:
+                if c.type in {"function_definition", "class_definition", "decorated_definition"}:
+                    continue
+                if c.type == "lambda" and not _is_inline_callback(c):
+                    continue
+            stack.append(c)
 
 
 def _str(n: Node | None) -> str | None:
@@ -131,6 +186,50 @@ class _File:
         return ".".join([p for p in pkg if p] + ([rest] if rest else []))
 
 
+def _py_module_is(f: _File, node: Node | None, packages: tuple[str, ...] | str) -> bool:
+    """Does this expression name a module imported from one of `packages` (import / from-import)?"""
+    pkgs = (packages,) if isinstance(packages, str) else packages
+    if node is None:
+        return False
+    if node.type == "identifier":
+        nm = _t(node)
+        mods = []
+        if nm in f.modules:
+            mods.append(f.modules[nm])
+        if nm in f.from_names:
+            mods.append(f.from_names[nm][0])
+        return any(m == p or m.startswith(p + ".") for m in mods for p in pkgs)
+    if node.type == "attribute":
+        return _py_module_is(f, node.child_by_field_name("object"), pkgs)
+    return False
+
+
+def _py_call_is_db(expr: Node | None, f: _File, known: set[str]) -> bool:
+    """Does this expression construct/open a database handle (sqlite3.connect, create_engine,
+    Session(), conn.cursor(), ...)?"""
+    if expr is None or expr.type != "call":
+        return False
+    fn = expr.child_by_field_name("function")
+    if fn is None:
+        return False
+    if fn.type == "attribute":
+        obj = fn.child_by_field_name("object")
+        attr = _t(fn.child_by_field_name("attribute"))
+        if obj is not None and obj.type == "identifier" and _t(obj) in known \
+                and attr in {"cursor", "execute", "begin", "connect", "raw_connection", "session"}:
+            return True
+        if _py_module_is(f, obj, PY_DB_PACKAGES):
+            return True
+        return False
+    if fn.type == "identifier":
+        name = _t(fn)
+        if name in f.from_names:
+            mod, real = f.from_names[name]
+            if any(mod == p or mod.startswith(p + ".") for p in PY_DB_PACKAGES) and real in PY_DB_CTORS:
+                return True
+    return False
+
+
 class _Repo:
     def __init__(self, sources: dict[str, bytes]):
         self.files = {rel: _File(rel, code) for rel, code in sources.items() if rel.endswith(".py")}
@@ -150,6 +249,23 @@ class _Repo:
                     found.setdefault(_t(left), set()).add(val)
             self.file_consts[rel] = local
         self.consts = {k: next(iter(v)) for k, v in found.items() if len(v) == 1}  # unambiguous fallback
+        # names bound to database handles (conn = sqlite3.connect(...), engine = create_engine(...))
+        self.db_vars: dict[str, set[str]] = {rel: set() for rel in self.files}
+        for rel, f in self.files.items():
+            known = self.db_vars[rel]
+            for n in _walk(f.root):
+                if n.type == "assignment":
+                    left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+                    if left is not None and left.type == "identifier" and right is not None \
+                            and _py_call_is_db(right, f, known):
+                        known.add(_t(left))
+                elif n.type == "with_item":
+                    asp = next((c for c in n.named_children if c.type == "as_pattern"), None)
+                    if asp is not None and asp.named_children:
+                        val = asp.named_children[0]
+                        tgt = next((c for c in asp.named_children[1:] if c.type == "as_pattern_target"), None)
+                        if tgt is not None and _py_call_is_db(val, f, known):
+                            known.update(_t(x) for x in _walk(tgt) if x.type == "identifier")
 
     def _const_in(self, dotted: str, name: str) -> str | None:
         target = self.module_file(dotted)
@@ -358,53 +474,989 @@ def _expr_taint(n: Node | None, tainted: dict[str, str], req_objs: set[str], whe
     return None
 
 
-def _taint(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str) -> dict[str, str]:
-    out = dict(tainted)
-    for _ in range(4):
-        before = dict(out)
-        for n in _walk(fn):
-            if n.type != "assignment":
-                continue
-            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
-            hit = _expr_taint(right, out, req_objs, where)
-            if not hit or left is None:
-                continue
-            names = [left] if left.type == "identifier" else [c for c in _walk(left) if c.type == "identifier"]
-            for nm in names:
-                out.setdefault(_t(nm), f"{hit} -> {_t(nm)} ({where}:{_line(n)})")
-        if out == before:
-            break
+# ---------- statement-ordered, scope-keyed taint analysis (brief §2.1, §2.3) ----------
+
+class _PyScope:
+    __slots__ = ("sid", "kind", "parent", "decls")
+
+    def __init__(self, sid, kind: str, parent: "_PyScope | None"):
+        self.sid, self.kind, self.parent = sid, kind, parent
+        self.decls: set[str] = set()
+
+    def declare(self, name: str) -> tuple:
+        self.decls.add(name)
+        return (self.sid, name)
+
+    def resolve(self, name: str) -> tuple | None:
+        s: _PyScope | None = self
+        while s is not None:
+            if name in s.decls:
+                return (s.sid, name)
+            s = s.parent
+        return None
+
+
+def _param_name_nodes(p: Node) -> list[Node]:
+    if p.type == "identifier":
+        return [p]
+    if p.type in {"typed_parameter", "typed_default_parameter", "default_parameter"}:
+        nm = p.child_by_field_name("name")
+        if nm is not None:
+            return [nm]
+        for c in p.named_children:
+            if c.type in {"identifier", "tuple_pattern", "list_pattern"}:
+                return [c]
+        return []
+    if p.type in {"list_splat_pattern", "dictionary_splat_pattern", "tuple_pattern", "list_pattern"}:
+        return [x for x in _walk(p) if x.type == "identifier"]
+    return []
+
+
+def _all_param_names(fn: Node) -> list[str]:
+    params = fn.child_by_field_name("parameters")
+    out: list[str] = []
+    for p in (params.named_children if params is not None else []):
+        for nm in _param_name_nodes(p):
+            out += [_t(x) for x in _walk(nm) if x.type == "identifier"]
     return out
+
+
+def _target_names(node: Node | None, out: set[str]) -> None:
+    if node is None:
+        return
+    if node.type == "identifier":
+        out.add(_t(node))
+    elif node.type in {"attribute", "subscript"}:
+        pass
+    elif node.type in {"pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern",
+                       "dictionary_splat_pattern", "parenthesized_expression", "as_pattern_target"}:
+        for c in node.named_children:
+            _target_names(c, out)
+
+
+def _py_collect_locals(fn: Node) -> tuple[set[str], set[str], set[str]]:
+    """(locals, globals, nonlocals) bound in this function. Python locals are function-scoped;
+    comprehension targets are not locals of the function (they get their own scope)."""
+    names: set[str] = set(_all_param_names(fn))
+    globs: set[str] = set()
+    nonlocals: set[str] = set()
+    for n in _body_walk(fn):
+        t = n.type
+        if t == "global_statement":
+            globs.update(_t(c) for c in n.named_children if c.type == "identifier")
+        elif t == "nonlocal_statement":
+            nonlocals.update(_t(c) for c in n.named_children if c.type == "identifier")
+        elif t == "assignment":
+            _target_names(n.child_by_field_name("left"), names)
+        elif t == "augmented_assignment":
+            _target_names(n.child_by_field_name("left"), names)
+        elif t == "for_statement":
+            _target_names(n.child_by_field_name("left"), names)
+        elif t == "named_expression":
+            first = n.named_children[0] if n.named_children else None
+            _target_names(first, names)
+        elif t == "as_pattern":
+            for c in n.named_children:
+                if c.type == "as_pattern_target":
+                    _target_names(c, names)
+        elif t == "import_statement":
+            for d in n.named_children:
+                if d.type == "dotted_name":
+                    names.add(_t(d).split(".")[0])
+                elif d.type == "aliased_import":
+                    names.add(_t(d.child_by_field_name("alias")))
+        elif t == "import_from_statement":
+            for d in n.named_children[1:]:
+                if d.type == "dotted_name":
+                    names.add(_t(d))
+                elif d.type == "aliased_import":
+                    al = d.child_by_field_name("alias")
+                    if al is not None:
+                        names.add(_t(al))
+    return names, globs, nonlocals
+
+
+def _py_base_ident(n: Node | None) -> str | None:
+    while n is not None:
+        if n.type == "identifier":
+            return _t(n)
+        if n.type in {"attribute", "call", "subscript", "await"}:
+            n = (n.child_by_field_name("object") or n.child_by_field_name("function")
+                 or n.child_by_field_name("value")
+                 or (n.named_children[0] if n.named_children else None))
+            continue
+        if n.type == "parenthesized_expression" and n.named_children:
+            n = n.named_children[0]
+            continue
+        return None
+    return None
+
+
+def _py_flask_prefix(text: str) -> bool:
+    return any(text == p or text.startswith((p + ".", p + "(", p + "[")) for p in FLASK_INPUT)
+
+
+class _PyAnalyzer:
+    """Statement-ordered abstract interpretation of one Python function: last write wins, safe
+    constants kill taint, unresolved calls record `unknown`, symbols are (scope, name)."""
+
+    def __init__(self, fn: Node, initial: dict[str, str], req_objs: set[str], where: str,
+                 repo: "_Repo | None" = None, rel: str = ""):
+        self.fn = fn
+        self.where = where
+        self.file = rel or where
+        self.rel = rel or where
+        self.repo = repo
+        self.req_objs = set(req_objs or ())
+        self.initial = dict(initial or {})
+        self.state = ProgramState()
+        self.sinks: list = []
+        self.arg_vals: dict[int, Val] = {}
+        self.scopes: dict[int, _PyScope] = {}
+        self.safe_fields: set[str] = set()
+        self.nodes = 0
+        self.nested_funcs: dict[str, tuple[Node, _PyScope]] = {}  # name -> (def, defining scope)
+        self.return_stack: list[list[Val]] = []
+        self.active_nested: set[int] = set()
+        self.sources_seen: list[tuple[str, int]] = []  # request reads here and in called nested functions
+        self.fn_scope = _PyScope(fn.id, "function", None)
+        self.scopes[fn.id] = self.fn_scope
+        locals_, self.globals, self.nonlocals = _py_collect_locals(fn)
+        for name in locals_:
+            self.fn_scope.declare(name)
+        # local database-handle hints: `cur = conn.cursor()`, `engine = create_engine(...)`
+        self.db_hints: set[str] = set()
+        if repo is not None and rel in repo.files:
+            self.db_hints |= set(repo.db_vars.get(rel, ()))
+            f = repo.files[rel]
+            for n in _body_walk(fn):
+                if n.type == "assignment":
+                    left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+                    if left is not None and left.type == "identifier" and right is not None \
+                            and _py_call_is_db(right, f, self.db_hints):
+                        self.db_hints.add(_t(left))
+        # parameter type annotations from database packages / DB types
+        params = fn.child_by_field_name("parameters")
+        f = repo.files.get(rel) if repo is not None else None
+        for p in (params.named_children if params is not None else []):
+            if p.type in {"typed_parameter", "typed_default_parameter"}:
+                typ = p.child_by_field_name("type")
+                names = _param_name_nodes(p)
+                if typ is not None and names:
+                    ttext = _t(typ).split("[")[0].split(".")[-1]
+                    from_db = f is not None and any(
+                        _py_module_is(f, typ, pkg) for pkg in PY_DB_PACKAGES)
+                    if ttext in PY_DB_TYPES or from_db:
+                        self.db_hints.add(_t(names[0]))
+        self._seed()
+
+    def _seed(self) -> None:
+        for key, trace in self.initial.items():
+            if "." in key:
+                base, field_name = key.split(".", 1)
+                sym = self._resolve_sym(base) or self.fn_scope.declare(base)
+                val = bound_val(trace, self.where, 0, base, detail=trace) if trace else SAFE
+                self.state.set_field(sym, field_name, val)
+                self.state.sym_names.setdefault(sym, base)
+                if not trace:
+                    self.safe_fields.add(key)
+            else:
+                sym = self._resolve_sym(key) or self.fn_scope.declare(key)
+                val = bound_val(trace, self.where, 0, key, detail=trace) if trace else SAFE
+                self.state.set(sym, val, key)
+
+    def _resolve_sym(self, name: str, scope: _PyScope | None = None) -> tuple | None:
+        if name in self.globals:
+            return ("global", name)
+        if name in self.nonlocals:
+            return ("nonlocal", name)
+        if scope is not None and scope is not self.fn_scope:
+            sym = scope.resolve(name)
+            if sym is not None:
+                return sym
+        return self.fn_scope.resolve(name)
+
+    def _declare(self, name: str, scope: _PyScope | None = None) -> tuple:
+        if name in self.globals:
+            self.state.sym_names.setdefault(("global", name), name)
+            return ("global", name)
+        if name in self.nonlocals:
+            self.state.sym_names.setdefault(("nonlocal", name), name)
+            return ("nonlocal", name)
+        if scope is not None and scope is not self.fn_scope:
+            sym = scope.resolve(name)
+            if sym is not None:
+                return sym
+        return self.fn_scope.declare(name)
+
+    def _scope_for(self, node: Node, kind: str, parent: _PyScope) -> _PyScope:
+        sc = self.scopes.get(node.id)
+        if sc is None:
+            sc = _PyScope(node.id, kind, parent)
+            self.scopes[node.id] = sc
+        return sc
+
+    # --- statements ---------------------------------------------------------------------
+    def run(self) -> tuple[dict, list]:
+        body = self.fn.child_by_field_name("body")
+        if body is None:
+            return {}, []
+        self._exec_block(body, self.fn_scope)
+        return self.state.flatten(self.safe_fields), _dedupe_py_sinks(self.sinks)
+
+    def _exec_block(self, node: Node | None, scope: _PyScope) -> None:
+        if node is None:
+            return
+        for c in node.named_children:
+            self._exec_stmt(c, scope)
+
+    def _exec_stmt(self, n: Node, scope: _PyScope) -> None:
+        self.nodes += 1
+        t = n.type
+        if t == "expression_statement":
+            for c in n.named_children:
+                if c.type == "assignment":
+                    self._exec_assignment(c, scope)
+                else:
+                    self.eval(c, scope)
+        elif t == "assignment":
+            self._exec_assignment(n, scope)
+        elif t == "augmented_assignment":
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            lv = self._eval_target_value(left, scope)
+            rv = self.eval(right, scope)
+            op = _t(n.child_by_field_name("operator")) if n.child_by_field_name("operator") is not None else "+"
+            numeric = lv.numeric and rv.numeric
+            val = combine([lv, rv], self.file, _line(n), detail=f"augmented `{op}`",
+                          dynamic=(op in {"+", "%"} and not numeric), numeric=numeric and op in {"+", "-", "*", "/", "//", "%", "**"})
+            self._bind_target(left, val, scope, _line(n), "assignment")
+        elif t == "if_statement":
+            self.eval(n.child_by_field_name("condition"), scope)
+            before = self.state.copy()
+            cons = n.child_by_field_name("consequence")
+            self._exec_block(cons, scope)
+            after_cons = self.state
+            self.state = before.copy()
+            alt = n.child_by_field_name("alternative")
+            if alt is not None:
+                if alt.type == "block":
+                    self._exec_block(alt, scope)
+                elif alt.type == "elif_clause":
+                    for c in alt.named_children:
+                        if c.type == "block":
+                            self._exec_block(c, scope)
+                        else:
+                            self.eval(c, scope)
+                else:
+                    self._exec_stmt(alt, scope)
+            self.state = after_cons.join_with(self.state)
+        elif t == "for_statement":
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            rv = self.eval(right, scope)
+            elem = Val(rv.tainted, rv.trace, rv.steps, unknown=rv.unknown and not rv.tainted,
+                       dynamic=rv.dynamic)
+            if not (rv.tainted or rv.unknown):
+                elem = SAFE
+            self._bind_target(left, elem, scope, _line(n), "assignment")
+            self._exec_block(n.child_by_field_name("body"), scope)
+            self._exec_block(n.child_by_field_name("alternative"), scope)
+        elif t == "while_statement":
+            self.eval(n.child_by_field_name("condition"), scope)
+            self._exec_block(n.child_by_field_name("body"), scope)
+            self._exec_block(n.child_by_field_name("alternative"), scope)
+        elif t == "try_statement":
+            for c in n.named_children:
+                if c.type == "block":
+                    self._exec_block(c, scope)
+                elif c.type == "except_clause":
+                    for cc in c.named_children:
+                        if cc.type == "as_pattern":
+                            tgt = next((x for x in cc.named_children if x.type == "as_pattern_target"), None)
+                            if tgt is not None:
+                                self._bind_target(tgt, SAFE, scope, _line(cc), "assignment")
+                        elif cc.type == "block":
+                            self._exec_block(cc, scope)
+                elif c.type in {"else_clause", "finally_clause"}:
+                    self._exec_block(c, scope)
+        elif t == "with_statement":
+            for c in n.named_children:
+                if c.type == "with_clause":
+                    for item in c.named_children:
+                        if item.type != "with_item":
+                            continue
+                        asp = next((x for x in item.named_children if x.type == "as_pattern"), None)
+                        if asp is not None and asp.named_children:
+                            val_node = asp.named_children[0]
+                            val = self.eval(val_node, scope)
+                            tgt = next((x for x in asp.named_children[1:] if x.type == "as_pattern_target"), None)
+                            if tgt is not None:
+                                self._bind_target(tgt, val, scope, _line(item), "assignment")
+                                fn = val_node.child_by_field_name("function") if val_node.type == "call" else None
+                                if fn is not None and fn.type == "attribute":
+                                    attr = _t(fn.child_by_field_name("attribute"))
+                                    base = _py_base_ident(fn.child_by_field_name("object"))
+                                    if attr in {"cursor", "session", "connect", "begin"} or base in self.db_hints:
+                                        self.db_hints.update(_t(x) for x in _walk(tgt) if x.type == "identifier")
+                        else:
+                            self.eval(item, scope)
+                elif c.type == "block":
+                    self._exec_block(c, scope)
+        elif t == "return_statement":
+            rv = SAFE
+            for c in n.named_children:
+                rv = self.eval(c, scope)
+            if self.return_stack:
+                self.return_stack[-1].append(rv)
+        elif t == "raise_statement":
+            for c in n.named_children:
+                self.eval(c, scope)
+        elif t in {"global_statement", "nonlocal_statement", "pass_statement", "break_statement",
+                   "continue_statement", "import_statement", "import_from_statement",
+                   "delete_statement", "assert_statement", "comment", "type_alias_statement"}:
+            if t == "assert_statement":
+                for c in n.named_children:
+                    self.eval(c, scope)
+        elif t == "function_definition":
+            # nested definition: analysed independently, connected only through a resolved call
+            name = n.child_by_field_name("name")
+            if name is not None:
+                self.fn_scope.declare(_t(name))
+                self.nested_funcs[_t(name)] = (n, scope)
+        elif t in {"decorated_definition", "class_definition"}:
+            pass  # nested class/decorated definitions stay independent
+        elif t == "block":
+            self._exec_block(n, scope)
+        else:
+            self.eval(n, scope)
+
+    def _eval_target_value(self, left: Node | None, scope: _PyScope) -> Val:
+        if left is None:
+            return SAFE
+        if left.type == "identifier":
+            sym = self._resolve_sym(_t(left), scope)
+            return self.state.get(sym) if sym is not None else SAFE
+        if left.type == "attribute":
+            obj, attr = left.child_by_field_name("object"), _t(left.child_by_field_name("attribute"))
+            if obj is not None and obj.type == "identifier":
+                sym = self._resolve_sym(_t(obj), scope)
+                if sym is not None:
+                    fv = self.state.get_field(sym, attr)
+                    if fv is not None:
+                        return fv
+            return self.eval(left, scope)
+        if left.type == "subscript":
+            obj = left.child_by_field_name("value") or left.child_by_field_name("object")
+            if obj is not None and obj.type == "identifier":
+                sym = self._resolve_sym(_t(obj), scope)
+                if sym is not None:
+                    key = _str(left.named_children[-1]) if len(left.named_children) > 1 else None
+                    fv = self.state.get_field(sym, key or "*")
+                    if fv is not None:
+                        return fv
+            return self.eval(left, scope)
+        return self.eval(left, scope)
+
+    def _exec_assignment(self, n: Node, scope: _PyScope) -> None:
+        left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+        if left is None or right is None:
+            return
+        # chained assignment `a = b = expr`: right may be another assignment
+        if right.type == "assignment":
+            self._exec_assignment(right, scope)
+            right = right.child_by_field_name("left")
+        val = self.eval(right, scope)
+        self._bind_target(left, val, scope, _line(n), "assignment")
+
+    def _bind_target(self, target: Node | None, val: Val, scope: _PyScope, line: int,
+                     kind: str = "assignment") -> Val:
+        if target is None:
+            return val
+        t = target.type
+        if t == "identifier":
+            name = _t(target)
+            sym = self._declare(name, scope)
+            v = assign_step(val, name, self.file, line, kind)
+            self.state.set(sym, v, name)
+            return v
+        if t == "attribute":
+            obj, attr = target.child_by_field_name("object"), target.child_by_field_name("attribute")
+            if obj is not None and obj.type == "identifier" and attr is not None:
+                base = _t(obj)
+                sym = self._declare(base, scope)
+                self.state.sym_names.setdefault(sym, base)
+                prop = _t(attr)
+                v = transform(val, f"property write {base}.{prop}", self.file, line, "property_access")
+                if v.tainted:
+                    v = Val(True, f"{v.trace} -> {base}.{prop} ({self.file}:{line})", v.steps)
+                self.state.set_field(sym, prop, v)
+            return val
+        if t == "subscript":
+            obj = target.child_by_field_name("value") or target.child_by_field_name("object")
+            if obj is not None and obj.type == "identifier":
+                base = _t(obj)
+                sym = self._declare(base, scope)
+                self.state.sym_names.setdefault(sym, base)
+                key = _str(target.named_children[-1]) if len(target.named_children) > 1 else None
+                self.state.set_field(sym, key or "*", val)
+            return val
+        if t in {"pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern",
+                 "dictionary_splat_pattern", "parenthesized_expression", "as_pattern_target"}:
+            for c in target.named_children:
+                if c.type in {"attribute", "subscript"}:
+                    self._bind_target(c, val, scope, line, "destructuring")
+                elif c.type == "identifier":
+                    self._bind_target(c, val, scope, line, "destructuring")
+                else:
+                    self._bind_target(c, val, scope, line, "destructuring")
+            return val
+        return val
+
+    # --- expressions --------------------------------------------------------------------
+    def eval(self, n: Node | None, scope: _PyScope) -> Val:
+        if n is None:
+            return SAFE
+        self.nodes += 1
+        t = n.type
+        if t == "identifier":
+            sym = self._resolve_sym(_t(n), scope)
+            v = self.state.get(sym) if sym is not None else SAFE
+            self.arg_vals[n.id] = v
+            return v
+        if t == "string":
+            interps = []
+            for c in n.named_children:
+                if c.type == "interpolation":
+                    for e in c.named_children:
+                        interps.append(self.eval(e, scope))
+            if interps:
+                v = combine(interps, self.file, _line(n), detail="f-string interpolation", dynamic=True)
+                self.arg_vals[n.id] = v
+                return v
+            return SAFE
+        if t == "concatenated_string":
+            vals = [self.eval(c, scope) for c in n.named_children]
+            v = combine(vals, self.file, _line(n), detail="string concatenation", dynamic=any(x.tainted for x in vals))
+            self.arg_vals[n.id] = v
+            return v
+        if t in {"integer", "float"}:
+            v = Val(numeric=True)
+            self.arg_vals[n.id] = v
+            return v
+        if t in {"true", "false", "none", "ellipsis"}:
+            return SAFE
+        if t == "attribute":
+            return self._eval_attribute(n, scope)
+        if t == "subscript":
+            return self._eval_subscript(n, scope)
+        if t == "call":
+            return self._eval_call(n, scope)
+        if t == "binary_operator":
+            return self._eval_binary(n, scope)
+        if t == "unary_operator":
+            arg = self.eval(n.named_children[-1] if n.named_children else None, scope)
+            op = _t(n.named_children[0]) if n.named_children and n.named_children[0].type == "not_operator" else ""
+            return Val(arg.tainted, arg.trace, arg.steps, arg.unknown, arg.dynamic,
+                       numeric=arg.numeric and op != "not")
+        if t in {"boolean_operator", "comparison_operator", "not_operator"}:
+            vals = [self.eval(c, scope) for c in n.named_children]
+            return combine(vals, self.file, _line(n), detail=f"operator `{t}`", dynamic=False)
+        if t in {"await", "parenthesized_expression"}:
+            cur = n
+            while cur is not None and cur.type in {"await", "parenthesized_expression"}:
+                cur = cur.named_children[0] if cur.named_children else None
+            return self.eval(cur, scope)
+        if t == "conditional_expression":
+            ch = n.named_children
+            if len(ch) >= 3:
+                self.eval(ch[1], scope)
+                before = self.state.copy()
+                a = self.eval(ch[0], scope)
+                after_a = self.state
+                self.state = before.copy()
+                b = self.eval(ch[2], scope)
+                self.state = after_a.join_with(self.state)
+                return join(a, b)
+            return SAFE
+        if t == "named_expression":
+            name_node, value_node = (n.named_children + [None, None])[:2]
+            val = self.eval(value_node, scope)
+            if name_node is not None and name_node.type == "identifier":
+                name = _t(name_node)
+                sym = self._declare(name, None)
+                v = assign_step(val, name, self.file, _line(n), "assignment")
+                self.state.set(sym, v, name)
+                return v
+            return val
+        if t == "assignment":
+            self._exec_assignment(n, scope)
+            left = n.child_by_field_name("left")
+            return self._eval_target_value(left, scope)
+        if t == "augmented_assignment":
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            lv = self._eval_target_value(left, scope)
+            rv = self.eval(right, scope)
+            numeric = lv.numeric and rv.numeric
+            val = combine([lv, rv], self.file, _line(n), detail="augmented assignment",
+                          dynamic=not numeric, numeric=numeric)
+            self._bind_target(left, val, scope, _line(n), "assignment")
+            return val
+        if t == "dictionary":
+            vals = []
+            for c in n.named_children:
+                if c.type == "pair":
+                    key, value = c.named_children[0], c.named_children[-1]
+                    self.eval(key, scope)
+                    vv = self.eval(value, scope)
+                    vals.append(vv)
+                    if _str(key) == "$where" or (_t(key).strip("'\"") == "$where"):
+                        self._record_where(c, vv)
+                else:
+                    vals.append(self.eval(c, scope))
+            return combine(vals, self.file, _line(n))
+        if t == "pair":
+            key, value = n.named_children[0], n.named_children[-1]
+            return self.eval(value, scope)
+        if t in {"list", "tuple", "set", "list_pattern"}:
+            vals = [self.eval(c, scope) for c in n.named_children]
+            return combine(vals, self.file, _line(n))
+        if t in {"list_comprehension", "set_comprehension", "dictionary_comprehension",
+                 "generator_expression"}:
+            return self._eval_comprehension(n, scope)
+        if t == "lambda":
+            if _is_inline_callback(n):
+                csc = _PyScope(n.id, "function", scope)
+                self.scopes[n.id] = csc
+                for name in _all_param_names(n):
+                    csc.declare(name)
+                body = n.child_by_field_name("body") or (n.named_children[-1] if n.named_children else None)
+                if body is not None and body.type != "lambda_parameters":
+                    return self.eval(body, csc)
+            return SAFE
+        if t in {"function_definition", "class_definition", "decorated_definition"}:
+            return SAFE
+        if t == "as_pattern":
+            val = SAFE
+            for c in n.named_children:
+                if c.type != "as_pattern_target":
+                    val = self.eval(c, scope)
+            return val
+        if t == "as_pattern_target":
+            return SAFE
+        if t in {"keyword_argument"}:
+            return self.eval(n.child_by_field_name("value"), scope)
+        if t in {"list_splat", "dictionary_splat", "starred_expression"}:
+            return self.eval(n.named_children[0] if n.named_children else None, scope)
+        if t in {"type", "generic_type", "union_type"}:
+            return SAFE
+        # default: combine the values of the named children
+        return combine([self.eval(c, scope) for c in n.named_children], self.file, _line(n))
+
+    def _eval_attribute(self, n: Node, scope: _PyScope) -> Val:
+        obj, attr = n.child_by_field_name("object"), n.child_by_field_name("attribute")
+        text = _t(n)
+        if _py_flask_prefix(text):
+            self.sources_seen.append((text, _line(n)))
+            v = source_val(text, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        base_id = _py_base_ident(n)
+        if base_id is not None and base_id in self.req_objs:
+            self.sources_seen.append((text, _line(n)))
+            v = source_val(text, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        prop = _t(attr) if attr is not None else ""
+        if obj is not None and obj.type == "identifier":
+            sym = self._resolve_sym(_t(obj), scope)
+            if sym is not None:
+                fv = self.state.get_field(sym, prop)
+                if fv is not None:
+                    self.arg_vals[n.id] = fv
+                    return fv
+                bv = self.state.get(sym)
+                if bv.tainted:
+                    v = transform(bv, f"property access .{prop}", self.file, _line(n), "property_access")
+                    self.arg_vals[n.id] = v
+                    return v
+                if bv.unknown:
+                    v = transform(bv, f"property access .{prop} on unresolved value", self.file, _line(n),
+                                  "property_access")
+                    self.arg_vals[n.id] = v
+                    return v
+                if any(k[0] == sym and v2.tainted for k, v2 in self.state.fields.items()):
+                    steps = merge_steps(({"kind": "property_access",
+                                          "detail": f"property access .{prop} on object with tainted fields",
+                                          "file": self.file, "line": _line(n), "confidence": "medium"},))
+                    v = Val(True, f"{_t(obj)}.{prop} ({self.file}:{_line(n)})", steps)
+                    self.arg_vals[n.id] = v
+                    return v
+                self.arg_vals[n.id] = SAFE
+                return SAFE
+        bv = self.eval(obj, scope) if obj is not None else SAFE
+        if bv.tainted:
+            v = transform(bv, f"property access .{prop}", self.file, _line(n), "property_access")
+        elif bv.unknown:
+            v = transform(bv, f"property access .{prop} on unresolved value", self.file, _line(n), "property_access")
+        else:
+            v = SAFE
+        self.arg_vals[n.id] = v
+        return v
+
+    def _eval_subscript(self, n: Node, scope: _PyScope) -> Val:
+        obj = n.child_by_field_name("value") or n.child_by_field_name("object")
+        text = _t(n)
+        if _py_flask_prefix(text):
+            self.sources_seen.append((text, _line(n)))
+            v = source_val(text, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        base_id = _py_base_ident(obj)
+        if base_id is not None and base_id in self.req_objs:
+            self.sources_seen.append((text, _line(n)))
+            v = source_val(text, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        if obj is not None and obj.type == "identifier":
+            sym = self._resolve_sym(_t(obj), scope)
+            if sym is not None:
+                idx = n.named_children[-1] if len(n.named_children) > 1 else None
+                key = _str(idx) if idx is not None else None
+                fv = self.state.get_field(sym, key or "*")
+                if fv is not None:
+                    self.arg_vals[n.id] = fv
+                    return fv
+                bv = self.state.get(sym)
+                if bv.tainted:
+                    v = transform(bv, "index access", self.file, _line(n), "property_access")
+                    self.arg_vals[n.id] = v
+                    return v
+        vals = [self.eval(c, scope) for c in n.named_children]
+        v = combine(vals, self.file, _line(n), detail="index access")
+        self.arg_vals[n.id] = v
+        return v
+
+    def _eval_binary(self, n: Node, scope: _PyScope) -> Val:
+        left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+        op = n.child_by_field_name("operator")
+        op_text = _t(op) if op is not None else ""
+        lv = self.eval(left, scope)
+        rv = self.eval(right, scope)
+        if op_text in {"+", "%"}:
+            numeric = lv.numeric and rv.numeric
+            return combine([lv, rv], self.file, _line(n),
+                           detail="numeric arithmetic" if numeric else
+                           ("string concatenation" if op_text == "+" else "string formatting"),
+                           dynamic=not numeric, numeric=numeric)
+        if op_text in {"-", "*", "/", "//", "**"}:
+            numeric = lv.numeric and rv.numeric
+            return combine([lv, rv], self.file, _line(n), detail=f"arithmetic `{op_text}`",
+                           dynamic=False, numeric=numeric)
+        return combine([lv, rv], self.file, _line(n), detail=f"operator `{op_text}`", dynamic=False)
+
+    def _eval_comprehension(self, n: Node, scope: _PyScope) -> Val:
+        csc = self._scope_for(n, "comprehension", scope)
+        first = True
+        element_nodes: list[Node] = []
+        for c in n.named_children:
+            if c.type == "for_in_clause":
+                left, right = c.child_by_field_name("left"), c.child_by_field_name("right")
+                rv = self.eval(right, csc if not first else scope)
+                for name in [x for x in _walk(left) if x.type == "identifier"]:
+                    csc.declare(_t(name))
+                elem = Val(rv.tainted, rv.trace, rv.steps, unknown=rv.unknown and not rv.tainted,
+                           dynamic=rv.dynamic) if (rv.tainted or rv.unknown) else SAFE
+                self._bind_target(left, elem, csc, _line(c), "assignment")
+                first = False
+            elif c.type == "if_clause":
+                for e in c.named_children:
+                    self.eval(e, csc)
+            elif first:
+                element_nodes.append(c)
+            else:
+                element_nodes.append(c)
+        vals = [self.eval(e, csc) for e in element_nodes]
+        return combine(vals, self.file, _line(n))
+
+    def _eval_call(self, n: Node, scope: _PyScope) -> Val:
+        fn = n.child_by_field_name("function")
+        args_node = n.child_by_field_name("arguments")
+        arg_nodes = list(args_node.named_children) if args_node is not None else []
+        fn_text = _t(fn) if fn is not None else ""
+        # Flask request input accessed through a method: request.args.get('q'), request.get_json()
+        if fn is not None and (fn.type == "attribute" or fn.type == "call"):
+            base_id = _py_base_ident(fn)
+            if _py_flask_prefix(fn_text) or (base_id is not None and base_id in self.req_objs):
+                self.sources_seen.append((fn_text, _line(n)))
+                arg_vals = []
+                for a in arg_nodes:
+                    v = self.eval(a, scope)
+                    self.arg_vals[a.id] = v
+                    arg_vals.append(v)
+                cls = _classify(n, self.repo, self.rel)
+                if cls:
+                    self._record_sink(n, cls, arg_nodes)
+                v = source_val(fn_text, self.file, _line(n))
+                v = combine([v, *arg_vals], self.file, _line(n), dynamic=v.dynamic)
+                self.arg_vals[n.id] = v
+                return v
+        arg_vals = []
+        for a in arg_nodes:
+            v = self.eval(a, scope)
+            self.arg_vals[a.id] = v
+            arg_vals.append(v)
+        fn_obj_val = SAFE
+        if fn is not None and fn.type == "attribute":
+            obj = fn.child_by_field_name("object")
+            if obj is not None and obj.type not in {"identifier"}:
+                fn_obj_val = self.eval(obj, scope)
+        if fn is not None and fn.type == "identifier" and _t(fn) in self.nested_funcs:
+            def_node, def_scope = self.nested_funcs[_t(fn)]
+            v = self._call_nested(def_node, def_scope, arg_nodes, arg_vals)
+            self.arg_vals[n.id] = v
+            return v
+        cls = _classify(n, self.repo, self.rel)
+        if cls:
+            self._record_sink(n, cls, arg_nodes)
+        base = combine([*arg_vals, *([fn_obj_val] if fn_obj_val.tainted else [])], self.file, _line(n),
+                       detail=f"call {fn_text[:40]}" if arg_vals else "", dynamic=any(v.dynamic for v in arg_vals))
+        if base.tainted:
+            self.arg_vals[n.id] = base
+            return base
+        if fn is None:
+            v = Val(unknown=True, dynamic=base.dynamic)
+            self.arg_vals[n.id] = v
+            return v
+        if fn.type == "identifier":
+            name = _t(fn)
+            if name in PY_SAFE_FUNCS:
+                v = Val(unknown=False, dynamic=base.dynamic,
+                        numeric=name in {"int", "float", "len", "round", "abs", "sum", "ord", "hash"})
+            else:
+                v = Val(unknown=True, dynamic=base.dynamic)
+            self.arg_vals[n.id] = v
+            return v
+        if fn.type == "attribute":
+            obj = fn.child_by_field_name("object")
+            prop = _t(fn.child_by_field_name("attribute")) if fn.child_by_field_name("attribute") is not None else ""
+            if fn_obj_val.tainted:
+                v = fn_obj_val
+            elif fn_obj_val.unknown:
+                v = Val(unknown=True, dynamic=base.dynamic)
+            elif obj is not None and obj.type == "identifier" and self._resolve_sym(_t(obj), scope) is None:
+                # a module/global object (os, json, flask, request, db, ...)
+                if prop in PY_SAFE_METHODS:
+                    v = Val(unknown=False, dynamic=base.dynamic)
+                else:
+                    v = Val(unknown=True, dynamic=base.dynamic)
+            else:
+                # method on a resolved local value: transform of the receiver and args
+                recv = self.state.get(self._resolve_sym(_text_of(obj), scope)) if obj is not None and obj.type == "identifier" else SAFE
+                v = Val(recv.tainted, recv.trace, recv.steps, recv.unknown, dynamic=base.dynamic)
+            self.arg_vals[n.id] = v
+            return v
+        v = Val(unknown=True, dynamic=base.dynamic)
+        self.arg_vals[n.id] = v
+        return v
+
+    def _call_nested(self, fn_node: Node, def_scope: _PyScope, arg_nodes: list[Node],
+                     arg_vals: list[Val]) -> Val:
+        """Analyse a nested function that is called by name: parameters bound from the call
+        arguments, outer symbols visible through the defining scope (closure capture). An uncalled
+        nested function is never visited."""
+        if fn_node.id in self.active_nested:
+            return Val(unknown=True)
+        csc = _PyScope(fn_node.id, "function", def_scope)
+        self.scopes[fn_node.id] = csc
+        locals_, _, _ = _py_collect_locals(fn_node)
+        for name in locals_:
+            csc.declare(name)
+        params = _all_param_names(fn_node)
+        pos_i = 0
+        for a, v in zip(arg_nodes, arg_vals):
+            if a.type == "keyword_argument":
+                kname = a.child_by_field_name("name")
+                if kname is not None:
+                    sym = csc.resolve(_t(kname))
+                    if sym is not None:
+                        self.state.set(sym, assign_step(v, _t(kname), self.file, _line(a), "argument_binding"),
+                                       _t(kname))
+                continue
+            if pos_i < len(params):
+                pname = params[pos_i]
+                sym = csc.resolve(pname)
+                if sym is not None:
+                    self.state.set(sym, assign_step(v, pname, self.file, _line(fn_node), "argument_binding"), pname)
+            pos_i += 1
+        body = fn_node.child_by_field_name("body")
+        if body is None:
+            return SAFE
+        self.active_nested.add(fn_node.id)
+        try:
+            self.return_stack.append([])
+            self._exec_block(body, csc)
+            rets = self.return_stack.pop()
+            if not rets:
+                return SAFE
+            out = rets[0]
+            for r in rets[1:]:
+                out = join(out, r)
+            return out
+        finally:
+            self.active_nested.discard(fn_node.id)
+
+    def _record_sink(self, call: Node, cls: tuple, _arg_nodes: list[Node]) -> None:
+        from .mapper import Sink
+        kind, label, payload_node, conf, rule = cls
+        vals = []
+        if payload_node is not None:
+            v = self.arg_vals.get(payload_node.id)
+            if v is None:
+                v = SAFE
+            vals.append(v)
+        payload = combine(vals, self.file, _line(call), dynamic=any(x.dynamic for x in vals)) if vals else SAFE
+        dynamic = payload.dynamic
+        if kind == "eval" and payload_node is not None and payload_node.type != "string":
+            dynamic = True
+        tainted = payload.tainted
+        unknown = payload.unknown and not tainted
+        if not (dynamic or tainted or unknown):
+            return  # a literal query with bound parameters, a fixed command or path: nothing to inject
+        steps = merge_steps(payload.steps, ({"kind": "sink_argument", "detail": f"argument to {label}",
+                                             "file": self.file, "line": _line(call), "confidence": "high"},)) \
+            if (tainted or unknown) else ()
+        self.sinks.append(Sink(
+            kind, label, _line(call), dynamic, self.file, tainted=tainted, trace=payload.trace,
+            schema_version=SCHEMA_VERSION, provenance=list(steps),
+            taint_certainty="tainted" if tainted else ("unknown" if unknown else "untainted"),
+            sink_confidence=conf, rule=rule))
+
+    def _record_where(self, pair: Node, payload: Val) -> None:
+        from .mapper import Sink
+        tainted = payload.tainted
+        unknown = payload.unknown and not tainted
+        steps = merge_steps(payload.steps, ({"kind": "sink_argument", "detail": "value of $where",
+                                             "file": self.file, "line": _line(pair), "confidence": "high"},)) \
+            if (tainted or unknown) else ()
+        self.sinks.append(Sink(
+            "nosql", "$where", _line(pair), payload.dynamic, self.file, tainted=tainted, trace=payload.trace,
+            schema_version=SCHEMA_VERSION, provenance=list(steps),
+            taint_certainty="tainted" if tainted else ("unknown" if unknown else "untainted"),
+            sink_confidence="medium", rule="MongoDB $where server-side JavaScript"))
+
+
+def _text_of(n: Node | None) -> str:
+    return _t(n) if n is not None else ""
+
+
+def _dedupe_py_sinks(out: list) -> list:
+    best: dict[tuple[str, int], object] = {}
+    for s in out:
+        k = (s.kind, s.line)
+        b = best.get(k)
+        if b is None:
+            best[k] = s
+        elif s.dynamic and not b.dynamic:
+            if not s.provenance:
+                s.provenance = b.provenance
+            if b.tainted and not s.tainted:
+                s.taint_certainty = b.taint_certainty
+            s.tainted, s.trace = s.tainted or b.tainted, s.trace or b.trace
+            best[k] = s
+        else:
+            if not b.provenance:
+                b.provenance = s.provenance
+            if s.tainted and not b.tainted:
+                b.taint_certainty = s.taint_certainty
+            b.tainted, b.trace = b.tainted or s.tainted, b.trace or s.trace
+    return sorted(best.values(), key=lambda s: s.line)
+
+
+def _analyze(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str,
+             repo: "_Repo | None" = None, rel: str = "",
+             sources_out: list | None = None) -> tuple[dict[str, str], list]:
+    analyzer = _PyAnalyzer(fn, tainted, req_objs, where, repo, rel)
+    result = analyzer.run()
+    if sources_out is not None:
+        sources_out.extend(analyzer.sources_seen)
+    return result
+
+
+def _taint(fn: Node, tainted: dict[str, str], req_objs: set[str], where: str) -> dict[str, str]:
+    """Compatibility wrapper: flattened `name -> trace` view of the analyzed function state."""
+    return _analyze(fn, tainted, req_objs, where)[0]
 
 
 # ---------- risky calls ----------
 
 def _dynamic(n: Node | None, fn: Node, seen: set[str] | None = None) -> bool:
-    """f-string with an interpolation, `+`/`%` building, `.format(...)`, or a name assigned one.
-    `seen` stops alias cycles (`a = b`, `b = a`)."""
+    """Legacy dynamic-expression test kept for compatibility. Numeric `+`/`%` no longer count:
+    the analyzer tracks a `dynamic` flag on values instead (brief §6.1)."""
     if n is None:
         return False
     for c in _walk(n):
         if c.type == "interpolation":
             return True
         if c.type == "binary_operator" and any(ch.type in {"+", "%"} for ch in c.children):
-            return True
+            if not (_numeric_literal(c.child_by_field_name("left")) and _numeric_literal(c.child_by_field_name("right"))):
+                return True
         if c.type == "call" and _t(c.child_by_field_name("function")).endswith(".format"):
             return True
-    if n.type == "identifier":
-        seen = set() if seen is None else seen
-        if _t(n) in seen:
-            return False
-        seen.add(_t(n))
-        for a in _walk(fn):
-            if a.type == "assignment" and _t(a.child_by_field_name("left")) == _t(n) and \
-                    _dynamic(a.child_by_field_name("right"), fn, seen):
-                return True
     return False
 
 
-def _classify(call: Node) -> tuple[str, str, Node | None] | None:
-    """(kind, label, the argument that forms the query/command/path)."""
+def _numeric_literal(n: Node | None) -> bool:
+    if n is None:
+        return False
+    if n.type in {"integer", "float"}:
+        return True
+    if n.type == "unary_operator" and n.named_children:
+        return _numeric_literal(n.named_children[-1])
+    if n.type == "parenthesized_expression" and n.named_children:
+        return _numeric_literal(n.named_children[0])
+    if n.type == "binary_operator":
+        op = n.child_by_field_name("operator")
+        return (op is not None and _t(op) in {"+", "-", "*", "/", "//", "%", "**"}
+                and _numeric_literal(n.child_by_field_name("left"))
+                and _numeric_literal(n.child_by_field_name("right")))
+    return False
+
+
+def _py_receiver_is_db(base: Node | None, repo: "_Repo | None", rel: str) -> tuple[bool, str, str]:
+    """(is_database_receiver, confidence, rule) for a SQL method call."""
+    text = _t(base) if base is not None else ""
+    if PY_DB_NAME.search(text):
+        return True, "medium", "receiver name matches a database-handle pattern"
+    if repo is None or rel not in repo.files:
+        return False, "low", ""
+    root = _py_base_ident(base)
+    if root and root in repo.db_vars.get(rel, set()):
+        return True, "high", "receiver constructed from a database package"
+    if root and PY_DB_NAME.search(root):
+        return True, "medium", "receiver name matches a database-handle pattern"
+    return False, "low", ""
+
+
+def _py_is_sqlalchemy_text(fn: Node, repo: "_Repo | None", rel: str) -> bool:
+    if repo is None or rel not in repo.files:
+        return False
+    f = repo.files[rel]
+    if fn.type == "attribute":
+        base = fn.child_by_field_name("object")
+        return _t(fn.child_by_field_name("attribute")) == "text" and _py_module_is(f, base, "sqlalchemy")
+    if fn.type == "identifier":
+        name = _t(fn)
+        if name in f.from_names:
+            mod, real = f.from_names[name]
+            return real == "text" and (mod == "sqlalchemy" or mod.startswith("sqlalchemy."))
+        if name in f.modules and f.modules[name] == "sqlalchemy":
+            return True
+    return False
+
+
+def _classify(call: Node, repo: "_Repo | None" = None, rel: str = "") -> tuple[str, str, Node | None, str, str] | None:
+    """(kind, label, payload argument, sink_confidence, rule) or None. `.text()` and SQL method
+    names are gated by receiver provenance (brief §6.1): `response.text()` is not SQL;
+    `sqlalchemy.text(...)` and `cursor.execute(...)` are."""
     fn = call.child_by_field_name("function")
     if fn is None:
         return None
@@ -414,40 +1466,35 @@ def _classify(call: Node) -> tuple[str, str, Node | None] | None:
         if name.startswith("subprocess.") and first is not None and first.type == "list" \
                 and _t(_kwarg(call, "shell") or call).strip() != "True":
             return None  # an argument list without shell=True is not a shell string
-        return "shell", name, first
+        return "shell", name, first, "high", f"command execution API `{name}`"
     if name in {"eval", "exec"}:
-        return "eval", name, first
+        return "eval", name, first, "high", "dynamic code evaluation"
     if name in PATH_CALLS or name.split(".")[-1] in {"FileResponse", "send_file"}:
-        return "path", name, first or _kwarg(call, "path")
-    if name.split(".")[-1] == "text" and first is not None:
-        return "sql", name, first
+        return "path", name, first or _kwarg(call, "path"), "medium", f"filesystem/path API `{name}`"
+    if _py_is_sqlalchemy_text(fn, repo, rel) and first is not None:
+        return "sql", name, first, "high", "sqlalchemy.text() constructs SQL query text"
     if fn.type == "attribute" and _t(fn.child_by_field_name("attribute")) in SQL_METHODS:
-        label = name if len(name) < 40 else _t(fn.child_by_field_name("attribute"))
-        return "sql", label, first
+        attr = _t(fn.child_by_field_name("attribute"))
+        base = fn.child_by_field_name("object")
+        label = name if len(name) < 40 else attr
+        if attr == "raw":
+            base_text = _t(base) if base is not None else ""
+            if base_text.endswith("objects") or base_text == "objects":
+                return "sql", label, first, "medium", "Django QuerySet.raw() executes raw SQL"
+            is_db, conf, rule = _py_receiver_is_db(base, repo, rel)
+            if is_db:
+                return "sql", label, first, conf, f"{rule}; method `{attr}` is a SQL API"
+            return None
+        is_db, conf, rule = _py_receiver_is_db(base, repo, rel)
+        if not is_db:
+            return None
+        return "sql", label, first, conf, f"{rule}; method `{attr}` is a SQL API"
     return None
 
 
-def _sinks(fn: Node, rel: str, tainted: dict[str, str], req_objs: set[str]):
-    from .mapper import Sink  # the same Sink the JS mapper uses
-    out = []
-    for n in _walk(fn):
-        if n.type == "pair" and _str(n.child_by_field_name("key")) == "$where":
-            val = n.child_by_field_name("value")
-            hit = _expr_taint(val, tainted, req_objs, rel)
-            out.append(Sink("nosql", "$where", _line(n), _dynamic(val, fn), rel, tainted=bool(hit), trace=hit or ""))
-            continue
-        if n.type != "call":
-            continue
-        cls = _classify(n)
-        if not cls:
-            continue
-        kind, label, payload = cls
-        hit = _expr_taint(payload, tainted, req_objs, rel)
-        dynamic = _dynamic(payload, fn) or (kind == "eval" and payload is not None and payload.type != "string")
-        if not dynamic and not hit:
-            continue  # a literal query with bound parameters, a fixed command or path: nothing to inject
-        out.append(Sink(kind, label, _line(n), dynamic, rel, tainted=bool(hit), trace=hit or ""))
-    return out
+def _sinks(fn: Node, rel: str, tainted: dict[str, str], req_objs: set[str], repo: "_Repo | None" = None):
+    """Compatibility wrapper: analyze with `tainted` as the initial parameter state."""
+    return _analyze(fn, tainted, req_objs, rel, repo=repo, rel=rel)[1]
 
 
 # ---------- routes and paths ----------
@@ -494,12 +1541,16 @@ def _iter_routes(repo: _Repo):
                     yield rel, fn, kind, path, _join(prefix, path), methods
 
 
-def map_python(sources: dict[str, bytes]) -> list:
+def map_python(sources: dict[str, bytes], stats: dict | None = None) -> list:
     from .mapper import Path_, Source
+    stats = stats if stats is not None else {}
     repo = _Repo(sources)
+    stats["nodes_visited"] = stats.get("nodes_visited", 0) + sum(
+        sum(1 for _ in _walk(f.root)) for f in repo.files.values())
     paths: list = []
     for rel, fn, kind, path, full, methods in _iter_routes(repo):
-        paths += _paths_for(repo, rel, fn, kind, path, full, methods, Path_, Source)
+        stats["routes"] = stats.get("routes", 0) + 1
+        paths += _paths_for(repo, rel, fn, kind, path, full, methods, Path_, Source, stats)
     return paths
 
 
@@ -509,21 +1560,48 @@ def python_routes(sources: dict[str, bytes]) -> list[PyRoute]:
     return [PyRoute(m, full, rel, _line(fn)) for rel, fn, _, _, full, methods in _iter_routes(repo) for m in methods]
 
 
+def _py_dimensions(sink, via: str, safe_fields: bool) -> dict:
+    certainty = sink.taint_certainty or ("tainted" if sink.tainted else "untainted")
+    mit = mitigation_confidence(sink.kind, sink.dynamic, sink.tainted, certainty, safe_fields)
+    mitigations: list[dict] = []
+    if mit == "high":
+        mitigations.append({"kind": "query_parameterisation", "families": ["sql"], "confidence": "high",
+                            "detail": "SQL text is a literal; values are bound separately as parameters"})
+    return {
+        "discovery_confidence": "high",
+        "flow_confidence": flow_confidence(sink.tainted, certainty, bool(via), True),
+        "sink_confidence": sink.sink_confidence or "medium",
+        "mitigation_confidence": mit,
+        "mitigations": mitigations,
+        "provenance": list(sink.provenance),
+    }
+
+
 def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str, methods: list[str],
-               Path_, Source) -> list:
+               Path_, Source, stats: dict | None = None) -> list:
+    stats = stats if stats is not None else {}
     inputs, req_objs = _handler_inputs(fn, rel, kind, path)
-    tainted = _taint(fn, inputs, req_objs, rel)
+    if not inputs and not req_objs and not any(p in _t(fn) for p in FLASK_INPUT):
+        return []  # no request input can reach this handler; nothing to analyze
+    seen_sources: list = []
+    tainted, sinks = _analyze(fn, inputs, req_objs, rel, repo=repo, rel=rel, sources_out=seen_sources)
+    stats["handlers_analysed"] = stats.get("handlers_analysed", 0) + 1
     sources = [Source(label.split(" (")[0], _line(fn)) for label in inputs.values()]
-    if req_objs or any(_expr_taint(c, {}, set(), rel) for c in _walk(fn) if c.type in {"attribute", "call"}):
+    if req_objs or any(_expr_taint(c, {}, set(), rel) for c in _body_walk(fn) if c.type in {"attribute", "call"}):
         sources += [Source(f"{name} (request)", _line(fn)) for name in sorted(req_objs)]
         if kind in {"flask", "blueprint"}:
             sources += [Source(p, _line(fn)) for p in FLASK_INPUT if p in _t(fn)]
+    known_sources = {s.expr for s in sources}
+    for expr, line in seen_sources:
+        if expr not in known_sources:
+            known_sources.add(expr)
+            sources.append(Source(expr, line))
     if not sources:
         return []
     snippet = _t(fn)
-    candidates = [("", rel, s, snippet) for s in _sinks(fn, rel, tainted, req_objs)]
+    candidates = [("", rel, s, snippet) for s in sinks]
     # one hop: a function in this file or an imported module (crud.find_items(q))
-    for c in _walk(fn):
+    for c in _body_walk(fn):
         if c.type != "call":
             continue
         callee = c.child_by_field_name("function")
@@ -550,13 +1628,15 @@ def _paths_for(repo: _Repo, rel: str, fn: Node, kind: str, path: str, full: str,
             hit = _expr_taint(a, tainted, req_objs, rel)
             if hit:
                 initial[pname] = f"{hit} -> {pname} ({rel}:{_line(c)})"
-        htaint = _taint(hdef, initial, hop_reqs, hfile)
+        htaint, hsinks = _analyze(hdef, initial, hop_reqs, hfile, repo=repo, rel=hfile)
+        stats["handlers_analysed"] = stats.get("handlers_analysed", 0) + 1
+        stats["hops_traversed"] = stats.get("hops_traversed", 0) + 1
         hsnip = f"# route handler ({rel}) calls:\n{_t(c)}\n\n# --- {label} is defined in {hfile} ---\n{_t(hdef)}"
-        candidates += [(label, hfile, s, hsnip) for s in _sinks(hdef, hfile, htaint, hop_reqs)]
+        candidates += [(label, hfile, s, hsnip) for s in hsinks]
     out = []
     for method in methods:
         for i, (via, sfile, s, snip) in enumerate(candidates):
             out.append(Path_(id=f"{method} {full}:{sfile}:{s.line}:{i}", file=rel, route=full, method=method,
                              handler_line=_line(fn), sources=sources, sink=s, route_file=rel, via=via,
-                             snippet=snip, lang="python"))
+                             snippet=snip, lang="python", **_py_dimensions(s, via, False)))
     return out

@@ -1,0 +1,1068 @@
+{
+  "schema_version": "1",
+  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Task 1). label: vulnerable | safe | ambiguous | pending (pending = Task 7 fixed-point work). status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct.",
+  "cases": [
+    {
+      "id": "js-stale-taint-killed",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let q = req.body.q;\n  q = 'SELECT 1';\n  db.query(q);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false,
+          "certainty": "untainted"
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: tainted then overwritten with a constant"
+    },
+    {
+      "id": "js-safe-then-tainted",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let q = 'SELECT 1';\n  q = req.body.q;\n  db.query(q);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true,
+          "certainty": "tainted"
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-chain-3",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let a0 = req.body.q;\n  let a1 = a0;\n  let a2 = a1;\n  db.query(a2);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-chain-5",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let a0 = req.body.q;\n  let a1 = a0;\n  let a2 = a1;\n  let a3 = a2;\n  let a4 = a3;\n  db.query(a4);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FN: five-step chain"
+    },
+    {
+      "id": "js-chain-10",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let a0 = req.body.q;\n  let a1 = a0;\n  let a2 = a1;\n  let a3 = a2;\n  let a4 = a3;\n  let a5 = a4;\n  let a6 = a5;\n  let a7 = a6;\n  let a8 = a7;\n  let a9 = a8;\n  let a10 = a9;\n  db.query(a10);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FN: ten-step chain (four-pass cap)"
+    },
+    {
+      "id": "js-reverse-chain",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let a = b;\n  let b = c;\n  let c = req.body.q;\n  db.query(a);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: multi-pass tainted `a` although it is assigned before `c` exists"
+    },
+    {
+      "id": "js-branch-both-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'a';\n  if (req.query.c) { v = 'b'; } else { v = 'c'; }\n  db.query(v);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-branch-one-tainted",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'a';\n  if (req.query.c) { v = req.body.v; }\n  db.query(v);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-branch-two-sources",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'a';\n  if (req.query.c) { v = req.body.a; } else { v = req.query.b; }\n  db.query(v);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": "provenance must keep both sources"
+    },
+    {
+      "id": "js-loop-carried",
+      "framework": "express",
+      "lang": "js",
+      "label": "pending",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let v = 'safe';\n  for (let i = 0; i < 2; i++) { db.query(v); v = req.body.v; }\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: fixed point for loops"
+    },
+    {
+      "id": "js-early-return",
+      "framework": "express",
+      "lang": "js",
+      "label": "pending",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let q = req.body.q;\n  return res.json({ ok: true });\n  db.query(q);\n});\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 7: unreachable sink after unconditional return"
+    },
+    {
+      "id": "js-destructure-reassign",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const { q } = req.body;\n  q = 'SELECT 1';\n  db.query(q);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-destructure-then-taint",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let { q } = { q: 'SELECT 1' };\n  q = req.body.q;\n  db.query(q);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-unknown-return",
+      "framework": "express",
+      "lang": "js",
+      "label": "ambiguous",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const q = getValue();\n  res.json({ u: req.body.u });\n  db.query(q);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false,
+          "certainty": "unknown"
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FN: unresolved call return must be unknown, not safe"
+    },
+    {
+      "id": "js-shadow-block-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const id = req.params.id;\n  {\n    const id = 'SELECT 1';\n    db.query(id);\n  }\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: same-name block shadowing"
+    },
+    {
+      "id": "js-shadow-block-tainted",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const id = 'SELECT 1';\n  {\n    const id = req.params.id;\n    db.query(id);\n  }\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-shadow-nested-fn",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const id = req.params.id;\n  function lookup() {\n    const id = 'SELECT 1';\n    db.query(id);\n  }\n  res.send('ok');\n});\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "FP: uncalled nested function attributed to the route"
+    },
+    {
+      "id": "js-property-write-read",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const o = {};\n  o.q = req.body.q;\n  db.query(o.q);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FN: property write then read"
+    },
+    {
+      "id": "js-property-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const o = { q: 'x' };\n  o.q = 'SELECT 1';\n  res.json({ u: req.body.u });\n  db.query(o.q);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-aliases-independent",
+      "framework": "express",
+      "lang": "js",
+      "label": "ambiguous",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  let a = req.body.x;\n  let b = a;\n  a = 'SELECT 1';\n  db.query(a);\n  db.query(b);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        },
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: reassigning an alias must not clear the other alias"
+    },
+    {
+      "id": "js-uncalled-nested-fn",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  function unused() { db.query(req.query.sql); }\n  res.send('ok');\n});\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "FP: uncalled nested function with sink"
+    },
+    {
+      "id": "js-numeric-plus",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const a = 1;\n  const b = 2;\n  const n = a + b;\n  res.json({ u: req.body.u });\n  db.query(n);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: numeric + is not string building"
+    },
+    {
+      "id": "js-concat-dynamic",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const n = 'SELECT ' + req.body.x;\n  db.query(n);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "js-lookalike-receivers",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  response.text(req.body.x);\n  element.query(req.body.x);\n  res.json({ x: req.body.x });\n});\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "FP: .query()/.text() on unrelated receivers"
+    },
+    {
+      "id": "js-parameterized-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  db.prepare('SELECT * FROM users WHERE id = ?').all(req.query.id);\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "ts-typed-shadow",
+      "framework": "express",
+      "lang": "ts",
+      "label": "safe",
+      "files": {
+        "a.ts": "app.get('/x', (req: any, res: any) => {\n  const id: string = req.params.id;\n  {\n    const id: string = 'SELECT 1';\n    db.query(id);\n  }\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: TypeScript block shadowing"
+    },
+    {
+      "id": "express-hop-vulnerable",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "routes.js": "const express = require('express');\nconst users = require('./users');\nconst app = express();\napp.get('/users/:id', (req, res) => users.show(req.params.id));\n",
+        "users.js": "function show(id) { return db.query('SELECT * FROM users WHERE id = ' + id); }\nmodule.exports = { show };\n"
+      },
+      "expected": [
+        {
+          "route": "GET /users/:id",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "express-hop-safe-reassign",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "routes.js": "const express = require('express');\nconst users = require('./users');\nconst app = express();\napp.get('/users/:id', (req, res) => users.show(req.params.id));\n",
+        "users.js": "function show(id) { id = 'SELECT 1'; return db.query(id); }\nmodule.exports = { show };\n"
+      },
+      "expected": [
+        {
+          "route": "GET /users/:id",
+          "kind": "sql",
+          "tainted": false
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: hop transfer must use the same kill-on-reassignment semantics"
+    },
+    {
+      "id": "nest-multihop-vulnerable",
+      "framework": "nestjs",
+      "lang": "ts",
+      "label": "vulnerable",
+      "files": {
+        "src/users.controller.ts": "import { Body, Controller, Get, Inject, Param, Post } from '@nestjs/common';\n@Controller('users')\nexport class UsersController {\n  constructor(@Inject('USERS_SERVICE') private readonly users: any) {}\n  @Post('login')\n  login(@Body() body: any) { return this.users.login(body.username); }\n  @Get(':id')\n  find(@Param('id') id: string) { return this.users.byId(id); }\n}\n",
+        "src/users.service.ts": "import { Inject, Injectable } from '@nestjs/common';\n@Injectable()\nexport class UsersServiceImpl {\n  constructor(@Inject('USERS_REPOSITORY') private readonly repo: any) {}\n  login(username: string) { return this.repo.findByCredentials(username); }\n  byId(id: string) { return this.repo.findById(id); }\n}\n",
+        "src/users.repository.ts": "export class UsersRepository {\n  findByCredentials(username: string) {\n    return db.query(\"SELECT * FROM users WHERE username = '\" + username + \"'\");\n  }\n  findById(id: string) {\n    return db.query('SELECT * FROM users WHERE id = ' + id);\n  }\n}\n",
+        "src/users.module.ts": "import { Module } from '@nestjs/common';\nimport { UsersController } from './users.controller';\nimport { UsersServiceImpl } from './users.service';\nimport { UsersRepository } from './users.repository';\n@Module({\n  controllers: [UsersController],\n  providers: [\n    { provide: 'USERS_SERVICE', useClass: UsersServiceImpl },\n    { provide: 'USERS_REPOSITORY', useClass: UsersRepository },\n  ],\n})\nexport class UsersModule {}\n"
+      },
+      "expected": [
+        {
+          "route": "POST /users/login",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "GET /users/:id",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "nest-pipe-safe",
+      "framework": "nestjs",
+      "lang": "ts",
+      "label": "safe",
+      "files": {
+        "src/items.controller.ts": "import { Controller, Get, Param, ParseIntPipe } from '@nestjs/common';\n@Controller('items')\nexport class ItemsController {\n  @Get(':id')\n  find(@Param('id', ParseIntPipe) id: number) {\n    return db.query('SELECT * FROM items WHERE id = ' + id);\n  }\n}\n"
+      },
+      "expected": [],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-stale-taint-killed",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.args.get('q')\n    q = 'SELECT 1'\n    conn.execute(q)\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "FP: tainted then overwritten with a constant"
+    },
+    {
+      "id": "py-safe-then-tainted",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = 'SELECT 1'\n    q = request.args.get('q')\n    conn.execute(q)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-chain-3",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.args.get('q')\n    a1 = a0\n    a2 = a1\n    conn.execute(a2)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-chain-5",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.args.get('q')\n    a1 = a0\n    a2 = a1\n    a3 = a2\n    a4 = a3\n    conn.execute(a4)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": ""
+    },
+    {
+      "id": "py-chain-10",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a0 = request.args.get('q')\n    a1 = a0\n    a2 = a1\n    a3 = a2\n    a4 = a3\n    a5 = a4\n    a6 = a5\n    a7 = a6\n    a8 = a7\n    a9 = a8\n    a10 = a9\n    conn.execute(a10)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": ""
+    },
+    {
+      "id": "py-reverse-chain",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a = b\n    b = c\n    c = request.args.get('q')\n    conn.execute(a)\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "FP: multi-pass tainted `a` although it is assigned before `c` exists"
+    },
+    {
+      "id": "py-branch-both-safe",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.args.get('c'):\n        v = 'b'\n    else:\n        v = 'c'\n    conn.execute(v)\n"
+      },
+      "expected": [],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-branch-one-tainted",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.args.get('c'):\n        v = request.args.get('v')\n    conn.execute(v)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-branch-two-sources",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'a'\n    if request.args.get('c'):\n        v = request.args.get('a')\n    else:\n        v = request.form.get('b')\n    conn.execute(v)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-loop-carried",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "pending",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    v = 'safe'\n    for i in range(2):\n        conn.execute(v)\n        v = request.args.get('v')\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 7: fixed point for loops"
+    },
+    {
+      "id": "py-early-return",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "pending",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = request.args.get('q')\n    return {'ok': True}\n    conn.execute(q)\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 7: unreachable sink after return"
+    },
+    {
+      "id": "py-destructure-reassign",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q, r = request.args.get('q'), 'x'\n    q = 'SELECT 1'\n    conn.execute(q)\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "FP: tuple unpack then safe reassignment"
+    },
+    {
+      "id": "py-destructure-tainted",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a, b = request.args.getlist('q')\n    conn.execute(a)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-unknown-return",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "ambiguous",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = get_value()\n    conn.execute(q)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": false,
+          "certainty": "unknown"
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FN: unresolved call return must be unknown, not dropped"
+    },
+    {
+      "id": "py-shadow-comprehension",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "ambiguous",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    x = request.args.get('x')\n    vals = [x for x in ['safe']]\n    conn.execute(x)\n    conn.execute(vals[0])\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: comprehension variable must not leak into the enclosing scope"
+    },
+    {
+      "id": "py-global-taint",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    global g\n    g = request.args.get('g')\n    conn.execute(g)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "global binding"
+    },
+    {
+      "id": "py-property-write-read",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    o = {}\n    o['q'] = request.args.get('q')\n    conn.execute(o['q'])\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": ""
+    },
+    {
+      "id": "py-property-safe",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    o = {'q': 'x'}\n    o['q'] = 'SELECT 1'\n    conn.execute(o['q'])\n"
+      },
+      "expected": [],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-aliases-independent",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "ambiguous",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a = request.args.get('x')\n    b = a\n    a = 'SELECT 1'\n    conn.execute(a)\n    conn.execute(b)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: `a` was safely reassigned; only `b` stays tainted"
+    },
+    {
+      "id": "py-uncalled-nested-fn",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def unused():\n        conn.execute(request.args.get('sql'))\n    return {'ok': True}\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "FP: uncalled nested function with sink"
+    },
+    {
+      "id": "py-lookalike-text",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "ambiguous",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    response.text(request.args.get('x'))\n    element.text()\n    conn.execute(request.args.get('x'))\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: .text() on an HTTP response/element is not SQL"
+    },
+    {
+      "id": "py-lookalike-receiver",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "ambiguous",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    thing.execute(request.args.get('x'))\n    conn.execute(request.args.get('x'))\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "FP: .execute() on an unrelated receiver"
+    },
+    {
+      "id": "py-sqlalchemy-text",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\nfrom sqlalchemy import text\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    q = text('SELECT ' + request.args.get('x'))\n    conn.execute(q)\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        },
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": "sqlalchemy.text() is a SQL sink"
+    },
+    {
+      "id": "py-numeric-plus-percent",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    a = 1\n    b = 2\n    n = a + b\n    m = a % b\n    conn.execute(n)\n    conn.execute(m)\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "FP: numeric + and % are not dynamic strings"
+    },
+    {
+      "id": "py-fastapi-fstring-vulnerable",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI\napp = FastAPI()\ndb = sqlite3.connect(':memory:')\n\n@app.get('/users/{user_id}')\ndef get_user(user_id: str):\n    db.execute(f\"SELECT * FROM users WHERE id = '{user_id}'\")\n"
+      },
+      "expected": [
+        {
+          "route": "GET /users/{user_id}",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-fastapi-int-safe",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI\napp = FastAPI()\ndb = sqlite3.connect(':memory:')\n\n@app.get('/numeric/{user_id}')\ndef get_user(user_id: int):\n    db.execute(f\"SELECT * FROM users WHERE id = {user_id}\")\n"
+      },
+      "expected": [],
+      "status": "passed-before",
+      "notes": "int coercion removes string payloads (still not authorization)"
+    },
+    {
+      "id": "py-flask-vulnerable",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "app.py": "import sqlite3\nfrom flask import Flask, request\napp = Flask(__name__)\ndb = sqlite3.connect(':memory:')\n\n@app.get('/search')\ndef search():\n    q = request.args.get('q')\n    db.execute(f\"SELECT * FROM items WHERE name = '{q}'\")\n"
+      },
+      "expected": [
+        {
+          "route": "GET /search",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": ""
+    },
+    {
+      "id": "py-flask-int-converter-safe",
+      "framework": "flask",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "app.py": "import sqlite3\nfrom flask import Flask\napp = Flask(__name__)\ndb = sqlite3.connect(':memory:')\n\n@app.get('/item/<int:item_id>')\ndef item(item_id):\n    db.execute('SELECT * FROM items WHERE id = ' + str(item_id))\n"
+      },
+      "expected": [],
+      "status": "passed-before",
+      "notes": "Flask <int:> converter coerces to int"
+    },
+    {
+      "id": "py-subprocess-list-safe",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    import subprocess\n    subprocess.run(['ls', request.args.get('d')])\n"
+      },
+      "expected": [],
+      "status": "passed-before",
+      "notes": "argument list without shell=True is not a shell string"
+    },
+    {
+      "id": "js-called-nested-fn",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  function run() {\n    db.query(req.body.q);\n  }\n  run();\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": "Task 2: a called nested function is connected by a resolved call edge"
+    },
+    {
+      "id": "js-called-nested-closure-return",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "app.get('/x', (req, res) => {\n  const q = req.body.q;\n  const build = () => 'SELECT ' + q;\n  db.query(build());\n});\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 2: closure capture through a called nested arrow returning tainted text"
+    },
+    {
+      "id": "py-called-nested-fn",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def run():\n        conn.execute(request.args.get('q'))\n    run()\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "passed-before",
+      "notes": "Task 2: called nested function call edge (Python)"
+    },
+    {
+      "id": "py-called-nested-return",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import sqlite3\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nconn = sqlite3.connect(':memory:')\n\n@app.get('/x')\ndef handler(request: Request):\n    def build():\n        return 'SELECT ' + request.args.get('q')\n    conn.execute(build())\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "sql",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 2: return value of a called nested function carries taint back"
+    }
+  ]
+}

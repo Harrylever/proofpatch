@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .benchmarks import score
 from .config import Settings
+from .dataflow import SCHEMA_VERSION
 from .detect import detect
 from .exploit import plan_only, prove
 from .ingest import IngestResult, collect_files, ingest, save_paste
@@ -81,13 +82,63 @@ def finding_card(f: dict) -> dict:
             "exploitable": f["exploitable"], "parsed": f["parsed"], "vuln_type": f["vuln_type"],
             "reason": f["reason"], "tags": std if f["exploitable"] else None,
             "app": _app_of(p.get("route_file") or p["file"]),
-            "guards": p.get("guards") or [], "unresolved": p.get("unresolved") or []}
+            "guards": p.get("guards") or [], "unresolved": p.get("unresolved") or [],
+            # additive (v1.1): split confidence dimensions and taint certainty; old runs lack them
+            "confidence": {k: p.get(k) for k in ("discovery_confidence", "flow_confidence",
+                                                 "sink_confidence", "mitigation_confidence") if p.get(k)},
+            "taint_certainty": (p.get("sink") or {}).get("taint_certainty") or ""}
 
 
 def model_row(row: dict) -> dict:
     keep = {k: row.get(k) for k in ("step", "model", "latency_s", "finish_reason", "error", "attempt")}
     keep["tokens"] = (row.get("usage") or {}).get("total_tokens")
     return {k: v for k, v in keep.items() if v is not None}
+
+
+def _new_metrics() -> dict:
+    """§14.1 instrumentation recorded with every run (additive to result.json)."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "phases_ms": {},
+        "mapper": {},
+        "model": {"calls": 0, "retries": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "sandbox": {},
+        "budgets": {"file_cap": False, "hop_cap_hits": 0, "analysis_partial": False},
+    }
+
+
+def _accumulate_model(metrics: dict, row: dict) -> None:
+    m = metrics["model"]
+    m["calls"] += 1
+    if "error" in row or str(row.get("step", "")).endswith("_retry"):
+        m["retries"] += 1
+    usage = row.get("usage") or {}
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        try:
+            m[k] += int(usage.get(k) or 0)
+        except (TypeError, ValueError):
+            pass
+
+
+def _annotate_evidence(result: dict, exploit_out: dict) -> None:
+    """Set execution_status / fix_status on each finding's path (additive, never a verdict)."""
+    proven_id = (exploit_out.get("proven") or {}).get("finding_id")
+    tried_ids = {t.get("finding_id") for t in exploit_out.get("tried") or []}
+    patch = exploit_out.get("patch") or {}
+    for f in result.get("findings", []):
+        p = f.get("path") or {}
+        fid = p.get("id")
+        if fid == proven_id:
+            p["execution_status"] = "proven"
+            if patch.get("fixed"):
+                p["fix_status"] = "fix_verified"
+            elif patch and not patch.get("skipped"):
+                p["fix_status"] = "attempted"
+        elif fid in tried_ids:
+            p["execution_status"] = "inconclusive"
+        else:
+            p.setdefault("execution_status", "not_attempted")
+        p.setdefault("fix_status", "not_attempted")
 
 
 def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
@@ -102,29 +153,46 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         raise ValueError(f"mode must be one of {MODES}")
     run_dir = run_dir or settings.runs_dir / time.strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
+    metrics = _new_metrics()
     nexus = nexus or Nexus(settings, log_path=run_dir / "routing.jsonl")
-    nexus.on_call = lambda row: emit("model", **model_row(row))
+
+    def on_model(row: dict) -> None:
+        _accumulate_model(metrics, row)
+        emit("model", **model_row(row))
+
+    nexus.on_call = on_model
     source = label or (src if code is None else "pasted code")
 
     emit("step", step="ingest", status="start", source=source)
+    t_phase = time.perf_counter()
     ing: IngestResult = (collect_files(save_paste(code, run_dir / "work"), settings.max_files) if code is not None
                          else ingest(src, run_dir / "work", settings.max_files))
     # identify the stack (no model calls); pasted code has no manifest, so it is never stopped here
     stack = detect(ing.root) if code is None else {"apps": [], "supported": True, "message": "pasted code"}
+    metrics["phases_ms"]["ingest"] = round((time.perf_counter() - t_phase) * 1000, 2)
+    metrics["budgets"]["file_cap"] = bool(ing.truncated)
+    metrics["budgets"]["max_files"] = settings.max_files
     emit("step", step="ingest", status="done", files=len(ing.files), truncated=ing.truncated, stack=stack)
 
     emit("step", step="map", status="start")
-    paths = map_repo(ing.root, ing.files)
+    t_phase = time.perf_counter()
+    paths = map_repo(ing.root, ing.files, stats=metrics["mapper"])
+    metrics["phases_ms"]["map"] = round((time.perf_counter() - t_phase) * 1000, 2)
+    metrics["budgets"]["hop_cap_hits"] = metrics["mapper"].get("hop_cap_hits", 0)
+    metrics["budgets"]["analysis_partial"] = metrics["budgets"]["hop_cap_hits"] > 0
     if not stack["supported"] and not paths:
         # nothing proofpatch maps: say so plainly instead of a misleading "nothing to prove"
         emit("step", step="map", status="skipped", reason=stack["message"])
         for s in ("triage", "exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason=stack["message"])
-        result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
-                  "candidates": 0, "triaged": 0, "findings": [], "run_dir": str(run_dir), "stack": stack,
-                  "unsupported": stack["message"]}
+        metrics["phases_ms"]["triage"] = metrics["phases_ms"]["exploit"] = metrics["phases_ms"]["patch"] = 0.0
+        result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
+                  "truncated": ing.truncated, "candidates": 0, "triaged": 0, "findings": [],
+                  "run_dir": str(run_dir), "stack": stack, "unsupported": stack["message"], "metrics": metrics}
         emit("step", step="report", status="start")
+        t_phase = time.perf_counter()
         report = build_report(result, nexus)  # nothing proven, so no model call
+        metrics["phases_ms"]["report"] = round((time.perf_counter() - t_phase) * 1000, 2)
         report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n"
         write_report_files(run_dir, report)
         result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
@@ -139,12 +207,15 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
          routes=sorted({f"{p.method} {p.route}" for p in paths}), warning=stack.get("warning"))
 
     emit("step", step="triage", status="start", limit=settings.max_triage)
+    t_phase = time.perf_counter()
     ranked = triage(paths, nexus, settings.max_triage) if paths else []
+    metrics["phases_ms"]["triage"] = round((time.perf_counter() - t_phase) * 1000, 2)
     emit("step", step="triage", status="done", findings=[finding_card(f) for f in ranked])
 
-    result = {"source": source, "mode": mode, "files": len(ing.files), "truncated": ing.truncated,
-              "candidates": len(paths), "triaged": len(ranked), "findings": ranked, "run_dir": str(run_dir),
-              "stack": stack}
+    result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
+              "truncated": ing.truncated, "candidates": len(paths), "triaged": len(ranked),
+              "findings": ranked, "run_dir": str(run_dir), "stack": stack, "metrics": metrics}
+    t_phase = time.perf_counter()
     if exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
                                          settings.runs_dir / "remote_sandboxes.json", candidates=len(paths),
@@ -155,11 +226,19 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     else:
         for s in ("exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason="not requested")
+    metrics["phases_ms"]["exploit"] = round((time.perf_counter() - t_phase) * 1000, 2)
+    if result.get("exploit"):
+        _annotate_evidence(result, result["exploit"])
+        sbx = result["exploit"].get("sandbox") or {}
+        if sbx.get("timings_s"):
+            metrics["sandbox"] = sbx["timings_s"]
 
     if _is_nodegoat(ing.root):  # score the run against NodeGoat's documented flaws
         result["benchmark"] = score(result)
     emit("step", step="report", status="start")
+    t_phase = time.perf_counter()
     report = build_report(result, nexus)
+    metrics["phases_ms"]["report"] = round((time.perf_counter() - t_phase) * 1000, 2)
     if stack.get("apps"):
         report["markdown"] += f"\n\n## Stack\n\n{stack.get('warning') or stack['message']}\n"
     if bm := result.get("benchmark"):
@@ -252,6 +331,9 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
         # the proof step, and the steps that never ran get marked skipped rather than left blank.
         step = "verify"
         with host as docker_env, Sandbox(src, _on(spec, docker_env)) as sb:
+            build_s, up_s = getattr(sb, "build_s", None), getattr(sb, "up_s", None)
+            if build_s is not None or up_s is not None:
+                out["sandbox"]["timings_s"] = {"build": build_s, "up": up_s}
             emit("step", step="verify", status="start", note="target is up in the sandbox")
             for f in targets:
                 rec = prove(f, sb, nexus, src, ing.files, emit=emit)

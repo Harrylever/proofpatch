@@ -2,8 +2,12 @@
 import json
 import re
 
+from .dataflow import render_provenance
 from .mapper import Path_, group_paths, rank_paths
 from .nexus import Nexus
+
+SNIPPET_BUDGET = 3000  # total characters for static evidence + handler code in the triage prompt
+PROVENANCE_BUDGET = 1100
 
 SYSTEM = (
     "You are a code security triager. Given one web route handler and a candidate "
@@ -16,22 +20,46 @@ SYSTEM = (
 
 
 def _prompt(p: Path_) -> str:
+    """Triage prompt. Mapper output is presented as *facts from static analysis* (with separate
+    confidence dimensions and structured provenance), not as a verdict; the model decides. The
+    provenance block and handler code share the 3000-character snippet budget so the deciding
+    code is never pushed out entirely."""
+    sink = p.sink
+    certainty = getattr(sink, "taint_certainty", "") or ("tainted" if sink.tainted else "untainted")
+    sink_conf = getattr(sink, "sink_confidence", "") or "unresolved"
+    rule = getattr(sink, "rule", "")
+    steps = getattr(sink, "provenance", None) or getattr(p, "provenance", None) or []
+    evidence: list[str] = ["Static analysis evidence (facts from the mapper, not a verdict):"]
+    evidence.append(
+        f"- dataflow: {certainty}" + (f"; mapper trace: {sink.trace}" if sink.trace else "")
+        + (f"; flow confidence: {getattr(p, 'flow_confidence', '')}" if getattr(p, "flow_confidence", "") else ""))
+    evidence.append(f"- argument built dynamically (concatenation/interpolation): {sink.dynamic}")
+    evidence.append(f"- sink confidence: {sink_conf}" + (f" ({rule})" if rule else ""))
+    mit = getattr(p, "mitigation_confidence", "")
+    if mit:
+        evidence.append(f"- mitigation confidence: {mit}")
+    for m in getattr(p, "mitigations", None) or []:
+        evidence.append(f"- control fact: {m.get('kind')} (confidence {m.get('confidence')}): {m.get('detail', '')}")
+    rendered = render_provenance(steps, max_chars=PROVENANCE_BUDGET)
+    if rendered:
+        evidence.append("Provenance steps:")
+        evidence.append(rendered)
+    evidence_block = "\n".join(evidence)
+    code_budget = max(200, SNIPPET_BUDGET - len(evidence_block))
     return (
         f"Route: {p.method} {p.route} ({p.file}, handler at line {p.handler_line})"
         f"{'; only registered when ' + p.condition if p.condition else ''}"
         f"{'; route discovery confidence: low' if p.confidence == 'low' else ''}"
         f"{'; guarded by ' + ', '.join(p.guards) if p.guards else ''}\n"
         f"User input: {', '.join(s.expr for s in p.sources)}\n"
-        f"Risky call: {p.sink.kind} via {p.sink.call} at {p.sink.file or p.file}:"
-        f"{','.join(map(str, p.lines)) if len(p.lines) > 1 else p.sink.line}"
-        f"{' (reached through ' + p.via + ')' if p.via else ''}; "
-        f"builds argument dynamically: {p.sink.dynamic}; "
-        f"request input reaches it: {p.sink.tainted}"
-        f"{'; trace: ' + p.sink.trace if p.sink.trace else ''}"
+        f"Risky call: {sink.kind} via {sink.call} at {sink.file or p.file}:"
+        f"{','.join(map(str, p.lines)) if len(p.lines) > 1 else sink.line}"
+        f"{' (reached through ' + p.via + ')' if p.via else ''}\n"
+        + evidence_block
         + (f"\nCalls whose bodies were not available (the deciding code was not shown): "
            f"{', '.join(p.unresolved)}. Treat their effect as unknown; do not assume input reaches "
            "the risky call unsanitised." if p.unresolved else "")
-        + f"\n\nHandler code:\n{p.snippet[:3000]}"
+        + f"\n\nHandler code:\n{p.snippet[:code_budget]}"
     )
 
 
