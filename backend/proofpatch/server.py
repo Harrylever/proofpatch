@@ -33,6 +33,8 @@ from sse_starlette.sse import EventSourceResponse
 
 from . import pipeline, remote, targets
 from .config import Settings
+from .dataflow import SCHEMA_VERSION
+from .ir import migrate_result
 from .report import agent_prompt, build_facts
 
 PUBLIC = os.environ.get("PUBLIC_MODE", "") == "1"
@@ -151,7 +153,9 @@ def saved_agent_prompt(result: dict) -> str | None:
 
 
 def summarize(result: dict) -> dict:
-    """One line per run for the gallery and the done event."""
+    """One line per run for the gallery and the done event (old saved runs are migrated on read)."""
+    if result.get("schema_version") != SCHEMA_VERSION or "ir" not in result:
+        result = migrate_result(result)
     ex = result.get("exploit") or {}
     pr, pt = ex.get("proven"), ex.get("patch") or {}
     proven_card = None
@@ -162,6 +166,8 @@ def summarize(result: dict) -> dict:
     return {"source": result["source"], "mode": result.get("mode", "full"), "files": result["files"],
             "findings": len(result["findings"]), "leads": sum(f["exploitable"] for f in result["findings"]),
             "proven": proven_card, "proof": pr and pr["proof"], "fixed": bool(pt.get("fixed")),
+            "outcome": pt.get("outcome"), "root_cause_verified": bool(pt.get("root_cause_verified")),
+            "verification": result.get("verification"),
             "summary": (rp.get("prose") or {}).get("summary"), "error": ex.get("error"),
             "benchmark": (result.get("benchmark") or {}).get("summary"),
             "unsupported": result.get("unsupported"), "stack": result.get("stack")}
@@ -327,6 +333,8 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
                 raise HTTPException(425, "run has not finished")
             raise HTTPException(404, "no such run")
         result = json.loads((d / "result.json").read_text())
+        if result.get("schema_version") != SCHEMA_VERSION or "ir" not in result:
+            result = migrate_result(result)  # additive migration on read; the saved file is untouched
         report = (d / "report.md").read_text() if (d / "report.md").exists() else None
         result.pop("run_dir", None)  # paths on the worker's machine
         if isinstance(result.get("report"), dict):

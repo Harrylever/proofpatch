@@ -41,10 +41,11 @@ def test_nodegoat_score_counts_in_scope_flaws_and_lists_the_rest():
     s = score(result)
     assert s["benchmark"] == "OWASP NodeGoat"
     by = {f["id"]: f["status"] for f in s["in_scope"]}
-    assert by == {"ssji-contributions": "proven (marker)", "nosql-allocations": "found, not proven"}
-    assert (s["proven"], s["found"], s["total"]) == (1, 2, 2)
+    assert by == {"ssji-contributions": "proven (marker)", "nosql-allocations": "found, not proven",
+                  "ssrf-research": "missed", "redirect-learn": "missed"}
+    assert (s["proven"], s["found"], s["total"]) == (1, 2, 4)
     assert len(s["out_of_scope"]) >= 8 and all("reason" in f for f in s["out_of_scope"])
-    assert "1 of 2" in s["summary"]
+    assert "1 of 4" in s["summary"]
     json.dumps(s)  # stored in result.json
 
 
@@ -55,7 +56,8 @@ def test_judged_proofs_are_labelled_apart_from_marker_proofs():
                                     {"finding_id": "N", "confirmed": True, "proof": "judged"}]}}
     s = score(result)
     assert {f["id"]: f["status"] for f in s["in_scope"]} == {
-        "ssji-contributions": "proven (marker)", "nosql-allocations": "proven (judged)"}
+        "ssji-contributions": "proven (marker)", "nosql-allocations": "proven (judged)",
+        "ssrf-research": "missed", "redirect-learn": "missed"}
     assert s["proven"] == 2 and "1 by marker, 1 judged" in s["summary"]
 
 
@@ -102,4 +104,28 @@ def test_benchmark_goes_into_the_report_and_the_gallery_summary():
     md = _benchmark_markdown(bm)
     assert "## Benchmark: OWASP NodeGoat" in md and "| Server-side JavaScript injection (eval) |" in md
     res = {"source": "s", "files": 1, "findings": [], "exploit": {}, "benchmark": bm}
-    assert summarize(res)["benchmark"].startswith("1 of 2 in-scope")
+    assert summarize(res)["benchmark"].startswith("1 of 4 in-scope")
+
+
+def test_ssrf_and_open_redirect_are_scored_in_scope_for_nodegoat():
+    result = {"findings": [_finding("S", "GET /research", "ssrf"), _finding("R", "GET /learn", "open_redirect")],
+              "exploit": {"proven_all": [], "tried": []}}
+    s = score(result)
+    by = {f["id"]: f["status"] for f in s["in_scope"]}
+    assert by["ssrf-research"] == "found, not proven" and by["redirect-learn"] == "found, not proven"
+    titles = {f["title"] for f in s["out_of_scope"]}
+    assert "Server-side request forgery on /research" not in titles and "Open redirect on /learn" not in titles
+    assert "Cross-site request forgery on /profile" in titles  # CSRF stays out of scope
+
+
+def test_fixture_scoring_matches_independently_of_expectation_order():
+    from types import SimpleNamespace as NS
+    from proofpatch.benchmarks import score_case
+    def path(line):
+        return NS(method="GET", route="/x", sink=NS(kind="sql", tainted=True, taint_certainty="tainted", line=line))
+    paths = [path(10), path(20)]
+    broad = {"route": "GET /x", "kind": "sql"}
+    specific = {"route": "GET /x", "kind": "sql", "line": 10}
+    for expected in ([broad, specific], [specific, broad]):
+        s = score_case(paths, expected)
+        assert (s["matched"], s["missed"], s["extra"]) == (2, [], 0), expected

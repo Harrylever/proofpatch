@@ -51,6 +51,16 @@ fi
 if [ -s /root/.frontend_origin ]; then
   export FRONTEND_ORIGIN="$(cat /root/.frontend_origin)"
 fi
+# Docker build network policy (read by the worker, not by the throwaway sandboxes: the worker
+# sends --network to whichever Docker daemon DOCKER_HOST points at). A throwaway remote sandbox
+# exists to build an arbitrary repo's own Dockerfile, so the worker defaults to allow when
+# REMOTE_SANDBOX=1; /root/.sandbox_build_network (written by the deploy workflow from the
+# SANDBOX_BUILD_NETWORK repository variable) or an inherited SANDBOX_BUILD_NETWORK overrides it.
+if [ -s /root/.sandbox_build_network ]; then
+  export SANDBOX_BUILD_NETWORK="$(tr -d '[:space:]' < /root/.sandbox_build_network)"
+elif [ "${REMOTE_SANDBOX:-0}" = "1" ]; then
+  export SANDBOX_BUILD_NETWORK="${SANDBOX_BUILD_NETWORK:-allow}"
+fi
 
 # Railway's proxy terminates HTTPS and passes the visitor's address in X-Forwarded-For.
 setsid nohup uv run uvicorn proofpatch.server:app --host 0.0.0.0 --port 8000 \

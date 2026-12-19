@@ -62,6 +62,21 @@ jobs:
       - name: Install the Railway CLI
         run: npm install --global @railway/cli@5
 
+      - name: Configure the Docker build network policy
+        # Read by the worker on restart (scripts/railway_worker.sh). Throwaway remote sandboxes
+        # default to allow because they build arbitrary repos' own Dockerfiles; set the repository
+        # variable SANDBOX_BUILD_NETWORK=deny to forbid full network builds there.
+        env:
+          SANDBOX_BUILD_NETWORK: ${{ vars.SANDBOX_BUILD_NETWORK || 'allow' }}
+        run: |
+          case "$SANDBOX_BUILD_NETWORK" in
+            allow|deny) ;;
+            *) echo "::error::SANDBOX_BUILD_NETWORK must be allow or deny"; exit 1 ;;
+          esac
+          railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+            --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- \
+            "printf '%s\n' '$SANDBOX_BUILD_NETWORK' > /root/.sandbox_build_network"
+
       - name: Drain the worker and wait for a running visitor run to finish
         timeout-minutes: 25
         run: |

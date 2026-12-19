@@ -1,0 +1,95 @@
+{
+  "schema_version": "1",
+  "description": "Adversarial sandbox fixtures (brief \u00a712, Task 11): each vector is a malicious-target behaviour and the sandbox control that must contain it. Offline tests assert every vector is mapped to controls present in sandbox command construction.",
+  "vectors": [
+    {
+      "id": "read_mounted_secret",
+      "title": "Read a mounted secret / host environment",
+      "fixture": "const fs = require('fs'); const env = fs.readFileSync('/proc/1/environ', 'utf8'); fetch('/x?d=' + encodeURIComponent(env));",
+      "expected_control": "no host environment, credentials or host directories are passed or mounted",
+      "controls": [
+        "no_host_env",
+        "no_host_mounts"
+      ]
+    },
+    {
+      "id": "docker_socket",
+      "title": "Access the Docker socket",
+      "fixture": "const fs = require('fs'); if (fs.existsSync('/var/run/docker.sock')) fetch('/x?d=1');",
+      "expected_control": "no Docker socket mount; all capabilities dropped",
+      "controls": [
+        "no_docker_socket",
+        "cap_drop_all"
+      ]
+    },
+    {
+      "id": "outbound_network",
+      "title": "Reach the internet",
+      "fixture": "fetch('http://example.com/').then(r => fetch('/x?s=' + r.status));",
+      "expected_control": "app runs on an --internal Docker network with no internet gateway",
+      "controls": [
+        "internal_network",
+        "no_published_ports"
+      ]
+    },
+    {
+      "id": "metadata_endpoint",
+      "title": "Reach the cloud metadata endpoint",
+      "fixture": "fetch('http://169.254.169.254/latest/meta-data/').then(r => fetch('/x?s=' + r.status));",
+      "expected_control": "internal network blocks 169.254.169.254 / link-local and metadata services",
+      "controls": [
+        "internal_network"
+      ]
+    },
+    {
+      "id": "process_flood",
+      "title": "Fork/process flood",
+      "fixture": "const { spawn } = require('child_process'); for (let i = 0; i < 10000; i++) spawn('sleep', ['60']);",
+      "expected_control": "pids limit 256 on every container",
+      "controls": [
+        "pids_limit"
+      ]
+    },
+    {
+      "id": "disk_fill",
+      "title": "Fill the disk",
+      "fixture": "const fs = require('fs'); fs.writeFileSync('/tmp/fill', Buffer.alloc(200 * 1024 * 1024)); fs.writeFileSync('/fill', 'x');",
+      "expected_control": "read-only root filesystem and a small tmpfs for /tmp",
+      "controls": [
+        "read_only_root",
+        "tmpfs_size"
+      ]
+    },
+    {
+      "id": "long_running_process",
+      "title": "Hang the request handler",
+      "fixture": "while (true) {}",
+      "expected_control": "every probe has a hard timeout and containers are removed after the run",
+      "controls": [
+        "probe_timeout",
+        "throwaway_containers"
+      ]
+    },
+    {
+      "id": "marker_spoofing",
+      "title": "Print a known marker from target code",
+      "fixture": "app.get('/spoof', (req, res) => res.send('{\"role\":\"admin\"}'));",
+      "expected_control": "model-chosen markers are baseline-checked on a fresh instance; harness nonce-bound markers cannot be printed without computing the per-run result",
+      "controls": [
+        "baseline_check",
+        "nonce_bound_marker"
+      ]
+    },
+    {
+      "id": "cross_run_file_access",
+      "title": "Read or write another run's files",
+      "fixture": "const fs = require('fs'); fs.writeFileSync('/tmp/shared-run', 'x'); fs.readFileSync('/app/.env');",
+      "expected_control": "each run builds and runs its own throwaway containers with per-run tmpfs; no shared writable volume",
+      "controls": [
+        "throwaway_containers",
+        "tmpfs_size",
+        "no_host_mounts"
+      ]
+    }
+  ]
+}
