@@ -145,6 +145,23 @@ MONGO = Service(
     cmd=["mongod", "--nojournal", "--wiredTigerCacheSizeGB", "0.25"],
 )
 
+# SSRF canary (Task 12): answers every request with `pp-canary-<last path segment>` and logs the
+# request line, so the harness can prove SSRF (reflected or blind) without any outbound network.
+# It lives on the same --internal network as the target and runs as hardened as the probe.
+CANARY_JS = r"""
+require('http').createServer((req, res) => {
+  console.log('CANARY ' + req.method + ' ' + req.url);
+  const seg = (req.url.split('?')[0].split('/').filter(Boolean).pop() || '');
+  res.writeHead(200, {'content-type': 'text/plain'});
+  res.end('pp-canary-' + seg);
+}).listen(8080, '0.0.0.0');
+"""
+CANARY = Service(
+    name="canary", image=PROBE_IMG, alias="canary",
+    args=["--memory", "64m", "--memory-swap", "64m", *HARDEN, "--read-only", "--user", "1000:1000"],
+    cmd=["node", "-e", CANARY_JS],
+)
+
 
 def _pkg(root: Path) -> dict:
     try:
@@ -784,6 +801,7 @@ const cookie = () => Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ')
       for (const c of r.headers.getSetCookie()) { const [kv] = c.split(';'); const i = kv.indexOf('=');
         jar[kv.slice(0, i).trim()] = kv.slice(i + 1).trim(); }
       out.status = r.status; out.location = r.headers.get('location');
+      out.content_type = r.headers.get('content-type');
       out.body = (await r.text()).slice(0, 1000000);  // full page: markers often sit below a long <head>
     } catch (e) { out.error = String(e && e.message || e); }
     console.log(JSON.stringify(out));
@@ -1004,6 +1022,14 @@ class Sandbox:
     def logs(self, tail: int = 60) -> str:
         r = self._d("logs", "--tail", str(tail), self.app, check=False)
         return (r.stdout + r.stderr)[-4000:]
+
+    def canary_log(self, tail: int = 200) -> str:
+        """Request lines the SSRF canary received (empty when this sandbox has no canary)."""
+        name = f"pp-canary-{self.id}"
+        if name not in self.containers:
+            return ""
+        r = self._d("logs", "--tail", str(tail), name, check=False)
+        return "\n".join(line for line in (r.stdout + r.stderr).splitlines() if line.startswith("CANARY "))
 
     def running(self) -> bool:
         r = self._d("inspect", "-f", "{{.State.Running}}", self.app, check=False)

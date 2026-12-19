@@ -225,6 +225,8 @@ def agent_prompt(facts: dict) -> str | None:
         lines.append(f"- User input reaching the risky call: {', '.join(pf['input'])}")
     if tags:
         lines.append(f"- Requirement: {tags['asvs']['text']}")
+        if tags.get("explanation"):
+            lines.append(f"- Why it matters: {tags['explanation']}")
     lines += ["", "The line numbers above come from the scanned copy of the repository and may have moved.", "",
               "## How it was proven"]
     if pf.get("attack_idea"):
@@ -300,6 +302,8 @@ def to_markdown(report: dict) -> str:
                 f"- **Standards:** {_tag_line(pf['tags'])}"]
         if pf["tags"]:
             out.append(f"- **ASVS requirement:** {pf['tags']['asvs']['text']}")
+            if pf["tags"].get("explanation"):
+                out.append(f"- **Why it matters:** {pf['tags']['explanation']}")
         if _confidence_line(pf.get("confidence") or {}):
             out.append(_confidence_line(pf["confidence"]))
         if pf.get("unresolved"):

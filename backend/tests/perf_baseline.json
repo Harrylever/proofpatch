@@ -8,105 +8,107 @@
     "vuln-express": {
       "files_scanned": 1,
       "truncated": false,
-      "map_ms": 3.25,
+      "map_ms": 4.12,
+      "map_ms_min": 4.05,
       "map_ms_samples": [
-        4.66,
-        2.71,
-        3.25
+        12.61,
+        4.12,
+        4.05
       ],
       "candidates": 1,
       "candidates_by_kind": {
         "sql": 1
       },
       "tainted": 1,
-      "model_calls": 0,
-      "map_ms_min": 2.71
+      "model_calls": 0
     },
     "vuln-nest": {
       "files_scanned": 9,
       "truncated": false,
-      "map_ms": 8.82,
+      "map_ms": 12.6,
+      "map_ms_min": 11.27,
       "map_ms_samples": [
-        21.2,
-        8.82,
-        8.04
+        23.51,
+        12.6,
+        11.27
       ],
       "candidates": 2,
       "candidates_by_kind": {
         "sql": 2
       },
       "tainted": 2,
-      "model_calls": 0,
-      "map_ms_min": 8.04
+      "model_calls": 0
     },
     "vuln-fastapi": {
       "files_scanned": 1,
       "truncated": false,
-      "map_ms": 3.16,
+      "map_ms": 6.37,
+      "map_ms_min": 4.77,
       "map_ms_samples": [
-        15.05,
-        2.72,
-        3.16
+        18.95,
+        6.37,
+        4.77
       ],
       "candidates": 1,
       "candidates_by_kind": {
         "sql": 1
       },
       "tainted": 1,
-      "model_calls": 0,
-      "map_ms_min": 2.72
+      "model_calls": 0
     },
     "vuln-flask": {
       "files_scanned": 1,
       "truncated": false,
-      "map_ms": 2.81,
+      "map_ms": 6.23,
+      "map_ms_min": 5.95,
       "map_ms_samples": [
-        3.43,
-        2.81,
-        2.04
+        6.23,
+        5.95,
+        8.6
       ],
       "candidates": 1,
       "candidates_by_kind": {
         "sql": 1
       },
       "tainted": 1,
-      "model_calls": 0,
-      "map_ms_min": 2.04
+      "model_calls": 0
     },
     "NodeGoat": {
       "files_scanned": 33,
       "truncated": false,
-      "map_ms": 1441.47,
+      "map_ms": 1323.08,
+      "map_ms_min": 1279.56,
       "map_ms_samples": [
-        1297.73,
-        1441.47,
-        1533.3
+        1374.17,
+        1279.56,
+        1323.08
       ],
-      "candidates": 15,
+      "candidates": 17,
       "candidates_by_kind": {
         "eval": 3,
-        "nosql": 12
+        "nosql": 12,
+        "open_redirect": 1,
+        "ssrf": 1
       },
-      "tainted": 10,
-      "model_calls": 0,
-      "map_ms_min": 1297.73
+      "tainted": 11,
+      "model_calls": 0
     },
     "immich": {
       "files_scanned": 200,
       "truncated": true,
-      "map_ms": 1746.26,
+      "map_ms": 1541.66,
+      "map_ms_min": 1389.7,
       "map_ms_samples": [
-        1746.26,
-        1757.82,
-        1608.42
+        1572.22,
+        1389.7,
+        1541.66
       ],
       "candidates": 10,
       "candidates_by_kind": {
         "path": 10
       },
       "tainted": 10,
-      "model_calls": 0,
-      "map_ms_min": 1608.42
+      "model_calls": 0
     }
   }
 }

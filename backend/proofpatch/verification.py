@@ -10,6 +10,8 @@ still usable) are separate outcomes.
 import copy
 import re
 
+from .families import HARNESS_KINDS, harness_variants
+
 SAFE_SEGMENT = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]*$")
 ATTACKISH = set("'\"`;|$()<>{}\\/%*= ")
 
@@ -22,7 +24,13 @@ VARIANTS = {
     "shell": [("; echo $((7*191))", "1337"), ("| echo $((6*193))", "1158"), ("$(echo $((32*64)))", "2048"),
               ("&& echo $((7*191))", "1337")],
     "path": [("..%2f", None), ("....//", None), ("..\\", None), ("%2e%2e%2f", None), ("%2e%2e/", None)],
+    # template engines differ; a fix that blocks one delimiter style must block the others it renders
+    "ssti": [("{{7*191}}", "1337"), ("{{6*193}}", "1158"), ("<%= 32*64 %>", "2048"), ("${7*191}", "1337"),
+             ("#{6*193}", "1158")],
 }
+# SSRF, open redirect and XSS variants are built from the harness token (families.harness_variants);
+# deserialization payloads are format-specific and prototype pollution has no generic oracle, so
+# those two report no variants and cannot reach `root_cause_verified` (only blocked_original_payload).
 TRAVERSAL_PAYLOADS = {"..%2f", "....//", "..\\", "%2e%2e%2f", "%2e%2e/"}
 
 
@@ -132,6 +140,8 @@ def _variant_step(step: dict, payload) -> tuple[dict, bool]:
 def payload_variants(plan: dict, sink_kind: str, hit_steps: list[int] | None = None) -> list[dict]:
     """Alternate payloads for the proof step(s) where the marker appeared. Returns
     [{name, steps, marker}] — empty when the family has no variants or nothing could be mutated."""
+    if sink_kind in HARNESS_KINDS:
+        return harness_variants(plan, sink_kind)
     templates = VARIANTS.get(sink_kind or "", [])
     if not templates:
         return []

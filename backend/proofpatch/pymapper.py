@@ -2108,7 +2108,7 @@ class _PyAnalyzer:
                     v = self.eval(a, scope)
                     self.arg_vals[a.id] = v
                     arg_vals.append(v)
-                cls = _classify(n, self.repo, self.rel)
+                cls = _classify(n, self.repo, self.rel, self.fn)
                 if cls:
                     self._record_sink(n, cls, arg_nodes)
                 v = source_val(fn_text, self.file, _line(n))
@@ -2180,7 +2180,7 @@ class _PyAnalyzer:
                     v = cres.return_val
                 self.arg_vals[n.id] = v
                 return v
-        cls = _classify(n, self.repo, self.rel)
+        cls = _classify(n, self.repo, self.rel, self.fn)
         if cls:
             self._record_sink(n, cls, arg_nodes)
         base = combine([*arg_vals, *([fn_obj_val] if fn_obj_val.tainted else [])], self.file, _line(n),
@@ -2625,7 +2625,59 @@ def _canonical_call_name(repo: "_Repo | None", rel: str, fn: Node) -> str:
     return _t(fn)
 
 
-def _classify(call: Node, repo: "_Repo | None" = None, rel: str = "") -> tuple[str, str, Node | None, str, str] | None:
+SSRF_PY_MODULES = ("requests", "httpx", "urllib", "urllib2", "urllib3", "aiohttp")
+SSRF_PY_METHODS = {"get", "post", "put", "delete", "patch", "head", "options", "request"}
+SSRF_PY_CLIENTS = ("requests.Session", "requests.session", "httpx.Client", "httpx.AsyncClient",
+                   "aiohttp.ClientSession")
+DESER_PY_CALLS = {"pickle.load", "pickle.loads", "_pickle.load", "_pickle.loads", "cPickle.load",
+                  "cPickle.loads", "dill.load", "dill.loads", "marshal.loads", "jsonpickle.decode",
+                  "yaml.unsafe_load", "yaml.full_load", "yaml.load"}
+SSTI_PY_CALLS = {"flask.render_template_string", "jinja2.Template", "jinja2.Environment.from_string",
+                 "jinja2.environment.Template", "mako.template.Template"}
+XSS_PY_CALLS = {"flask.Markup", "markupsafe.Markup", "flask.make_response",
+                "fastapi.responses.HTMLResponse", "starlette.responses.HTMLResponse"}
+REDIRECT_PY_CALLS = {"flask.redirect", "fastapi.responses.RedirectResponse",
+                     "starlette.responses.RedirectResponse", "werkzeug.utils.redirect"}
+
+
+def _py_ssrf_receiver(fn: Node, repo: "_Repo | None", rel: str, enclosing_fn: Node | None) -> bool:
+    """Is this call an HTTP client request (requests/httpx/urllib/urllib3/aiohttp, module function
+    or a Client/Session variable constructed from one of those packages)?"""
+    text = _t(fn)
+    if any(text == f"{m}.{meth}" for m in SSRF_PY_MODULES for meth in SSRF_PY_METHODS):
+        return True
+    if text in {"urllib.request.urlopen", "urllib2.urlopen"} or text.endswith(".urlopen"):
+        return True
+    if fn.type == "attribute":
+        attr = _t(fn.child_by_field_name("attribute"))
+        base = fn.child_by_field_name("object")
+        if attr not in SSRF_PY_METHODS or base is None:
+            return False
+        if base.type == "call":
+            return any(client in _t(base) for client in SSRF_PY_CLIENTS)
+        if base.type == "identifier" and repo is not None and rel in repo.files:
+            name = _t(base)
+            scopes = [enclosing_fn] if enclosing_fn is not None else []
+            scopes.append(repo.files[rel].root)
+            for scope in scopes:
+                if scope is None:
+                    continue
+                for n in _walk(scope):
+                    if n.type == "assignment":
+                        left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+                        if left is not None and left.type == "identifier" and _t(left) == name \
+                                and right is not None and any(c in _t(right) for c in SSRF_PY_CLIENTS):
+                            return True
+                    elif n.type == "as_pattern" and n.named_children:
+                        # `with httpx.Client() as client:` / `async with aiohttp.ClientSession() as s:`
+                        value, target = n.named_children[0], n.named_children[-1]
+                        if _t(target).strip() == name and any(c in _t(value) for c in SSRF_PY_CLIENTS):
+                            return True
+    return False
+
+
+def _classify(call: Node, repo: "_Repo | None" = None, rel: str = "",
+              enclosing_fn: Node | None = None) -> tuple[str, str, Node | None, str, str] | None:
     """(kind, label, payload argument, sink_confidence, rule) or None. `.text()` and SQL method
     names are gated by receiver provenance (brief §6.1): `response.text()` is not SQL;
     `sqlalchemy.text(...)` and `cursor.execute(...)` are. Shell semantics (brief §4.6): an
@@ -2654,6 +2706,28 @@ def _classify(call: Node, repo: "_Repo | None" = None, rel: str = "") -> tuple[s
         return "eval", name, first, "high", "dynamic code evaluation"
     if canon in PATH_CALLS or canon.split(".")[-1] in {"FileResponse", "send_file"}:
         return "path", name, first or _kwarg(call, "path"), "medium", f"filesystem/path API `{canon}`"
+    # ---- Task 12 families ----
+    if _py_ssrf_receiver(fn, repo, rel, enclosing_fn):
+        return "ssrf", name, first or _kwarg(call, "url"), "high", f"HTTP client request `{canon}`"
+    if canon in REDIRECT_PY_CALLS:
+        return "open_redirect", name, first or _kwarg(call, "location") or _kwarg(call, "url"), "high", \
+            f"redirect via `{canon}`"
+    if canon in XSS_PY_CALLS:
+        return "xss", name, first, "high", f"raw HTML response via `{canon}`"
+    if canon.split(".")[-1] == "Response" and canon.startswith(("fastapi", "starlette")):
+        mt = _kwarg(call, "media_type")
+        if mt is not None and "html" in _t(mt).lower():
+            return "xss", name, first, "high", f"`{canon}` with a text/html media type"
+    if canon in SSTI_PY_CALLS or (fn.type == "attribute"
+                                  and _t(fn.child_by_field_name("attribute")) == "from_string"
+                                  and "Environment" in _t(fn.child_by_field_name("object"))):
+        return "ssti", name, first, "high", f"template source compiled from request input via `{canon}`"
+    if canon in DESER_PY_CALLS:
+        if canon == "yaml.load":
+            loader = _kwarg(call, "Loader")
+            if loader is not None and any(s in _t(loader) for s in ("Safe", "Base")):
+                return None  # explicit safe loader
+        return "deserialization", name, first, "high", f"unsafe deserialization via `{canon}`"
     if _py_is_sqlalchemy_text(fn, repo, rel) and first is not None:
         return "sql", name, first, "high", "sqlalchemy.text() constructs SQL query text"
     if fn.type == "attribute" and _t(fn.child_by_field_name("attribute")) in SQL_METHODS:

@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1, 7, 8, 9 and 10). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
+  "description": "Labelled static-analysis fixtures for the JS/TS and Python mappers (brief \u00a714, Tasks 1, 7, 8, 9, 10 and 12). label: vulnerable | safe | ambiguous; status: fails-before = reproduced a wrong claim on the pre-fix mapper; passed-before = already correct. No case is pending.",
   "cases": [
     {
       "id": "js-stale-taint-killed",
@@ -1981,6 +1981,396 @@
       ],
       "status": "fails-before",
       "notes": "Task 10: controller base-class inheritance + URI versioning"
+    },
+    {
+      "id": "js-ssrf-fetch-query-url",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const app = require('express')();\napp.get('/f', async (req, res) => { const r = await fetch(req.query.url); res.json(await r.json()); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /f",
+          "kind": "ssrf",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: fetch() of a request URL"
+    },
+    {
+      "id": "js-ssrf-axios-body-url",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const axios = require('axios');\nconst app = require('express')();\napp.post('/a', async (req, res) => { const r = await axios.get(req.body.target); res.json(r.data); });\n"
+      },
+      "expected": [
+        {
+          "route": "POST /a",
+          "kind": "ssrf",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: axios.get of a request URL"
+    },
+    {
+      "id": "js-ssrf-fixed-url-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "const axios = require('axios');\nconst app = require('express')();\napp.get('/s', async (req, res) => { const r = await axios.get('https://api.example.com/status'); res.json(r.data); });\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: fixed URL is not SSRF"
+    },
+    {
+      "id": "py-ssrf-requests-query-url",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import requests\nfrom fastapi import FastAPI\napp = FastAPI()\n@app.get('/f')\ndef f(url: str):\n    return requests.get(url).text\n"
+      },
+      "expected": [
+        {
+          "route": "GET /f",
+          "kind": "ssrf",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: requests.get of a query URL"
+    },
+    {
+      "id": "py-ssrf-httpx-client-with",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import httpx\nfrom fastapi import FastAPI\napp = FastAPI()\n@app.get('/c')\ndef c(url: str):\n    with httpx.Client() as client:\n        return client.get(url).text\n"
+      },
+      "expected": [
+        {
+          "route": "GET /c",
+          "kind": "ssrf",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: httpx.Client() context-managed request"
+    },
+    {
+      "id": "py-ssrf-fixed-url-safe",
+      "framework": "fastapi",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import requests\nfrom fastapi import FastAPI\napp = FastAPI()\n@app.get('/s')\ndef s():\n    return requests.get('https://api.example.com/status').text\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: fixed URL is not SSRF"
+    },
+    {
+      "id": "js-redirect-query-next",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const app = require('express')();\napp.get('/r', (req, res) => { res.redirect(req.query.next); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /r",
+          "kind": "open_redirect",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: res.redirect to a query value"
+    },
+    {
+      "id": "js-redirect-status-and-body-url",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const app = require('express')();\napp.post('/r2', (req, res) => { res.redirect(302, req.body.url); });\n"
+      },
+      "expected": [
+        {
+          "route": "POST /r2",
+          "kind": "open_redirect",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: res.redirect(status, url)"
+    },
+    {
+      "id": "js-redirect-local-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "const app = require('express')();\napp.get('/home', (req, res) => { res.redirect('/dashboard'); });\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: fixed local redirect is not open redirect"
+    },
+    {
+      "id": "py-redirect-flask-next",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "from flask import Flask, request, redirect, Markup, render_template_string\napp = Flask(__name__)\n@app.get('/r')\ndef r():\n    return redirect(request.args['next'])\n"
+      },
+      "expected": [
+        {
+          "route": "GET /r",
+          "kind": "open_redirect",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: flask.redirect to a query value"
+    },
+    {
+      "id": "py-redirect-flask-local-safe",
+      "framework": "flask",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "from flask import Flask, request, redirect, Markup, render_template_string\napp = Flask(__name__)\n@app.get('/home')\ndef home():\n    return redirect('/dashboard')\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: fixed local redirect is not open redirect"
+    },
+    {
+      "id": "js-xss-send-html-concat",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const app = require('express')();\napp.get('/x', (req, res) => { res.send('<h1>' + req.query.q + '</h1>'); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "xss",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: raw HTML built from request input"
+    },
+    {
+      "id": "js-xss-json-response-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "const app = require('express')();\napp.get('/j', (req, res) => { res.json({ q: req.query.q }); res.send({ q: req.query.q }); });\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: JSON responses are not XSS"
+    },
+    {
+      "id": "py-xss-markup",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "from flask import Flask, request, redirect, Markup, render_template_string\napp = Flask(__name__)\n@app.get('/x')\ndef x():\n    return Markup('<b>' + request.args['q'] + '</b>')\n"
+      },
+      "expected": [
+        {
+          "route": "GET /x",
+          "kind": "xss",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: Markup() marks request input as safe HTML"
+    },
+    {
+      "id": "js-ssti-ejs-render-source",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const ejs = require('ejs');\nconst app = require('express')();\napp.get('/t', (req, res) => { res.json({ out: ejs.render(req.query.tpl, {}) }); });\n"
+      },
+      "expected": [
+        {
+          "route": "GET /t",
+          "kind": "ssti",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: EJS compiles request-controlled source"
+    },
+    {
+      "id": "js-ssti-fixed-template-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "const ejs = require('ejs');\nconst app = require('express')();\napp.get('/h', (req, res) => { res.json({ out: ejs.render('Hi <%= n %>', { n: req.query.n }) }); });\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: fixed template with request data is not SSTI"
+    },
+    {
+      "id": "py-ssti-render-template-string",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "from flask import Flask, request, redirect, Markup, render_template_string\napp = Flask(__name__)\n@app.get('/t')\ndef t():\n    return render_template_string(request.args['tpl'])\n"
+      },
+      "expected": [
+        {
+          "route": "GET /t",
+          "kind": "ssti",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: render_template_string of request input"
+    },
+    {
+      "id": "py-ssti-fixed-template-safe",
+      "framework": "flask",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "from flask import Flask, request, redirect, Markup, render_template_string\napp = Flask(__name__)\n@app.get('/h')\ndef h():\n    return render_template_string('Hello {{ n }}', n=request.args['n'])\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: fixed template with request data is not SSTI"
+    },
+    {
+      "id": "js-deser-node-serialize",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const serialize = require('node-serialize');\nconst app = require('express')();\napp.post('/d', (req, res) => { res.json(serialize.unserialize(req.body.data)); });\n"
+      },
+      "expected": [
+        {
+          "route": "POST /d",
+          "kind": "deserialization",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: node-serialize unserialize"
+    },
+    {
+      "id": "js-deser-json-parse-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "const app = require('express')();\napp.post('/p', (req, res) => { res.json(JSON.parse(req.body.data)); });\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: JSON.parse is not unsafe deserialization"
+    },
+    {
+      "id": "py-deser-pickle-loads",
+      "framework": "flask",
+      "lang": "python",
+      "label": "vulnerable",
+      "files": {
+        "main.py": "import pickle\nfrom flask import Flask, request, redirect, Markup, render_template_string\napp = Flask(__name__)\n@app.post('/d')\ndef d():\n    return str(pickle.loads(request.data))\n"
+      },
+      "expected": [
+        {
+          "route": "POST /d",
+          "kind": "deserialization",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: pickle.loads of the request body"
+    },
+    {
+      "id": "py-deser-yaml-safe-loader-safe",
+      "framework": "flask",
+      "lang": "python",
+      "label": "safe",
+      "files": {
+        "main.py": "import yaml\nfrom flask import Flask, request, redirect, Markup, render_template_string\napp = Flask(__name__)\n@app.post('/y')\ndef y():\n    return str(yaml.load(request.data, Loader=yaml.SafeLoader))\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: yaml.load with SafeLoader is safe"
+    },
+    {
+      "id": "js-proto-lodash-merge-body",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const _ = require('lodash');\nconst app = require('express')();\napp.post('/m', (req, res) => { const o = {}; _.merge(o, req.body); res.json(o); });\n"
+      },
+      "expected": [
+        {
+          "route": "POST /m",
+          "kind": "prototype_pollution",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: lodash merge of the request body"
+    },
+    {
+      "id": "js-proto-lodash-set-path",
+      "framework": "express",
+      "lang": "js",
+      "label": "vulnerable",
+      "files": {
+        "a.js": "const _ = require('lodash');\nconst app = require('express')();\napp.post('/s', (req, res) => { const o = {}; _.set(o, req.body.path, req.body.value); res.json(o); });\n"
+      },
+      "expected": [
+        {
+          "route": "POST /s",
+          "kind": "prototype_pollution",
+          "tainted": true
+        }
+      ],
+      "status": "fails-before",
+      "notes": "Task 12: lodash set with a request path"
+    },
+    {
+      "id": "js-proto-trusted-merge-safe",
+      "framework": "express",
+      "lang": "js",
+      "label": "safe",
+      "files": {
+        "a.js": "const _ = require('lodash');\nconst app = require('express')();\napp.post('/c', (req, res) => { const o = {}; _.merge(o, { theme: 'dark' }); res.json(o); });\n"
+      },
+      "expected": [],
+      "status": "fails-before",
+      "notes": "Task 12: merge of a constant object is not prototype pollution"
     }
   ]
 }

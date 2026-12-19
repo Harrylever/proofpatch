@@ -20,6 +20,7 @@ from .exploit import _json_obj, _summary, build_context, marker_hits, parse_plan
 from .ingest import JS_EXTS
 from .nexus import Nexus
 from .sandbox import Sandbox, SandboxError
+from .families import HARNESS_KINDS, family_hits
 from .verification import classify_outcome, payload_variants
 
 SOURCE_EXTS = JS_EXTS | {".py"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
@@ -153,6 +154,15 @@ def _passes(responses: list[dict], marker: str) -> bool:
     return bool(marker_hits(responses, marker))
 
 
+def _hits(kind: str, responses: list[dict], marker: str, sb) -> list[int]:
+    """Did the exploit (or a variant) still work on the patched app? SSRF, open redirect and XSS
+    use the harness's structural oracle (families.family_hits); the rest use the marker."""
+    if kind in HARNESS_KINDS:
+        log = sb.canary_log() if kind == "ssrf" and hasattr(sb, "canary_log") else ""
+        return family_hits(kind, responses, marker, log)
+    return marker_hits(responses, marker)
+
+
 def _quiet(*_a, **_k) -> None:
     pass
 
@@ -277,7 +287,7 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
     unsupported_variants: list[dict] = []
     for v in payload_variants(plan, sink_kind, hit_steps):
         vr = original.fire(v["steps"])
-        (supported_variants if marker_hits(vr, v["marker"]) else unsupported_variants).append(v)
+        (supported_variants if _hits(sink_kind, vr, v["marker"], original) else unsupported_variants).append(v)
     route_controls = _related_route_controls(original, related_routes)
 
     for n in range(attempts):
@@ -325,11 +335,12 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
                 exploit_after = sb.fire(plan["steps"])
                 check_after = sb.fire(fix["check"]["steps"])
                 replay_ok = _probe_complete(exploit_after, plan["steps"])
-                exploit_blocked = replay_ok and not marker_hits(exploit_after, plan["marker"])
+                replay_hit = bool(_hits(sink_kind, exploit_after, plan["marker"], sb))
+                exploit_blocked = replay_ok and not replay_hit
                 if exploit_blocked:  # only meaningful when the original payload is blocked
                     for v in supported_variants:
                         vr = sb.fire(v["steps"])
-                        found = bool(marker_hits(vr, v["marker"]))
+                        found = bool(_hits(sink_kind, vr, v["marker"], sb))
                         complete = _probe_complete(vr, v["steps"])
                         variant_results.append({"name": v["name"], "steps": v["steps"], "marker": v["marker"],
                                                 "found": found, "conclusive": complete or found,
@@ -343,7 +354,7 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
             continue
         att["exploit_after"] = trim(exploit_after, plan["marker"])
         att["check_after"] = trim(check_after, fix["check"]["marker"])
-        if not replay_ok and not marker_hits(exploit_after, plan["marker"]):
+        if not replay_ok and not replay_hit:
             # the probe failed (timeout, Docker error): that is not evidence the payload is blocked
             att["exploit_blocked"] = None
             fail(att, "exploit replay on the patched app did not complete (probe failure); inconclusive")

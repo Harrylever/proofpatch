@@ -6,7 +6,8 @@ from proofpatch.report import build_report
 from proofpatch.standards import STANDARDS, tags_for
 from test_exploit import scripted_nexus
 
-SINK_KINDS = {"sql", "nosql", "shell", "path", "eval", "env_route"}  # every kind the mapper emits
+SINK_KINDS = {"sql", "nosql", "shell", "path", "eval", "env_route", "ssrf", "open_redirect", "xss",
+              "ssti", "deserialization", "prototype_pollution"}  # every kind the mapper emits
 
 
 def path(pid, method, route, kind, line, sources=("req.body", "req.body.username")):
