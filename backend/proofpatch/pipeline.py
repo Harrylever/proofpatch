@@ -246,13 +246,18 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
             langs = {f["path"].get("lang", "js") for f in ranked}
             lang = next(iter(langs)) if len(langs) == 1 else "js"
     exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]
-                   and f["path"].get("lang", "js") == lang]
+                   and f["path"].get("lang", "js") == lang and f["path"].get("provable", True)]
     targets = exploitable if all_findings else exploitable[:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": []}
     others = {f["path"].get("lang", "js") for f in ranked
               if f["parsed"] and f["exploitable"] and f["path"].get("lang", "js") != lang}
     if others:
         out["note"] = _mixed_note(lang, others)
+    unprovable = [f for f in ranked if f["parsed"] and f["exploitable"] and not f["path"].get("provable", True)]
+    if unprovable:
+        note = (f"{len(unprovable)} finding(s) on Next.js Server Actions have no URL to fire at "
+                "(Next.js invokes them with a build-generated Next-Action id): they stay \"found, not yet proven\"")
+        out["note"] = f"{out['note']} {note}" if out.get("note") else note
     if not targets:
         out["error"] = out.get("note") or _nothing_to_prove(candidates)
         for s in ("exploit", "verify", "patch"):

@@ -79,7 +79,8 @@ class FoundRoute:
     mounted: bool = True         # reached from an app through app.use / router.use
     served: bool = False         # the app is passed to http(s).createServer
     obj_id: str = ""
-    guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...) on the class or method
+    guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...), Next.js middleware
+    server_action: bool = False  # Next.js Server Action: no URL of its own, so no HTTP proof
 
 
 class _Syms:
@@ -928,11 +929,144 @@ def _method_checks(fn: Node, req: str) -> list[str]:
     return found
 
 
+# ----- Next.js Server Actions and middleware -----
+NEXT_MIDDLEWARE = re.compile(r"(?:^|/)middleware\.[cm]?[jt]s$")
+MATCHER_RE = re.compile(r"matcher\s*:\s*(\[[^\]]*\]|'[^']*'|\"[^\"]*\")")
+
+
+def _directive(n: Node) -> str | None:
+    if n.type == "expression_statement" and n.named_children and n.named_children[0].type == "string":
+        return _strval(n.named_children[0])
+    return None
+
+
+def _module_use_server(root: Node) -> bool:
+    for n in root.named_children:
+        d = _directive(n)
+        if d is not None:
+            if d == "use server":
+                return True
+            continue
+        if n.type == "comment":
+            continue
+        break
+    return False
+
+
+def _fn_use_server(fn: Node) -> bool:
+    body = fn.child_by_field_name("body")
+    if body is None or body.type != "statement_block":
+        return False
+    for n in body.named_children:
+        d = _directive(n)
+        if d is not None:
+            if d == "use server":
+                return True
+            continue
+        break
+    return False
+
+
+def _next_action_exports(sym: "_Syms", root: Node) -> list[tuple[str, Node, int]]:
+    """(name, function, line) for every exported function of a `"use server"` module."""
+    out: list[tuple[str, Node, int]] = []
+    for n in root.named_children:
+        if n.type != "export_statement":
+            continue
+        decl, value = n.child_by_field_name("declaration"), n.child_by_field_name("value")
+        if decl is not None and decl.type == "function_declaration":
+            nm = decl.child_by_field_name("name")
+            if nm is not None:
+                out.append((_text(nm), decl, _line(nm)))
+        elif decl is not None and decl.type == "lexical_declaration":
+            for d in decl.named_children:
+                if d.type != "variable_declarator":
+                    continue
+                nm, v = d.child_by_field_name("name"), d.child_by_field_name("value")
+                if nm is None or v is None:
+                    continue
+                fn = sym.funcs.get(_text(v)) if v.type == "identifier" else (v if v.type in FUNC_TYPES else None)
+                if fn is not None:
+                    out.append((_text(nm), fn, _line(nm)))
+        elif value is not None:
+            if value.type in FUNC_TYPES:
+                out.append(("default", value, _line(value)))
+            elif value.type == "identifier" and _text(value) in sym.funcs:
+                out.append((_text(value), sym.funcs[_text(value)], _line(value)))
+        else:
+            for c in n.children:
+                if c.type != "export_clause":
+                    continue
+                for s in c.named_children:
+                    nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
+                    if nm is not None and _text(nm) in sym.funcs:
+                        out.append((_text(al or nm), sym.funcs[_text(nm)], _line(s)))
+    return out
+
+
+def _next_actions(rel: str, fi) -> list[FoundRoute]:
+    """Server Actions: exported async functions of a `"use server"` module, and functions whose own
+    body starts with the directive. They are invoked by POSTing to the page with a build-generated
+    `Next-Action` id, so there is no URL to fire at: they are mapped and triaged, never proven."""
+    sym = _Syms(rel, fi.root)
+    out: list[FoundRoute] = []
+    seen: set[int] = set()
+
+    def add(name: str, fn: Node, line: int) -> None:
+        if fn.start_byte in seen:
+            return
+        seen.add(fn.start_byte)
+        out.append(FoundRoute("POST", f"{rel}#{name}", f"{rel}#{name}", rel, line, [fn], fn,
+                              obj_id=f"next-action:{rel}:{name}", server_action=True))
+
+    if _module_use_server(fi.root):
+        for name, fn, line in _next_action_exports(sym, fi.root):
+            add(name, fn, line)
+    for n in _walk(fi.root):
+        if n.type in FUNC_TYPES and _fn_use_server(n):
+            nm = n.child_by_field_name("name")
+            if nm is not None:
+                name = _text(nm)
+            else:
+                name = next((k for k, v in sym.funcs.items() if v.start_byte == n.start_byte), f"action@{_line(n)}")
+            add(name, n, _line(n))
+    return out
+
+
+def _next_middlewares(ri) -> list[tuple[str, str, list[str]]]:
+    """(directory prefix, label, matchers) for each Next.js middleware file in the repo."""
+    out: list[tuple[str, str, list[str]]] = []
+    for rel, fi in ri.idx.items():
+        if not NEXT_MIDDLEWARE.search(rel):
+            continue
+        text = fi.root.text.decode("utf8", "replace")
+        matchers: list[str] = []
+        if m := MATCHER_RE.search(text):
+            matchers = [a or b for a, b in re.findall(r"'([^']*)'|\"([^\"]*)\"", m.group(1))]
+        base = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        label = rel + (f" (matcher: {', '.join(matchers)})" if matchers else "")
+        out.append((base + "/" if base else "", label, matchers))
+    return out
+
+
+def _matcher_matches(matcher: str, path: str) -> bool:
+    """Next.js matcher -> does this route path fall under it? Negative-lookahead matchers
+    (`/((?!api|_next).*)`) and `/` apply everywhere; `/admin/:path*` matches its subtree."""
+    if matcher.startswith("/((?!") or matcher in {"/", "/:path*"}:
+        return True
+    prefix = re.split(r"[:(*]", matcher, maxsplit=1)[0].rstrip("/")
+    if not prefix:
+        return True
+    return path == prefix or path.startswith(prefix + "/")
+
+
 def discover_next(ri) -> list[FoundRoute]:
     """Routes Next.js derives from file paths, as FoundRoutes the JS mapper treats like any other."""
     out: list[FoundRoute] = []
+    middleware = _next_middlewares(ri)
     for rel, fi in ri.idx.items():
         if not is_next_file(rel):
+            out += _next_actions(rel, fi)
             continue
         sym = _Syms(rel, fi.root)
         if m := NEXT_APP_ROUTE.search(rel):
@@ -951,6 +1085,15 @@ def discover_next(ri) -> list[FoundRoute]:
             req = params[0] if params and params[0] else "req"
             for method in _method_checks(fn, req) or ["ANY"]:
                 out.append(FoundRoute(method, url, url, rel, _line(fn), [fn], fn, obj_id=f"next:{rel}"))
+    for r in out:
+        if r.server_action:
+            continue  # an action is invoked on the page URL, not on a route of its own
+        for base, label, matchers in middleware:
+            if base and not r.file.startswith(base):
+                continue  # middleware in apps/web only guards apps/web's routes
+            if matchers and not any(_matcher_matches(m, r.full_path) for m in matchers):
+                continue
+            r.guards.append(label)
     return out
 
 

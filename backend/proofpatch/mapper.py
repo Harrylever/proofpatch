@@ -16,7 +16,7 @@ import tree_sitter_javascript as tsjs
 import tree_sitter_typescript as tsts
 from tree_sitter import Language, Node, Parser
 
-from .routes import FoundRoute, _param_list, discover
+from .routes import FoundRoute, _param_list, _param_names, discover
 
 PARSER = Parser(Language(tsjs.language()))
 TS_PARSERS = {
@@ -91,6 +91,7 @@ class Path_:
     guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...) on the route
     unresolved: list[str] = field(default_factory=list)  # injected-service calls whose body was not read
     lang: str = "js"  # js | python | php: which stack's sandbox can prove it
+    provable: bool = True  # False for entry points without a URL (Next.js Server Actions)
     lines: list[int] = field(default_factory=list)  # every sink line when similar calls are grouped
     snippet: str = field(repr=False, default="")
 
@@ -1014,10 +1015,16 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     resolved = _resolve_handler(ri, fr.file, fr.handler_args)
     hfile, handler = resolved if resolved else (fr.file, None)
     sources = _sources(handler, ri, hfile) if handler is not None else []
+    if fr.server_action and handler is not None:
+        # a Server Action's arguments are attacker-controlled: the client calls it with anything
+        for name in sorted(_param_names(handler)):
+            if name not in {s.expr for s in sources}:
+                sources.append(Source(name, _line(handler)))
     hsnip = _text(handler) if handler is not None else _text(fr.call)
     common = dict(file=hfile, route=fr.full_path, method=fr.method, route_file=fr.file,
                   handler_line=_line(handler) if handler is not None else fr.line,
-                  confidence=fr.confidence, condition=fr.condition, guards=list(fr.guards))
+                  confidence=fr.confidence, condition=fr.condition, guards=list(fr.guards),
+                  provable=not fr.server_action)
     if fr.non_prod:  # a route that only exists outside production is a finding on its own
         out.append(Path_(id=f"{fr.method} {fr.full_path}:env:{fr.line}", sources=sources, snippet=hsnip,
                          sink=Sink("env_route", f"only when {fr.condition}", fr.line, False, fr.file),
@@ -1034,6 +1041,9 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     if is_next_file(hfile):
         for pname in _next_params(handler):
             hinit.setdefault(pname, f"route params ({hfile}:{_line(handler)})")  # never coerced
+    if fr.server_action:
+        for name in _param_names(handler):
+            hinit.setdefault(name, f"server action argument ({hfile}:{_line(handler)})")
     htaint = _taint(handler, hinit, where=hfile)
     # `dao.insert(...)` in the handler looks like a database call, but it is the hop itself:
     # the real query is inside the method, so keep only the hop to avoid reporting it twice.

@@ -81,6 +81,89 @@ def test_vuln_next_target_is_detected_and_mapped():
     got = {(p.method, p.route, p.sink.kind, p.sink.tainted, p.sink.dynamic, p.lang) for p in paths}
     assert ("GET", "/api/ping", "shell", True, True, "js") in got
     assert ("POST", "/api/run", "shell", True, True, "js") in got
+    action = next(p for p in paths if p.route == "app/actions.ts#runCommand")
+    assert action.sink.kind == "shell" and action.sink.tainted and not action.provable
+    assert any("middleware.ts" in g for p in paths if p.route == "/api/ping" for g in p.guards)
+    assert not any(p.guards for p in paths if p.route == "app/actions.ts#runCommand")
+
+
+def test_server_actions_module_and_function_directives():
+    files = {
+        "app/actions.ts": b"'use server';\nimport { exec } from 'child_process';\n"
+                          b"export async function runCommand(cmd: string) { exec(`echo ${cmd}`); return 1 }\n"
+                          b"export const other = async (x: string) => { exec('echo ' + x); return 2 };\n"
+                          b"export function notAsync() { return 3 }\n",
+        "app/form.tsx": b"'use client';\nimport { exec } from 'child_process';\n"
+                        b"export function Form() {\n"
+                        b"  async function submit(data: FormData) {\n    'use server';\n"
+                        b"    exec('echo ' + data.get('cmd'));\n  }\n"
+                        b"  function helper(x: string) { exec('echo ' + x) }\n"
+                        b"  return null;\n}\n",
+        "lib/util.ts": b"export function plain(x: string) { return x }\n",
+    }
+    paths = map_sources(files)
+    got = {(p.route, p.sink.kind, p.sink.tainted, p.provable) for p in paths}
+    assert ("app/actions.ts#runCommand", "shell", True, False) in got
+    assert ("app/actions.ts#other", "shell", True, False) in got
+    assert ("app/form.tsx#submit", "shell", True, False) in got
+    assert not any(r.endswith("#notAsync") or r.endswith("#helper") or r.startswith("lib/") for r, *_ in got)
+    action = next(p for p in paths if p.route == "app/actions.ts#runCommand")
+    assert action.method == "POST" and any(s.expr == "cmd" for s in action.sources)
+
+
+def test_middleware_guards_matching_routes_only():
+    files = {
+        "middleware.ts": b"import { NextResponse } from 'next/server';\n"
+                         b"export function middleware() { return NextResponse.next() }\n"
+                         b"export const config = { matcher: ['/api/:path*'] };\n",
+        "app/api/ping/route.ts": b"import { exec } from 'child_process';\n"
+                                 b"export async function GET(req: Request) { exec('echo ' + req.nextUrl.searchParams.get('h')); }\n",
+        "app/other/route.ts": b"import { exec } from 'child_process';\n"
+                              b"export async function GET(req: Request) { exec('echo ' + req.nextUrl.searchParams.get('h')); }\n",
+    }
+    paths = map_sources(files)
+    ping = next(p for p in paths if p.route == "/api/ping")
+    other = next(p for p in paths if p.route == "/other")
+    assert any("middleware.ts" in g and "/api/:path*" in g for g in ping.guards)
+    assert other.guards == []
+
+
+def test_middleware_in_a_workspace_app_only_guards_that_app():
+    files = {
+        "apps/web/middleware.ts": b"export const config = { matcher: ['/admin/:path*'] };\n",
+        "apps/web/app/admin/x/route.ts": b"import { exec } from 'child_process';\n"
+                                         b"export async function GET(req: Request) { exec('echo ' + req.nextUrl.searchParams.get('h')); }\n",
+        "apps/api/app/admin/x/route.ts": b"import { exec } from 'child_process';\n"
+                                         b"export async function GET(req: Request) { exec('echo ' + req.nextUrl.searchParams.get('h')); }\n",
+    }
+    paths = map_sources(files)
+    web = next(p for p in paths if p.file.startswith("apps/web/"))
+    api = next(p for p in paths if p.file.startswith("apps/api/"))
+    assert web.guards and api.guards == []
+
+
+def test_server_action_findings_are_not_fired_at_the_sandbox(tmp_path, monkeypatch):
+    from proofpatch import pipeline
+    from proofpatch.ingest import IngestResult
+
+    class FakeSandbox:
+        def __init__(self, *a, **k): ...
+        def __enter__(self): return self
+        def __exit__(self, *a): ...
+
+    def finding(fid, provable):
+        return {"path": {"id": fid, "lang": "js", "method": "POST", "route": "app/actions.ts#x", "file": "app/actions.ts",
+                         "provable": provable, "sink": {"kind": "shell", "call": "exec", "line": 5, "file": "app/actions.ts"}},
+                "exploitable": True, "parsed": True, "score": 9, "vuln_type": "shell"}
+
+    tried = []
+    monkeypatch.setattr(pipeline, "Sandbox", FakeSandbox)
+    monkeypatch.setattr(pipeline, "copy_source", lambda root, dest: root)
+    monkeypatch.setattr(pipeline, "prove", lambda f, *a, **k: tried.append(f["path"]["id"]) or {
+        "finding_id": f["path"]["id"], "confirmed": False, "proof": None, "attempts": []})
+    ing = IngestResult(root=tmp_path, files=[], truncated=False)
+    out = pipeline.run_exploits([finding("ACTION", False)], ing, object(), tmp_path / "r", top=1)
+    assert tried == [] and "Server Actions" in out["error"]
 
 
 def test_next_target_sandbox_spec(tmp_path):
