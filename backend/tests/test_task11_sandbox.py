@@ -141,3 +141,17 @@ def test_memory_swap_is_disabled_and_service_tmpfs_is_size_limited(tmp_path, mon
     assert "--memory-swap" in app and app[app.index("--memory-swap") + 1] == "256m"
     assert "--memory-swap" in mongo and mongo[mongo.index("--memory-swap") + 1] == "512m"
     assert any(str(x).startswith("/data/db") and "size=" in str(x) for x in mongo)
+
+
+def test_mongo_runs_without_a_journal_so_the_sized_tmpfs_cannot_fill(tmp_path, monkeypatch):
+    # verified with Docker: with the journal, mongo:4.4 exited 100 ("No space left on device") on
+    # the 256 MB /data/db tmpfs; with --nojournal it was ready in 1 s and seeded 100k documents
+    assert MONGO.cmd[0] == "mongod" and "--nojournal" in MONGO.cmd and "--wiredTigerCacheSizeGB" in MONGO.cmd
+    calls = []
+    monkeypatch.setattr(sandbox, "_docker", lambda *a, **k: calls.append(a) or _fake_proc())
+    monkeypatch.setattr(Sandbox, "_wait_healthy", lambda self: None)
+    monkeypatch.setattr(Sandbox, "build", lambda self: None)
+    sb = Sandbox(tmp_path, TargetSpec("demo", 3000, services=[MONGO]), tag="nj")
+    sb.up()
+    run = next(c for c in calls if "run" in c and MONGO.image in c)
+    assert list(run[run.index(MONGO.image) + 1:]) == MONGO.cmd

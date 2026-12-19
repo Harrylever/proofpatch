@@ -11,6 +11,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -109,6 +110,7 @@ class Service:
     alias: str
     args: list[str] = field(default_factory=list)
     ready_cmd: list[str] = field(default_factory=list)  # docker exec check, retried until it passes
+    cmd: list[str] = field(default_factory=list)  # command after the image (empty: the image's own)
 
 
 @dataclass
@@ -137,6 +139,10 @@ MONGO = Service(
           "--tmpfs", "/data/db:uid=999,gid=999,size=256m",
           "--tmpfs", "/data/configdb:uid=999,gid=999,size=64m", "--tmpfs", "/tmp:rw,size=64m"],
     ready_cmd=["mongo", "--quiet", "--eval", "db.runCommand({ping:1}).ok"],
+    # The data dir is a size-limited tmpfs: WiredTiger's journal preallocation filled 256 MB and
+    # mongod exited 100 ("No space left on device") at startup. A journal buys nothing for a
+    # throwaway in-memory database, and tmpfs pages count against --memory, so cap the cache too.
+    cmd=["mongod", "--nojournal", "--wiredTigerCacheSizeGB", "0.25"],
 )
 
 
@@ -409,10 +415,12 @@ DEPS_PLACEHOLDER = "__PROOFPATCH_DEPS_IMAGE__"
 MANIFEST_PATTERNS = ("package*.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml",
                      "requirements*.txt", "pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock",
                      "uv.lock", "tsconfig.json")
-INSTALL_PART_RE = re.compile(
-    r"(?i)^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
-    r"(?:npm\s+(?:ci|install)\b|yarn(?:\s+install)?\b|pnpm\s+(?:install|i)\b|pip3?\s+install\b|"
-    r"apt-get\s+(?:update|install)\b|apt\s+(?:update|install)\b|apk\s+add\b)")
+# files a copied `requirements/` directory may contain for it to count as manifests (not source)
+REQUIREMENTS_DIR_FILES = ("*.txt", "*.in")
+# anything that lets a RUN line do more than run the install command itself: substitutions,
+# variables, redirects, pipes, subshells, backgrounding, globbing
+SHELL_META_RE = re.compile(r"[$`<>|(){}&*?\[\]!\\\n]")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:@,+=-]*$")
 NETWORK_INSTALL_RE = re.compile(
     r"(?i)\b(?:npm\s+(?:ci|install)|yarn(?:\s+install)?|pnpm\s+(?:install|i)|pip3?\s+install|"
     r"apt-get\s+(?:update|install)|apk\s+add)\b")
@@ -448,51 +456,146 @@ def _dockerfile_instructions(text: str) -> list[str]:
     return out
 
 
-def _is_manifest_source(tok: str) -> bool:
+def _requirements_dir_ok(d: Path) -> bool:
+    """A `requirements/` directory counts as manifests only when every file in it is a
+    requirements file; a local package there is repository code."""
+    if not d.is_dir():
+        return False
+    files = [f for f in d.rglob("*") if f.is_file()]
+    return bool(files) and all(any(fnmatch.fnmatch(f.name, p) for p in REQUIREMENTS_DIR_FILES) for f in files)
+
+
+def _is_manifest_source(tok: str, root: Path | None = None) -> bool:
     t = tok.strip().strip("'\"")
     if not t or t in {".", "./", "*"}:
         return False
     if t.startswith(("--", "http://", "https://")):
         return False
     base = posixpath.basename(t.rstrip("/"))
-    if "requirements" in t.split("/") or base == "requirements":
-        return True
+    if base == "requirements" or "requirements" in t.split("/")[:-1]:
+        # a copied directory: only manifests if its contents are, which needs the build context
+        if root is None:
+            return False
+        target = root / t.lstrip("./").rstrip("/")
+        if target.is_file():
+            return any(fnmatch.fnmatch(target.name, p) for p in REQUIREMENTS_DIR_FILES)
+        return _requirements_dir_ok(target)
     return any(fnmatch.fnmatch(base, pat) for pat in MANIFEST_PATTERNS)
 
 
-def _harden_install_run(run_text: str) -> str | None:
-    """Allow only package-manager install commands in the network dependency stage, and stop
-    repository lifecycle scripts from running there (`--ignore-scripts`). Returns None when the
-    RUN line contains anything else."""
-    body = run_text[3:].strip() if run_text[:3].upper() == "RUN" else run_text
-    if body.startswith("--"):  # RUN --mount/--secret flags: not a plain install
+def _validate_install_command(tokens: list[str]) -> tuple[str, list[str]] | None:
+    """(manager, hardened tokens) for one supported package-manager install command, else None.
+    Grammar: [VAR=value ...] (npm ci|npm install|yarn [install]|pnpm install|pnpm i|pip[3] install|
+    apt-get update|apt-get install|apt update|apt install|apk add) [args]. pip may not install local
+    paths or editable packages (that would run repository code with network)."""
+    while tokens and ENV_ASSIGN_RE.match(tokens[0]):
+        tokens = tokens[1:]
+    if not tokens:
         return None
-    parts = re.split(r"(\s*(?:&&|\|\||;)\s*)", body)
-    hardened: list[str] = []
+    head = tokens[0].lower()
+    sub = tokens[1].lower() if len(tokens) > 1 else ""
+    args = tokens[2:]
+    if head == "npm" and sub in {"ci", "install", "i"}:
+        mgr = "npm"
+    elif head == "pnpm" and sub in {"install", "i"}:
+        mgr = "pnpm"
+    elif head == "yarn" and (sub in {"", "install"} or sub.startswith("--")):
+        mgr = "yarn"
+        if sub.startswith("--"):  # `yarn --frozen-lockfile`
+            args = tokens[1:]
+            sub = ""
+    elif head in {"pip", "pip3"} and sub == "install":
+        mgr = "pip"
+        expect_file = False
+        for a in args:
+            if expect_file:
+                expect_file = False
+                continue
+            if a in {"-r", "--requirement", "-c", "--constraint"}:
+                expect_file = True
+                continue
+            if a in {"-e", "--editable"} or a.startswith(("-e", "--editable=")):
+                return None
+            if a.startswith((".", "/", "~")) or a.startswith("file:"):
+                return None  # a local path is repository code
+    elif (head in {"apt-get", "apt"} and sub in {"update", "install"}) or (head == "apk" and sub == "add"):
+        mgr = "os"
+    else:
+        return None
+    out = tokens[:2] if sub or mgr != "yarn" else tokens[:1]
+    if mgr == "yarn" and not sub:
+        out = ["yarn", "install"]
+    if mgr == "pip" and "--no-cache-dir" not in args:
+        args = ["--no-cache-dir", *args]
+    return mgr, [*out, *args]
+
+
+def _harden_install_run(run_text: str) -> str | None:
+    """Allow only package-manager install commands in the network dependency stage (the root
+    package's own lifecycle scripts are stripped before it runs; see NODE_STRIP_ROOT_SCRIPTS).
+    Returns None when the
+    RUN line contains anything else, including shell substitutions, variables, redirects, pipes
+    or subshells (`npm install $(node -e ...)` would run code with network)."""
+    hardened = _harden_install(run_text)
+    return hardened[0] if hardened else None
+
+
+def _harden_install(run_text: str) -> tuple[str, set[str]] | None:
+    """(hardened RUN line, package managers used) or None."""
+    body = run_text[3:].strip() if run_text[:3].upper() == "RUN" else run_text
+    if body.startswith("--") or body.startswith("["):  # RUN --mount/--secret or exec form
+        return None
+    parts = re.split(r"\s*(&&|\|\||;)\s*", body)
+    out: list[str] = []
+    managers: set[str] = set()
     for i, part in enumerate(parts):
-        if i % 2 == 1:  # separator
-            hardened.append(part)
+        if i % 2 == 1:
+            out.append(f" {part} ")
             continue
         p = part.strip()
         if not p:
-            continue
-        if not INSTALL_PART_RE.match(p):
             return None
-        if re.search(r"(?i)\b(?:npm\s+(?:ci|install)|yarn|pnpm)\b", p) and "--ignore-scripts" not in p:
-            p = re.sub(r"(?i)\b(npm\s+(?:ci|install)|yarn(?:\s+install)?|pnpm\s+(?:install|i))",
-                       r"\1 --ignore-scripts", p, count=1)
-        if re.search(r"(?i)\bpip3?\s+install\b", p) and "--no-cache-dir" not in p:
-            p = re.sub(r"(?i)\b(pip3?\s+install)", r"\1 --no-cache-dir", p, count=1)
-        hardened.append(p)
-    return "RUN " + "".join(hardened).strip()
+        if SHELL_META_RE.search(p):
+            return None
+        try:
+            tokens = shlex.split(p)
+        except ValueError:
+            return None
+        res = _validate_install_command(tokens)
+        if res is None:
+            return None
+        managers.add(res[0])
+        out.append(shlex.join(res[1]))
+    return "RUN " + "".join(out).strip(), managers
 
 
-def split_dockerfile_for_deps(dockerfile: str, deps_image: str) -> tuple[str, str] | None:
+# The network stage must not run repository code. In a manifest-only stage the only repository
+# code npm/yarn/pnpm would run is the ROOT package.json's lifecycle scripts, so the harness strips
+# them before installing; dependency install scripts (registry code, e.g. native modules fetching
+# prebuilt binaries) still run, as they would in any install. The root hooks then run in the
+# offline stage, after the real source and package.json are copied.
+NODE_KEEP = ".proofpatch-package.json"  # the untouched manifest, restored in the offline stage
+NODE_STRIP_ROOT_SCRIPTS = (
+    "RUN node -e \"const fs=require('fs');if(fs.existsSync('package.json')){"
+    f"fs.copyFileSync('package.json','{NODE_KEEP}');"
+    "const p=JSON.parse(fs.readFileSync('package.json','utf8'));delete p.scripts;"
+    "fs.writeFileSync('package.json',JSON.stringify(p,null,2))}\"")
+# a Dockerfile that never re-copies package.json would otherwise keep the stripped one
+NODE_OFFLINE_HOOKS = (f"RUN if [ -f {NODE_KEEP} ]; then mv {NODE_KEEP} package.json; fi "
+                      "&& npm run --if-present preinstall && npm run --if-present install "
+                      "&& npm run --if-present postinstall && npm run --if-present prepare")
+
+
+def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | None = None) -> tuple[str, str] | None:
     """Split a single-stage Dockerfile into (manifest-only dependency fetch, offline app build).
 
     Only Dockerfiles that copy manifests and install dependencies BEFORE any repository source is
     copied can be split; multi-stage Dockerfiles, COPY --from, installs after COPY . and any
-    non-install RUN in the network phase return None (they fall back to the build policy)."""
+    non-install RUN in the network phase return None (they fall back to the build policy).
+    `root` (the build context) lets a copied `requirements/` directory be checked file by file.
+    The root package's lifecycle hooks are stripped from the network stage and run offline after
+    the copy;
+    CMD/ENTRYPOINT/EXPOSE declared before the split are kept and ARGs re-declared."""
     instructions = _dockerfile_instructions(dockerfile)
     froms = [i for i, x in enumerate(instructions) if x.upper().startswith("FROM ")]
     if len(froms) != 1 or froms[0] != 0:
@@ -510,29 +613,36 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str) -> tuple[str, st
         if len(tokens) < 2:
             continue
         sources = tokens[:-1]
-        if any(not _is_manifest_source(s) for s in sources):
+        if any(not _is_manifest_source(s, root) for s in sources):
             source_idx = i
             break
     if source_idx is None or source_idx == 0:
         return None
     prefix, rest = instructions[:source_idx], instructions[source_idx:]
     deps_lines: list[str] = []
-    saw_install = False
+    keep_meta: list[str] = []  # CMD/ENTRYPOINT/EXPOSE before the split: still the image's config
+    args_lines: list[str] = []  # ARGs are per-stage: re-declare them for the app stage
+    managers: set[str] = set()
     for ins in prefix:
         cmd = ins.split()[0].upper()
         if cmd == "RUN":
-            hardened = _harden_install_run(ins)
+            hardened = _harden_install(ins)
             if hardened is None:
                 return None
-            saw_install = True
-            deps_lines.append(hardened)
-        elif cmd in {"FROM", "ENV", "ARG", "WORKDIR", "COPY", "ADD", "LABEL"}:
+            if hardened[1] & {"npm", "yarn", "pnpm"} and not managers & {"npm", "yarn", "pnpm"}:
+                deps_lines.append(NODE_STRIP_ROOT_SCRIPTS)
+            managers |= hardened[1]
+            deps_lines.append(hardened[0])
+        elif cmd == "ARG":
+            deps_lines.append(ins)
+            args_lines.append(ins)
+        elif cmd in {"FROM", "ENV", "WORKDIR", "COPY", "ADD", "LABEL"}:
             deps_lines.append(ins)
         elif cmd in {"CMD", "ENTRYPOINT", "EXPOSE"}:
-            continue
+            keep_meta.append(ins)
         else:
             return None
-    if not saw_install:
+    if not managers:
         return None
     for ins in rest:
         parts = ins.split()
@@ -541,8 +651,14 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str) -> tuple[str, st
             return None
         if cmd == "RUN" and NETWORK_INSTALL_RE.search(ins):
             return None
+    rest = list(rest)
+    if managers & {"npm", "yarn", "pnpm"}:
+        # hooks need the copied source and must run as the install user (before any USER switch)
+        at = next((i for i, ins in enumerate(rest)
+                   if ins.split()[0].upper() not in {"COPY", "ADD", "ENV", "ARG", "WORKDIR", "LABEL"}), len(rest))
+        rest.insert(at, NODE_OFFLINE_HOOKS)
     deps_df = "\n".join(deps_lines) + "\n"
-    app_df = f"FROM {deps_image}\n" + "\n".join(rest) + "\n"
+    app_df = "\n".join([f"FROM {deps_image}", *args_lines, *keep_meta, *rest]) + "\n"
     return deps_df, app_df
 
 
@@ -573,6 +689,8 @@ def python_split_dockerfile(root: Path, framework: str, deps_image: str) -> tupl
                 deps.append(f"COPY {extra_req.relative_to(root).as_posix()} ./{extra_req.name}")
         req_dir = dep_dir / "requirements"
         if req_dir.is_dir():
+            if not _requirements_dir_ok(req_dir):
+                return None  # a local package, not manifests: cannot isolate it from the network
             src = req_dir.relative_to(root).as_posix()
             deps.append(f"COPY {src} ./requirements")
         deps.append(f"RUN pip install --no-cache-dir -r requirements.txt{extra}")
@@ -722,7 +840,7 @@ class Sandbox:
         deps_path.write_text(deps_df.replace(DEPS_PLACEHOLDER, deps_img))
         app_path.write_text(app_df.replace(DEPS_PLACEHOLDER, deps_img))
         self.extra_images.append(deps_img)
-        r1 = self._d("build", "-q", "--network", "bridge", "-f", str(deps_path), "-t", deps_img, str(self.src),
+        r1 = self._d("build", "-q", "--network", "default", "-f", str(deps_path), "-t", deps_img, str(self.src),
                      timeout=600, check=False)
         log1 = (r1.stdout + r1.stderr)[-1500:]
         if r1.returncode != 0:
@@ -764,9 +882,14 @@ class Sandbox:
             return
         if OFFLINE_BUILD and not self.env:  # a throwaway remote sandbox may build anything
             raise SandboxError("this worker only builds prepared targets (see scripts/public_prepare.sh)")
-        df_path = self.src / "Dockerfile"
-        own_dockerfile = df_path.exists()
-        if not own_dockerfile:
+        own_path = self.src / "Dockerfile"
+        own_dockerfile = own_path.exists()
+        if own_dockerfile:
+            df_path = own_path
+        else:
+            # generated Dockerfiles live beside the source, never in it: a patched copy of the
+            # source must take the same (generated, splittable) path as the original
+            df_path = self.src.parent / f"{self.src.name}.generated.Dockerfile"
             df_path.write_text(default_dockerfile(self.src, self.spec.lang))
         text = df_path.read_text(errors="replace")
         # Fail fast, before docker: a folder URL inside a monorepo often has a Dockerfile that
@@ -783,20 +906,29 @@ class Sandbox:
         if not own_dockerfile and self.spec.lang == "python":
             split = python_split_dockerfile(self.src, _py_framework(self.src) or "fastapi", DEPS_PLACEHOLDER)
         else:
-            split = split_dockerfile_for_deps(text, DEPS_PLACEHOLDER)
+            split = split_dockerfile_for_deps(text, DEPS_PLACEHOLDER, self.src)
         if split is not None:
-            self._build_split(split[0], split[1], t_build)
-            return
+            try:
+                self._build_split(split[0], split[1], t_build)
+                return
+            except SandboxError:
+                if self.build_policy != "allow":
+                    raise
+                # allow: the split could not build this target (e.g. `-e .` in requirements);
+                # fall through to the original Dockerfile with a full network build
+                self.build_network_used = None
         # Not splittable: try a fully offline build first. Network is denied by default; an
         # explicit SANDBOX_BUILD_NETWORK=allow opts into a full network build.
-        r = self._d("build", "-q", "--network", "none", "-t", self.image, str(self.src), timeout=600, check=False)
+        dfile = ["-f", str(df_path)]
+        r = self._d("build", "-q", "--network", "none", *dfile, "-t", self.image, str(self.src),
+                    timeout=600, check=False)
         log = (r.stdout + r.stderr)[-2000:]
         if r.returncode == 0:
             self.build_log = log
             self._finish_build(t_build)
             return
         if self.build_policy == "allow":
-            r2 = self._d("build", "-q", "--network", "bridge", "-t", self.image, str(self.src),
+            r2 = self._d("build", "-q", "--network", "default", *dfile, "-t", self.image, str(self.src),
                          timeout=600, check=False)
             self.build_log = (r2.stdout + r2.stderr)[-2000:]
             self._finish_build(t_build)
@@ -820,7 +952,7 @@ class Sandbox:
         for svc in self.spec.services:
             name = f"pp-{svc.name}-{self.id}"
             self._d("run", "-d", "--name", name, "--network", self.net, "--network-alias", svc.alias,
-                    *svc.args, svc.image)
+                    *svc.args, svc.image, *svc.cmd)
             self.containers.append(name)
             if svc.ready_cmd:
                 self._wait(lambda n=name, c=svc.ready_cmd: self._d("exec", n, *c, check=False, timeout=15).returncode == 0,

@@ -42,7 +42,9 @@ def test_sandbox_build_writes_the_build_dockerfile_when_the_repo_has_none(tmp_pa
     src.mkdir()
     write_pkg(src, scripts={"build": "tsc", "start": "node dist/server.js"})
     Sandbox(src, TargetSpec("ts-app", 3001), tag="g1").build()
-    assert "RUN npm run build" in (src / "Dockerfile").read_text()
+    # generated beside the source, never inside it (a patched copy must build the same way)
+    assert not (src / "Dockerfile").exists()
+    assert "RUN npm run build" in (tmp_path / "src.generated.Dockerfile").read_text()
     assert calls and calls[0][0] == "build"
 
 
