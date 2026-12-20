@@ -206,6 +206,51 @@ def test_elif_false_body_is_skipped_but_later_alternatives_are_scanned(tmp_path)
     assert python_entry(tmp_path, "fastapi") == ("app", "server")
 
 
+def test_module_level_app_from_a_factory_call_is_started(tmp_path):
+    # the classic Flask pattern: create_app() defines the app, `app = create_app()` exposes it at import
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask, request\n\n"
+        "def create_app():\n"
+        "    app = Flask(__name__)\n"
+        "    @app.route('/login')\n"
+        "    def login():\n"
+        "        return request.args.get('q')\n"
+        "    return app\n\n"
+        "app = create_app()\n")
+    assert python_entry(tmp_path, "flask") == ("app", "app")
+
+
+def test_module_level_call_to_a_helper_that_does_not_return_the_app_is_not_an_entry(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\n\n"
+        "def create_app():\n"
+        "    app = Flask(__name__)\n"
+        "    return app\n\n"
+        "def other():\n"
+        "    return None\n\n"
+        "app = other()\n")
+    assert python_entry(tmp_path, "flask") is None
+
+
+def test_parenthesized_main_guard_binding_is_not_started(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if (__name__ == '__main__'):\n"
+        "    app = FastAPI()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+@pytest.mark.parametrize("cond", ["''", '""', "0.0"])
+def test_constant_falsy_condition_bindings_are_not_started(tmp_path, cond):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        f"if {cond}:\n"
+        "    app = FastAPI()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
 def test_detect_spec_js_default_is_unchanged(tmp_path):
     (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
     (tmp_path / "server.js").write_text("app.listen(3100)")

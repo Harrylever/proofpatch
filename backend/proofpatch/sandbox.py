@@ -342,9 +342,90 @@ def _py_is_ctor(node: Node, framework: str) -> bool:
     return False
 
 
-def _py_bound_name(stmt: Node, framework: str) -> str | None:
-    """Variable bound by `name = FastAPI()`, `name: FastAPI = FastAPI()` or a chained
-    `other = name = FastAPI()`, else None. The innermost target is the name that is started."""
+def _py_unparen(node: Node) -> Node:
+    while node.type == "parenthesized_expression" and node.named_children:
+        node = node.named_children[0]
+    return node
+
+
+def _py_constant_falsy(node: Node) -> bool:
+    """True for literals that are false at import: False, None, 0, 0.0 and the empty string."""
+    if node.type in {"false", "none"}:
+        return True
+    if node.type in {"integer", "float"}:
+        try:
+            return float(_py_text(node)) == 0.0
+        except ValueError:
+            return False
+    if node.type == "string":
+        return not any(c.type == "string_content" and _py_text(c) for c in node.named_children)
+    return False
+
+
+def _py_function_returns_app(fn: Node, framework: str) -> bool:
+    """True when `fn` returns a FastAPI()/Flask() instance: `return Flask(...)` or `return app`
+    where `app` was bound to one in the function body (a nested function's return does not count)."""
+    bound: set[str] = set()
+    returns: list[Node] = []
+    stack = list(fn.named_children)
+    while stack:
+        n = stack.pop()
+        if n.type in {"function_definition", "lambda", "class_definition"}:
+            continue
+        if n.type == "assignment":
+            right, left = n.child_by_field_name("right"), n.child_by_field_name("left")
+            while right is not None and right.type == "assignment":
+                right = right.child_by_field_name("right")
+            if left is not None and left.type == "identifier" and right is not None \
+                    and _py_is_ctor(right, framework):
+                bound.add(_py_text(left))
+        elif n.type == "return_statement":
+            returns.append(n)
+        stack.extend(n.named_children)
+    for r in returns:
+        val = _py_unparen(r.named_children[0]) if r.named_children else None
+        if val is not None and (_py_is_ctor(val, framework)
+                                or (val.type == "identifier" and _py_text(val) in bound)):
+            return True
+    return False
+
+
+def _py_module_factories(root: Node, framework: str) -> dict[str, Node]:
+    """Module-scope functions that return a FastAPI()/Flask() instance, by name."""
+    out: dict[str, Node] = {}
+    stack = list(reversed(root.named_children))
+    while stack:
+        child = stack.pop()
+        if child.type == "decorated_definition":
+            fns = [c for c in child.named_children if c.type == "function_definition"]
+            if fns:
+                name = fns[0].child_by_field_name("name")
+                if name is not None and _py_function_returns_app(fns[0], framework):
+                    out.setdefault(_py_text(name), fns[0])
+            continue
+        if child.type == "function_definition":
+            name = child.child_by_field_name("name")
+            if name is not None and _py_function_returns_app(child, framework):
+                out.setdefault(_py_text(name), child)
+            continue
+        if child.type in {"class_definition", "lambda"}:
+            continue
+        stack.extend(reversed(child.named_children))
+    return out
+
+
+def _py_is_factory_result(node: Node, factories: dict[str, Node]) -> bool:
+    """True for a call to a module function that returns the app (`app = create_app()`)."""
+    if node.type != "call":
+        return False
+    fn = node.child_by_field_name("function")
+    return fn is not None and fn.type == "identifier" and _py_text(fn) in factories
+
+
+def _py_bound_name(stmt: Node, framework: str, factories: dict[str, Node]) -> str | None:
+    """Variable bound by `name = FastAPI()`, `name: FastAPI = FastAPI()`, `name = create_app()`
+    (a module function returning the app) or a chained `other = name = FastAPI()`, else None.
+    The innermost target is the name that is started."""
     if stmt.type != "assignment":
         return None
     right, inner = stmt.child_by_field_name("right"), None
@@ -353,7 +434,7 @@ def _py_bound_name(stmt: Node, framework: str) -> str | None:
         if left is not None and left.type == "identifier":
             inner = _py_text(left)
         right = right.child_by_field_name("right")
-    if right is None or not _py_is_ctor(right, framework):
+    if right is None or not (_py_is_ctor(right, framework) or _py_is_factory_result(right, factories)):
         return None
     if inner is not None:
         return inner
@@ -363,7 +444,8 @@ def _py_bound_name(stmt: Node, framework: str) -> str | None:
 
 def _py_if_runs_on_import(cond: Node) -> bool:
     """False for `if __name__ == "__main__":` and constant-falsy tests (the body is skipped on import)."""
-    if _py_text(cond).strip() in {"False", "None", "0"}:
+    cond = _py_unparen(cond)
+    if _py_constant_falsy(cond):
         return False
     if cond.type == "comparison_operator":
         parts = list(cond.named_children)
@@ -382,7 +464,7 @@ def _py_if_runs_on_import(cond: Node) -> bool:
     return True
 
 
-def _py_module_scope(root: Node, framework: str) -> str | None:
+def _py_module_scope(root: Node, framework: str, factories: dict[str, Node]) -> str | None:
     """First module-scope binding of a FastAPI()/Flask() instance, in source order.
 
     Descends into compound statements whose bodies run at import (`if`/`try`/`with`/`for`/
@@ -395,7 +477,7 @@ def _py_module_scope(root: Node, framework: str) -> str | None:
             continue
         if child.type == "expression_statement":
             for st in child.named_children:
-                name = _py_bound_name(st, framework)
+                name = _py_bound_name(st, framework, factories)
                 if name:
                     return name
             continue
@@ -432,7 +514,7 @@ def _py_app_binding(root: Node, framework: str) -> tuple[str | None, bool]:
     `if __name__ == "__main__":` or `if False:` body). A call inside a function body — an app
     factory — is reported only as `factory=True`: it does not exist at import time, so
     `module:name` would fail to start. The variable name is None when only a factory exists."""
-    name = _py_module_scope(root, framework)
+    name = _py_module_scope(root, framework, _py_module_factories(root, framework))
     if name:
         return name, False
     stack = [root]
