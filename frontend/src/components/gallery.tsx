@@ -168,7 +168,7 @@ function RunCard({ run: r, onOpen }: { run: RunSummary; onOpen: (runId: string) 
           </span>
         )}
         <span className="flex min-w-0 flex-col">
-          <span className="truncate font-heading text-lg font-semibold tracking-[-0.02em]">{runName(r)}</span>
+          <span className="font-heading text-lg leading-tight font-semibold tracking-[-0.02em] text-balance">{runName(r)}</span>
           {app && <span className="font-mono text-[11px] text-muted-foreground">{app.language}</span>}
         </span>
         <span aria-hidden className="ml-auto text-muted-foreground transition-transform group-hover:translate-x-0.5">→</span>

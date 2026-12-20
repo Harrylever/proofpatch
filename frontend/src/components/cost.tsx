@@ -1,9 +1,10 @@
 import { cn } from "@/lib/utils";
 
 // Prices read off each vendor's public pricing page on 20 Dec 2026 (screenshots kept outside the
-// repo). proofpatch figures are model spend summed from usage.cost in the gallery runs'
-// routing.jsonl; see "What a run costs" in the README. Update CHECKED when re-checking.
-const CHECKED = "December 2026";
+// repo): Aikido pentest, GitHub Code Security, Semgrep Teams, Burp Suite Professional. Snyk Team
+// ("from $25 / month") is not priced per developer, so it is not a source for the scanner row.
+// proofpatch figures are model spend summed from usage.cost in the gallery runs' routing.jsonl;
+// see "What a run costs" in the README.
 
 const ROWS: {
   what: string;
@@ -40,13 +41,6 @@ const ROWS: {
   },
 ];
 
-// Snyk Team ("from $25 / month") is not priced per developer, so it is not a source for this row.
-const SOURCES = [
-  { label: "Aikido pentest", href: "https://www.aikido.dev/pricing" },
-  { label: "GitHub Code Security", href: "https://github.com/security/plans" },
-  { label: "Semgrep Teams", href: "https://semgrep.dev/pricing" },
-  { label: "Burp Suite Professional", href: "https://portswigger.net/buy/pro" },
-];
 
 // CodeRabbit-style stat strip: the numbers that carry the story, no prose around them.
 const STATS: { value: string; label: string; ours?: boolean }[] = [
@@ -74,9 +68,9 @@ export function Cost() {
         <h2 id="cost-title" className="font-heading text-4xl font-black tracking-[-0.03em]">
           What proof costs
         </h2>
-        <p className="max-w-[60ch] text-sm text-muted-foreground">
-          Security scanners flag potential vulnerabilities. Pentests investigate them. proofpatch goes further: it
-          exploits the flaw, generates a fix, and verifies that the same attack no longer works.
+        <p className="max-w-[50ch] text-sm text-muted-foreground">
+          Scanners flag. Pentests investigate. proofpatch exploits the flaw, fixes it, and proves the same attack
+          fails.
         </p>
       </div>
 
@@ -165,18 +159,6 @@ export function Cost() {
         </ul>
       </figure>
 
-      <p className="text-xs leading-relaxed italic text-muted-foreground">
-        Not direct replacements: pentests and commercial tools cover far more. proofpatch figures are model spend
-        only. Vendor prices as of {CHECKED}:{" "}
-        {SOURCES.map((s, i) => (
-          <span key={s.href}>
-            <a href={s.href} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
-              {s.label}
-            </a>
-            {i < SOURCES.length - 1 ? ", " : "."}
-          </span>
-        ))}
-      </p>
     </section>
   );
 }
