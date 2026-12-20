@@ -1,3 +1,4 @@
+import { CostChart } from "@/components/cost-chart";
 import { cn } from "@/lib/utils";
 
 // Prices read off each vendor's public pricing page on 20 Dec 2026 (screenshots kept outside the
@@ -9,7 +10,7 @@ import { cn } from "@/lib/utils";
 // CodeRabbit-style stat strip: the numbers that carry the story, no prose around them.
 const STATS: { value: string; label: string; ours?: boolean }[] = [
   { value: "<1¢", label: "model spend per run on a small app", ours: true },
-  { value: "2 / 2", label: "OWASP NodeGoat flaws proven and fixed", ours: true },
+  { value: "2 / 2", label: "OWASP NodeGoat flaws proven (1 fixed)", ours: true },
   { value: "28", label: "Nexus Auto calls for the full NodeGoat run" },
   { value: "7", label: "frameworks mapped, exploited and patched" },
 ];
@@ -31,19 +32,8 @@ export function Cost() {
         </p>
       </div>
 
-      {/* The price comparison as an animated chart (log scale). Reduced motion gets its final frame. */}
-      <picture className="block">
-        <source media="(prefers-reduced-motion: reduce)" srcSet="/images/proofpatch-cost-comparison-final.png" />
-        <img
-          src="/images/proofpatch-cost-comparison.gif"
-          width={1600}
-          height={709}
-          loading="lazy"
-          decoding="async"
-          className="block h-auto w-full select-none"
-          alt="Log-scale chart of what security testing costs: a traditional pentest $4,000 per assessment, a web testing toolkit $499 per user per year, a paid code scanner from $30 per developer per month, and proofpatch under $0.01 in model spend per run on a small app."
-        />
-      </picture>
+      {/* The price comparison as an animated chart (log scale), with a stop control. */}
+      <CostChart />
 
       <p className="m-0 font-mono text-[11px] leading-relaxed text-muted-foreground">
         Typical list prices. Units differ by product: per assessment, per user, per developer, per run.

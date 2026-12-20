@@ -165,7 +165,7 @@ export function Home() {
                 Different <CyclingWord className="text-fixed" />
               </h1>
               <p className="text-lg text-muted-foreground">
-                Security review for small teams, for less than a cent a run.
+                Security review for small teams, for under a cent in model spend.
               </p>
             </section>
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePlayOnView } from "@/components/motion/use-play-on-view";
 import { strandPath, useStrands } from "@/components/motion/use-strands";
 import { cn } from "@/lib/utils";
@@ -61,7 +61,22 @@ export function PathFunnel() {
   // the weak leads open from their summary line; clicking any of them folds them back
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState<number | null>(null);
+  // The toggled button is removed, so focus moves to the surviving control: the first weak
+  // lead after expanding, the summary line after collapsing.
+  const summaryRef = useRef<HTMLButtonElement>(null);
+  const firstWeakRef = useRef<HTMLButtonElement>(null);
+  const moveFocus = useRef<"summary" | "first" | null>(null);
+  useEffect(() => {
+    if (moveFocus.current === "first") firstWeakRef.current?.focus();
+    if (moveFocus.current === "summary") summaryRef.current?.focus();
+    moveFocus.current = null;
+  }, [expanded]);
+  const expand = () => {
+    moveFocus.current = "first";
+    setExpanded(true);
+  };
   const collapse = () => {
+    moveFocus.current = "summary";
     setExpanded(false);
     setHovered(null);
   };
@@ -125,6 +140,7 @@ export function PathFunnel() {
               return (
                 <li key={`${p.route}-${p.via}`} style={{ height: ROW }}>
                   <button
+                    ref={k === 0 ? firstWeakRef : undefined}
                     type="button"
                     onClick={collapse}
                     onMouseEnter={() => setHovered(i)}
@@ -156,8 +172,9 @@ export function PathFunnel() {
               style={{ height: ROW, ...vars(0.4, 2.2) }}
             >
               <button
+                ref={summaryRef}
                 type="button"
-                onClick={() => setExpanded(true)}
+                onClick={expand}
                 aria-expanded={false}
                 className="group flex h-full w-full cursor-pointer items-center gap-2 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >

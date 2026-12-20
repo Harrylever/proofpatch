@@ -66,7 +66,8 @@ const TABS: Tab[] = [
 export function ProductTour() {
   const [active, setActive] = useState(0);
   const [auto, setAuto] = useState(true); // off once someone picks a tab
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [visible, setVisible] = useState(false);
   const [reduced, setReduced] = useState(false);
   const root = useRef<HTMLElement>(null);
@@ -87,7 +88,8 @@ export function ProductTour() {
     };
   }, []);
 
-  const running = auto && visible && !paused && !reduced;
+  // paused while the pointer is over the panel or keyboard focus is inside it, independently
+  const running = auto && visible && !hovered && !focused && !reduced;
   useEffect(() => {
     if (!running) return;
     const t = setTimeout(() => setActive((i) => (i + 1) % TABS.length), ADVANCE_MS);
@@ -116,10 +118,13 @@ export function ProductTour() {
       id="how"
       aria-labelledby="how-title"
       className="mt-28 flex scroll-mt-8 flex-col gap-7"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
-      onBlurCapture={() => setPaused(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(e) => {
+        // moving focus within the section is not leaving it
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+      }}
     >
       <div className="flex max-w-[720px] flex-col gap-3.5">
         <span className="font-mono text-xs uppercase tracking-[0.1em] text-primary">How it works · OWASP/NodeGoat</span>
@@ -238,7 +243,7 @@ function Visual({ k }: { k: string }) {
           <Label>Scored by Nexus Auto</Label>
           {SCORES.map(([route, via, score], i) => (
             <span key={`${route}-${via}`} className="grid grid-cols-[minmax(0,1fr)_96px_40px] items-center gap-3">
-              <span className={cn("truncate", score < 5 && "text-muted-foreground")}>
+              <span className={cn("min-w-0 break-words", score < 5 && "text-muted-foreground")}>
                 {route} <span className="text-muted-foreground">via {via}</span>
               </span>
               <span className="block h-1.5 bg-muted">

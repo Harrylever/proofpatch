@@ -58,7 +58,8 @@ export function useStrands({
   useEffect(() => {
     const el = svg.current;
     if (!el) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (mq.matches) return;
 
     const n = strands.length;
     const off = new Float64Array(n);
@@ -154,6 +155,22 @@ export function useStrands({
       kick();
     };
 
+    // reduced motion switched on mid-play: stop the loop, drop any drag, restore the static curves
+    const onMotionPref = () => {
+      if (!mq.matches) return;
+      cancelAnimationFrame(raf);
+      raf = 0;
+      pointer = null;
+      grabbed = -1;
+      el.style.cursor = "";
+      for (let i = 0; i < n; i++) {
+        off[i] = 0;
+        vel[i] = 0;
+        paths.current[i]?.setAttribute("d", strandPath(strands[i].y, mid, width));
+      }
+    };
+    mq.addEventListener("change", onMotionPref);
+
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerleave", onLeave);
     el.addEventListener("pointerdown", onDown);
@@ -161,6 +178,7 @@ export function useStrands({
     el.addEventListener("pointercancel", onUp);
     return () => {
       cancelAnimationFrame(raf);
+      mq.removeEventListener("change", onMotionPref);
       el.removeEventListener("pointermove", onMove);
       el.removeEventListener("pointerleave", onLeave);
       el.removeEventListener("pointerdown", onDown);

@@ -16,6 +16,7 @@ Run with: uv run uvicorn proofpatch.server:app --port 8000
 """
 import asyncio
 import json
+import math
 import os
 import re
 import secrets
@@ -154,12 +155,18 @@ def saved_agent_prompt(result: dict) -> str | None:
 
 def model_spend(run_dir: Path) -> dict | None:
     """Model calls and summed Nexus cost (US$) for a saved run, from its routing.jsonl.
-    None when the run has no routing log; a call without usage counts as a call with no cost."""
+    None when the run has no routing log or it cannot be read: spend is optional telemetry and
+    must never hide a run from the gallery. A call without a usable usage.cost counts as a call
+    with no cost."""
     log = run_dir / "routing.jsonl"
-    if not log.exists():
+    try:
+        text = log.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError):
         return None
     calls, cost = 0, 0.0
-    for line in log.read_text().splitlines():
+    for line in text.splitlines():
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
@@ -167,8 +174,9 @@ def model_spend(run_dir: Path) -> dict | None:
         if not isinstance(row, dict):
             continue
         calls += 1
-        c = (row.get("usage") or {}).get("cost")
-        if isinstance(c, (int, float)):
+        usage = row.get("usage")
+        c = usage.get("cost") if isinstance(usage, dict) else None
+        if isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c):
             cost += c
     return {"calls": calls, "cost_usd": round(cost, 6)}
 
@@ -222,7 +230,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             if RUN_ID.match(d.name) and (d / "result.json").exists():
                 try:
                     out.append({"run_id": d.name, "featured": featured, "replayable": (d / "events.jsonl").exists(),
-                                "spend": model_spend(d), **summarize(json.loads((d / "result.json").read_text()))})
+                                **summarize(json.loads((d / "result.json").read_text()))})
                 except (json.JSONDecodeError, KeyError):
                     continue
         return out
@@ -370,7 +378,11 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         featured = saved_runs(st.settings.gallery_dir, True)
         ids = {r["run_id"] for r in featured}
         local = [] if public else [r for r in saved_runs(st.settings.runs_dir, False) if r["run_id"] not in ids]
-        return (featured + local)[:limit]
+        page = (featured + local)[:limit]
+        # spend is read from each run's routing log only for the runs actually returned
+        for r in page:
+            r["spend"] = model_spend(run_dir(r["run_id"]))
+        return page
 
     return app
 

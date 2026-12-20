@@ -148,11 +148,17 @@ function RunCard({ run: r, onOpen }: { run: RunSummary; onOpen: (runId: string) 
   const o = outcome(r);
   const app = r.stack?.apps[0];
   const title = r.proven ? r.proven.tags?.title ?? r.proven.vuln_type : r.summary ?? `${r.findings} paths scored`;
+  // Only the stages the run recorded: judged proof is labelled as such, and "Patched" /
+  // "Re-attacked" appear only when the run reports a verified fix.
   const chain = r.proven
     ? [
-        { label: "Exploited", tone: "bg-exploit" },
-        { label: "Patched", tone: "bg-muted-foreground" },
-        ...(r.fixed ? [{ label: "Re-attacked", tone: "bg-fixed" }] : []),
+        { label: r.proof === "judged" ? "Exploited (judged)" : "Exploited", tone: "bg-exploit" },
+        ...(r.fixed
+          ? [
+              { label: "Patched", tone: "bg-muted-foreground" },
+              { label: "Re-attacked", tone: "bg-fixed" },
+            ]
+          : []),
       ]
     : [];
   return (
