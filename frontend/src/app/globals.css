@@ -236,169 +236,142 @@
   50% { opacity: 1; }
 }
 
-/* ── Example proof: the split verdict ──────────────────────
-   Plays once when scrolled into view (ExampleProof arms and triggers it).
-   Everything fades; nothing moves. Timeline, from data-play:
-     0.00s  the same request fades in on both sides
-     0.50s  response dividers draw
-     0.60s  the original answers 200 and leaks admin
-     0.55s  the patched app shows it is still working
-     0.90s  the leaked admin marks are highlighted
-     1.35s  the patched app answers 401
-     1.60s  the leaked admin is struck out, held, then released
-     1.70s  verdict badges fade in
-     1.95s  the explanation lines fade in
-   Final state matches the static card. Without [data-armed] none of the
-   initial states apply, so server HTML, no-JS and reduced motion all show
-   the static card. */
+/* ── Hero: the cycling word ─────────────────────────────
+   Each letter rises in, tinted primary, and settles to the word's colour.
+   .cw-pending holds the server-rendered final word hidden until hydration
+   starts the cycle, so it never flashes ahead of the first word. Both the
+   letter entrance and the hold apply only when scripting is enabled: with
+   JavaScript off the headline is the finished static word. Reduced motion
+   shows it at once; a bundle that never loads reveals it after the 3s fallback. */
 
-.ep-resp {
-  position: relative;
-}
-.ep-resp::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  border-top: 1px dashed var(--border);
-}
-.ep-wait {
-  display: none;
-  position: absolute;
-  top: 1rem;
-  left: 0;
-  right: 0;
-}
-.ep-leak {
-  position: relative;
+.cw-letter {
   display: inline-block;
 }
-.ep-leak::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1.5px;
-  background: currentColor;
-  transform-origin: left;
-  transform: scaleX(0);
+/* The cycle is motion, so the letters' entrance runs only when scripting is on:
+   with JavaScript off the headline is simply the finished static word. */
+@media (scripting: enabled) {
+  .cw-letter {
+    animation: cw-letter 0.5s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0ms) both;
+  }
+  .cw-pending {
+    visibility: hidden;
+    animation: cw-show 0s linear 3s forwards;
+  }
 }
-
-/* Armed: hidden until the card is in view. */
-.ep-root[data-armed] .ep-req-fade,
-.ep-root[data-armed] .ep-answer,
-.ep-root[data-armed] .ep-badge,
-.ep-root[data-armed] .ep-note {
-  opacity: 0;
-}
-.ep-root[data-armed] .ep-resp::before {
-  clip-path: inset(0 100% 0 0);
-}
-.ep-root[data-armed] .ep-leak {
-  background-color: transparent;
-  background-image: linear-gradient(var(--no-surface), var(--no-surface));
-  background-repeat: no-repeat;
-  background-size: 0% 100%;
-}
-
-/* Playing. */
-.ep-root[data-play] .ep-req-fade {
-  animation: ep-in 400ms cubic-bezier(0.2, 0, 0, 1) both;
-}
-.ep-root[data-play] .ep-resp::before {
-  animation: ep-draw 280ms cubic-bezier(0.2, 0, 0, 1) 500ms both;
-}
-.ep-root[data-play] .ep-answer {
-  animation: ep-in 360ms cubic-bezier(0.2, 0, 0, 1) 600ms both;
-}
-.ep-root[data-play] .ep-answer-late {
-  animation-delay: 1350ms;
-}
-.ep-root[data-play] .ep-wait {
-  display: flex;
-  animation: ep-wait 800ms linear 550ms both;
-}
-.ep-root[data-play] .ep-wait > div {
-  animation: shimmer 0.9s ease-in-out infinite;
-}
-.ep-root[data-play] .ep-wait > div:nth-child(2) {
-  animation-delay: 0.15s;
-}
-.ep-root[data-play] .ep-wait > div:nth-child(3) {
-  animation-delay: 0.3s;
-}
-.ep-root[data-play] .ep-leak {
-  animation:
-    ep-sweep 320ms cubic-bezier(0.2, 0, 0, 1) 900ms both,
-    ep-gone 1300ms linear 1600ms both;
-}
-.ep-root[data-play] .ep-leak::after {
-  animation: ep-strike 1300ms linear 1600ms both;
-}
-.ep-root[data-play] .ep-badge {
-  animation: ep-in 360ms cubic-bezier(0.2, 0, 0, 1) 1700ms both;
-}
-.ep-root[data-play] .ep-note {
-  animation: ep-in 360ms cubic-bezier(0.2, 0, 0, 1) 1950ms both;
-}
-
-@keyframes ep-in {
+@keyframes cw-letter {
   from {
     opacity: 0;
-  }
-  to {
-    opacity: 1;
+    transform: translateY(0.3em);
+    color: var(--primary);
   }
 }
-@keyframes ep-draw {
+@keyframes cw-show {
+  to {
+    visibility: visible;
+  }
+}
+
+/* ── Played-on-view timelines (usePlayOnView) ─────────────
+   Used by the split verdict and the path funnel. [data-armed] puts each
+   element in its start state; [data-play] runs it from --d (and, for the
+   second phase, --d2). Never armed = the finished, static design, which is
+   what server HTML, no JS and reduced motion get.
+     .pv-in      fade and rise
+     .pv-type    types out left to right
+     .pv-pop     scales in (verdict badges)
+     .pv-flash   flashes exploit red (leaked values)
+     .pv-row     fades in at --d, dims to its own colour at --d2
+     .pv-heal    text goes exploit red to its own colour at --d2
+     .pv-path    curve draws at --d, dims to its own opacity at --d2
+     .pv-proven  curve draws at --d, turns from exploit red at --d2 */
+
+[data-armed]:not([data-play]) :is(.pv-in, .pv-pop, .pv-row) {
+  opacity: 0;
+}
+[data-armed]:not([data-play]) .pv-type {
+  clip-path: inset(0 100% 0 0);
+}
+[data-armed]:not([data-play]) :is(.pv-path, .pv-proven) {
+  stroke-dashoffset: 100;
+}
+
+[data-play] .pv-in {
+  animation: pv-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both;
+}
+[data-play] .pv-type {
+  animation: pv-type 0.8s steps(32) var(--d, 0s) both;
+}
+[data-play] .pv-pop {
+  animation: pv-pop 0.35s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both;
+}
+[data-play] .pv-flash {
+  animation: pv-flash 1s ease var(--d, 0s) both;
+}
+[data-play] .pv-row {
+  animation:
+    pv-in 0.4s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both,
+    pv-mute 0.5s ease var(--d2, 0s) both;
+}
+[data-play] .pv-heal {
+  animation: pv-heal-text 0.5s ease var(--d2, 0s) both;
+}
+[data-play] .pv-path {
+  animation:
+    pv-draw 1s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both,
+    pv-dim 0.5s ease var(--d2, 0s) both;
+}
+[data-play] .pv-proven {
+  animation:
+    pv-draw 1s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both,
+    pv-heal-stroke 0.6s ease var(--d2, 0s) both;
+}
+
+@keyframes pv-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes pv-type {
   from {
     clip-path: inset(0 100% 0 0);
   }
-  to {
-    clip-path: inset(0 0 0 0);
-  }
 }
-@keyframes ep-wait {
-  0% {
-    opacity: 0;
-  }
-  20%,
-  85% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-    visibility: hidden;
-  }
-}
-@keyframes ep-sweep {
+@keyframes pv-pop {
   from {
-    background-size: 0% 100%;
-  }
-  to {
-    background-size: 100% 100%;
+    opacity: 0;
+    transform: scale(0.85);
   }
 }
-@keyframes ep-gone {
-  0%,
-  100% {
+@keyframes pv-flash {
+  40% {
+    background: var(--exploit);
+    color: var(--no-foreground);
+  }
+}
+@keyframes pv-mute {
+  from {
+    color: var(--foreground);
+  }
+}
+@keyframes pv-heal-text {
+  from {
     color: var(--exploit);
   }
-  20%,
-  80% {
-    color: var(--muted-foreground);
+}
+@keyframes pv-draw {
+  from {
+    stroke-dashoffset: 100;
   }
 }
-@keyframes ep-strike {
-  0% {
-    transform: scaleX(0);
+@keyframes pv-dim {
+  from {
+    opacity: 1;
   }
-  14%,
-  84% {
-    transform: scaleX(1);
-  }
-  100% {
-    transform: scaleX(0);
+}
+@keyframes pv-heal-stroke {
+  from {
+    stroke: var(--exploit);
   }
 }
 
@@ -418,5 +391,11 @@
   }
   .tw-caret {
     animation: none;
+  }
+  .cw-letter {
+    animation: none !important;
+  }
+  .cw-pending {
+    visibility: visible;
   }
 }

@@ -77,7 +77,7 @@ export function Coverage() {
                 <li
                   key={a.framework}
                   className={cn(
-                    "flex min-w-0 items-center gap-3 px-4 shadow-popover",
+                    "group/stack flex min-w-0 items-center gap-3 px-4 shadow-popover",
                     t.muted ? "h-11 text-muted-foreground" : "h-14 bg-background",
                   )}
                 >

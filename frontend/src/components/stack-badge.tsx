@@ -113,10 +113,38 @@ export function StackIcon({ app, size = 18, className }: { app: Pick<StackApp, "
     );
   }
   return (
-    <svg role="img" aria-hidden viewBox="0 0 24 24" width={size} height={size} className={cn("shrink-0 fill-current", className)}>
+    <svg
+      role="img"
+      aria-hidden
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      style={brandVars(icon.hex)}
+      // mono by default; inside a `group/stack` element, hovering it shows the brand colour
+      className={cn(
+        "shrink-0 fill-current transition-colors duration-200 group-hover/stack:text-(--brand) dark:group-hover/stack:text-(--brand-on-dark)",
+        className,
+      )}
+    >
       <path d={icon.path} />
     </svg>
   );
+}
+
+/**
+ * The mark's brand colour, plus a dark-theme stand-in: near-black brands (Express, Django,
+ * Koa…) would vanish on the dark background, so there they stay the theme's ink.
+ */
+function brandVars(hex: string): React.CSSProperties {
+  const [r, g, b] = [0, 2, 4].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return {
+    "--brand": `#${hex}`,
+    "--brand-on-dark": luminance < 0.08 ? "var(--foreground)" : `#${hex}`,
+  } as React.CSSProperties;
 }
 
 /** One detected app: its framework mark, name, language and what proofpatch can do with it. */

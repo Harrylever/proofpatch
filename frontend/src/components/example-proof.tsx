@@ -1,16 +1,30 @@
 "use client";
 
-import { useEffect, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
+import { whenCycleDone } from "@/components/motion/cycling-word";
+import { usePlayOnView } from "@/components/motion/use-play-on-view";
 
 const REQUEST = '{"username":"\' OR 1=1 --","password":"x"}';
 
-function RequestBlock() {
+/** Per-element start time for the .pv-* timeline. */
+const at = (d: string) => ({ "--d": d }) as React.CSSProperties;
+
+function RequestBlock({ typeAt }: { typeAt: string }) {
   return (
-    <div className="ep-req-fade">
+    <div>
       <span className="block text-muted-foreground">POST /login</span>
-      <span className="block break-all">{REQUEST}</span>
+      <span className="pv-type block break-all" style={at(typeAt)}>
+        {REQUEST}
+      </span>
     </div>
+  );
+}
+
+function Leak() {
+  return (
+    <mark className="pv-flash bg-no-surface font-bold whitespace-nowrap text-exploit" style={at("1.5s")}>
+      admin
+    </mark>
   );
 }
 
@@ -19,40 +33,25 @@ function RequestBlock() {
  * fired at the original app and again at the patched one. Static — the live version
  * of this card is ProofBench, fed by the run record.
  *
- * On the landing page it plays once when scrolled into view (choreography in
- * globals.css under "Example proof"), fades only: the same request fades in on both
- * sides, the original answers 200 and leaks admin, the patched app takes a beat
- * longer and answers 401, admin is struck out, and the verdict badges fade in last.
+ * On the landing page it plays once when scrolled well into view (after the hero word
+ * has finished, if both are on screen), left then right:
+ *   0.2s  the request types out against the original app
+ *   1.1s  it answers 200; 1.3s "Attack works"; 1.5s the leaked admin flashes
+ *   2.2s  the same request types out against the patched app
+ *   3.1s  it answers 401; 3.4s "Same attack fails"
+ *   4.0s  the patch lines land one by one
  * Without JS, or under reduced motion, it stays the static card.
  */
 export function ExampleProof() {
-  const root = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const el = root.current;
-    if (!el) return;
-    if (
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
-      typeof IntersectionObserver === "undefined"
-    ) {
-      return;
-    }
-    el.setAttribute("data-armed", "true");
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          el.setAttribute("data-play", "true");
-          io.disconnect();
-        }
-      },
-      { threshold: 0.25 },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
+  // starts only once well into view, and never while the hero word is still cycling
+  const root = usePlayOnView<HTMLDivElement>({
+    threshold: 0,
+    insetBottom: 0.35,
+    waitFor: whenCycleDone,
+  });
 
   return (
-    <div ref={root} className="ep-root">
+    <div ref={root}>
       <section
         aria-label="Before and after the patch, from a real run"
         className="grid bg-card shadow-popover shadow-panel md:grid-cols-2"
@@ -60,25 +59,23 @@ export function ExampleProof() {
         <div className="flex flex-col">
           <div className="flex items-center justify-between gap-3 border-b border-border bg-no-surface px-6 py-4">
             <span className="text-xs font-semibold uppercase tracking-[0.1em]">Before the patch</span>
-            <Badge variant="no" className="ep-badge">
+            <Badge variant="no" className="pv-pop" style={at("1.3s")}>
               Attack works
             </Badge>
           </div>
           <div className="flex flex-col gap-4 p-6 font-mono text-sm leading-[1.8]">
-            <RequestBlock />
-            <div className="ep-resp pt-4">
-              <div className="ep-answer">
-                <span className="block font-bold text-exploit">← HTTP 200</span>
-                <span className="block break-all">
-                  {'{"ok":true,"users":[…,{"id":2,"username":"'}
-                  <mark className="ep-leak bg-no-surface font-bold whitespace-nowrap text-exploit">admin</mark>
-                  {'","role":"'}
-                  <mark className="ep-leak bg-no-surface font-bold whitespace-nowrap text-exploit">admin</mark>
-                  {'"}]}'}
-                </span>
-              </div>
+            <RequestBlock typeAt="0.2s" />
+            <div className="pv-in border-t border-dashed border-border pt-4" style={at("1.1s")}>
+              <span className="block font-bold text-exploit">← HTTP 200</span>
+              <span className="block break-all">
+                {'{"ok":true,"users":[…,{"id":2,"username":"'}
+                <Leak />
+                {'","role":"'}
+                <Leak />
+                {'"}]}'}
+              </span>
             </div>
-            <p className="ep-note font-sans text-sm leading-normal text-muted-foreground">
+            <p className="pv-in font-sans text-sm leading-normal text-muted-foreground" style={at("1.7s")}>
               The response contains admin, which is not in the request. It only appears if the payload ran.
             </p>
           </div>
@@ -86,22 +83,17 @@ export function ExampleProof() {
         <div className="flex flex-col border-t border-border md:border-t-0 md:border-l">
           <div className="flex items-center justify-between gap-3 border-b border-border bg-yes-surface px-6 py-4">
             <span className="text-xs font-semibold uppercase tracking-[0.1em]">After the patch</span>
-            <Badge className="ep-badge">Same attack fails</Badge>
+            <Badge className="pv-pop" style={at("3.4s")}>
+              Same attack fails
+            </Badge>
           </div>
           <div className="flex flex-col gap-4 p-6 font-mono text-sm leading-[1.8]">
-            <RequestBlock />
-            <div className="ep-resp pt-4">
-              <div aria-hidden className="ep-wait flex-col gap-2.5">
-                <div className="h-3 w-[38%] bg-muted" />
-                <div className="h-3 w-[72%] bg-muted" />
-                <div className="h-3 w-[24%] bg-muted" />
-              </div>
-              <div className="ep-answer ep-answer-late">
-                <span className="block font-bold text-fixed">← HTTP 401</span>
-                <span className="block">{'{"error":"invalid credentials"}'}</span>
-              </div>
+            <RequestBlock typeAt="2.2s" />
+            <div className="pv-in border-t border-dashed border-border pt-4" style={at("3.1s")}>
+              <span className="block font-bold text-fixed">← HTTP 401</span>
+              <span className="block">{'{"error":"invalid credentials"}'}</span>
             </div>
-            <p className="ep-note font-sans text-sm leading-normal text-muted-foreground">
+            <p className="pv-in font-sans text-sm leading-normal text-muted-foreground" style={at("3.6s")}>
               Same request, byte for byte. admin is gone.
             </p>
           </div>
@@ -116,14 +108,16 @@ export function ExampleProof() {
           </span>
         </div>
         <div className="overflow-x-auto py-3 font-mono text-[13px] leading-[1.9]">
-          <span className="block whitespace-pre bg-no-surface px-6">
+          <span className="pv-in block whitespace-pre bg-no-surface px-6" style={at("4s")}>
             {"− const sql = `SELECT id, username, role FROM users WHERE username = '${username}' AND password = '${password}'`;"}
           </span>
-          <span className="block whitespace-pre bg-yes-surface px-6">
+          <span className="pv-in block whitespace-pre bg-yes-surface px-6" style={at("4.15s")}>
             {"+ const sql = 'SELECT id, username, role FROM users WHERE username = ? AND password = ?';"}
           </span>
-          <span className="block whitespace-pre bg-no-surface px-6">− const rows = db.prepare(sql).all();</span>
-          <span className="block whitespace-pre bg-yes-surface px-6">
+          <span className="pv-in block whitespace-pre bg-no-surface px-6" style={at("4.3s")}>
+            − const rows = db.prepare(sql).all();
+          </span>
+          <span className="pv-in block whitespace-pre bg-yes-surface px-6" style={at("4.45s")}>
             + const rows = db.prepare(sql).all(username, password);
           </span>
         </div>
