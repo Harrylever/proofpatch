@@ -11,7 +11,7 @@ const REDUCED = "(prefers-reduced-motion: reduce)";
 const ART = {
   light: { gif: "/images/proofpatch-cost-comparison.gif", still: "/images/proofpatch-cost-comparison-final.png" },
   dark: { gif: "/images/proofpatch-cost-comparison-dark.gif", still: "/images/proofpatch-cost-comparison-dark-final.png" },
-};
+} as const;
 
 function subscribeReduced(onChange: () => void) {
   const mq = window.matchMedia(REDUCED);
@@ -19,70 +19,45 @@ function subscribeReduced(onChange: () => void) {
   return () => mq.removeEventListener("change", onChange);
 }
 const prefersReduced = () => window.matchMedia(REDUCED).matches;
-
-/** The site's dark theme is the .dark class on <html> (system or the header toggle), set before paint. */
-function subscribeDark(onChange: () => void) {
-  const mo = new MutationObserver(onChange);
-  mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-  const mq = window.matchMedia("(prefers-color-scheme: dark)");
-  mq.addEventListener("change", onChange);
-  return () => {
-    mo.disconnect();
-    mq.removeEventListener("change", onChange);
-  };
-}
-const isDark = () => document.documentElement.classList.contains("dark");
-
 const noop = () => () => {};
 
 /**
  * The looping price chart (a GIF), with a way to stop it (WCAG 2.2.2: motion that repeats on its
  * own needs pause, stop or hide). Stopped, it shows the GIF's final frame.
  *
- * Before JavaScript runs, a <picture> picks the artwork from the media queries alone (dark theme,
- * reduced motion). Once hydrated, the src follows the .dark class, so the header's theme toggle
- * swaps the artwork too, and the Stop/Play control appears.
+ * Both themes' artwork is rendered and the root `.dark` class picks one (Tailwind's dark: variant),
+ * so the right artwork shows from the first paint whether dark comes from the system or the
+ * stored header-toggle choice, before or after hydration. Hidden images are lazy, so only the
+ * visible theme's GIF is fetched. The Stop/Play control appears once JavaScript is running.
  */
 export function CostChart() {
   const [playing, setPlaying] = useState(true);
   const reduced = useSyncExternalStore(subscribeReduced, prefersReduced, () => false);
-  const dark = useSyncExternalStore(subscribeDark, isDark, () => false);
   // true after hydration: the server snapshot is false, so the control is not in the static HTML
   const mounted = useSyncExternalStore(noop, () => true, () => false);
-
   const stopped = !playing;
-  const src = ART[dark ? "dark" : "light"][stopped || reduced ? "still" : "gif"];
 
   return (
     <div className="flex flex-col gap-2">
-      {mounted ? (
-        // key remounts the img, so Play restarts the GIF from the top and a theme swap reloads cleanly
-        // eslint-disable-next-line @next/next/no-img-element -- an animated GIF or its still; next/image would not help
-        <img
-          key={src}
-          src={src}
-          width={1600}
-          height={709}
-          decoding="async"
-          className="block h-auto w-full select-none"
-          alt={ALT}
-        />
-      ) : (
-        <picture>
-          <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcSet={ART.dark.still} />
-          <source media="(prefers-reduced-motion: reduce)" srcSet={ART.light.still} />
-          <source media="(prefers-color-scheme: dark)" srcSet={ART.dark.gif} />
-          <img
-            src={ART.light.gif}
-            width={1600}
-            height={709}
-            loading="lazy"
-            decoding="async"
-            className="block h-auto w-full select-none"
-            alt={ALT}
-          />
-        </picture>
-      )}
+      {(["light", "dark"] as const).map((theme) => (
+        <div key={theme} className={theme === "dark" ? "hidden dark:block" : "dark:hidden"}>
+          <picture>
+            <source media="(prefers-reduced-motion: reduce)" srcSet={ART[theme].still} />
+            {/* key remounts the img, so Play restarts the GIF from the top */}
+            {/* eslint-disable-next-line @next/next/no-img-element -- an animated GIF or its still; next/image would not help */}
+            <img
+              key={stopped ? "still" : "gif"}
+              src={stopped ? ART[theme].still : ART[theme].gif}
+              width={1600}
+              height={709}
+              loading="lazy"
+              decoding="async"
+              className="block h-auto w-full select-none"
+              alt={ALT}
+            />
+          </picture>
+        </div>
+      ))}
       {mounted && !reduced && (
         <div className="flex justify-end">
           <button
