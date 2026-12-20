@@ -348,23 +348,33 @@ def _py_unparen(node: Node) -> Node:
     return node
 
 
-def _py_constant_falsy(node: Node) -> bool:
-    """True for literals that are false at import: False, None, 0, 0.0 and the empty string."""
-    if node.type in {"false", "none"}:
+def _py_constant_truth(node: Node) -> bool | None:
+    """True/False for a literal whose truthiness is known without running code, else None.
+    An f-string with an interpolation is unknown; a plain empty string is falsy."""
+    node = _py_unparen(node)
+    if node.type == "true":
         return True
+    if node.type in {"false", "none"}:
+        return False
     if node.type in {"integer", "float"}:
         try:
-            return float(_py_text(node)) == 0.0
+            return float(_py_text(node)) != 0.0
         except ValueError:
-            return False
+            return None
     if node.type == "string":
-        return not any(c.type == "string_content" and _py_text(c) for c in node.named_children)
-    return False
+        if any(c.type == "interpolation" for c in node.named_children):
+            return None
+        return any(c.type == "string_content" and _py_text(c) for c in node.named_children)
+    if node.type in {"list", "tuple", "dictionary", "set"}:
+        return bool(node.named_children)
+    return None
 
 
 def _py_function_returns_app(fn: Node, framework: str) -> bool:
-    """True when `fn` returns a FastAPI()/Flask() instance: `return Flask(...)` or `return app`
-    where `app` was bound to one in the function body (a nested function's return does not count)."""
+    """True when every return path of `fn` produces a FastAPI()/Flask() instance: `return Flask(...)`
+    or `return app` where `app` was bound to one in the function body. A function with any other
+    return (or that can fall off the end) is not treated as a factory — a possible app return is
+    not enough. A nested function's return does not count."""
     bound: set[str] = set()
     returns: list[Node] = []
     stack = list(fn.named_children)
@@ -382,16 +392,24 @@ def _py_function_returns_app(fn: Node, framework: str) -> bool:
         elif n.type == "return_statement":
             returns.append(n)
         stack.extend(n.named_children)
+    body = fn.child_by_field_name("body")
+    if not returns or body is None or not body.named_children \
+            or body.named_children[-1].type != "return_statement":
+        return False  # can fall off the end and return None
     for r in returns:
         val = _py_unparen(r.named_children[0]) if r.named_children else None
-        if val is not None and (_py_is_ctor(val, framework)
-                                or (val.type == "identifier" and _py_text(val) in bound)):
-            return True
-    return False
+        if val is None or not (_py_is_ctor(val, framework)
+                               or (val.type == "identifier" and _py_text(val) in bound)):
+            return False
+    return True
+
+
+def _py_is_async(fn: Node) -> bool:
+    return any(c.type == "async" for c in fn.children)
 
 
 def _py_module_factories(root: Node, framework: str) -> dict[str, Node]:
-    """Module-scope functions that return a FastAPI()/Flask() instance, by name."""
+    """Module-scope synchronous functions that return a FastAPI()/Flask() instance, by name."""
     out: dict[str, Node] = {}
     stack = list(reversed(root.named_children))
     while stack:
@@ -400,12 +418,14 @@ def _py_module_factories(root: Node, framework: str) -> dict[str, Node]:
             fns = [c for c in child.named_children if c.type == "function_definition"]
             if fns:
                 name = fns[0].child_by_field_name("name")
-                if name is not None and _py_function_returns_app(fns[0], framework):
+                if name is not None and not _py_is_async(fns[0]) \
+                        and _py_function_returns_app(fns[0], framework):
                     out.setdefault(_py_text(name), fns[0])
             continue
         if child.type == "function_definition":
             name = child.child_by_field_name("name")
-            if name is not None and _py_function_returns_app(child, framework):
+            if name is not None and not _py_is_async(child) \
+                    and _py_function_returns_app(child, framework):
                 out.setdefault(_py_text(name), child)
             continue
         if child.type in {"class_definition", "lambda"}:
@@ -445,8 +465,9 @@ def _py_bound_name(stmt: Node, framework: str, factories: dict[str, Node]) -> st
 def _py_if_runs_on_import(cond: Node) -> bool:
     """False for `if __name__ == "__main__":` and constant-falsy tests (the body is skipped on import)."""
     cond = _py_unparen(cond)
-    if _py_constant_falsy(cond):
-        return False
+    truth = _py_constant_truth(cond)
+    if truth is not None:
+        return truth
     if cond.type == "comparison_operator":
         parts = list(cond.named_children)
         ops = cond.child_by_field_name("operators")
@@ -483,14 +504,36 @@ def _py_module_scope(root: Node, framework: str, factories: dict[str, Node]) -> 
             continue
         if child.type == "if_statement":
             cond = child.child_by_field_name("condition")
-            if cond is not None and not _py_if_runs_on_import(cond):
+            truth = _py_constant_truth(cond) if cond is not None else None
+            if truth is False or (truth is None and cond is not None and not _py_if_runs_on_import(cond)):
                 kids = [c for c in child.named_children if c.type in {"elif_clause", "else_clause"}]
                 stack.extend(reversed(kids))
                 continue
+            if truth is True:  # the alternatives never run
+                consequence = child.child_by_field_name("consequence")
+                if consequence is not None:
+                    stack.append(consequence)
+                continue
         if child.type == "elif_clause":
             cond = child.child_by_field_name("condition")
-            if cond is not None and not _py_if_runs_on_import(cond):
+            truth = _py_constant_truth(cond) if cond is not None else None
+            if truth is False or (truth is None and cond is not None and not _py_if_runs_on_import(cond)):
                 continue  # its body is skipped on import; later elif/else siblings are separate nodes
+            if truth is True:  # its body runs; drop the following elif/else siblings still on the stack
+                while stack and stack[-1].type in {"elif_clause", "else_clause"}:
+                    stack.pop()
+                consequence = child.child_by_field_name("consequence")
+                if consequence is not None:
+                    stack.append(consequence)
+                continue
+        if child.type in {"for_statement", "while_statement"}:
+            cond = child.child_by_field_name("right" if child.type == "for_statement" else "condition")
+            if cond is not None and _py_constant_truth(cond) is False:
+                # the body never runs on import; an else clause (if any) still does
+                alternative = child.child_by_field_name("alternative")
+                if alternative is not None:
+                    stack.append(alternative)
+                continue
         stack.extend(reversed(child.named_children))
     return None
 

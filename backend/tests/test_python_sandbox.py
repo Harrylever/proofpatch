@@ -251,6 +251,76 @@ def test_constant_falsy_condition_bindings_are_not_started(tmp_path, cond):
     assert python_entry(tmp_path, "fastapi") == ("app", "server")
 
 
+def test_interpolated_string_condition_is_not_treated_as_falsy(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if f'{1}':\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_factory_with_a_non_app_return_path_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def create_app(enabled=False):\n"
+        "    if enabled:\n"
+        "        return FastAPI()\n"
+        "    return None\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_async_factory_call_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "async def create_app():\n"
+        "    return FastAPI()\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_else_after_a_constant_truthy_if_is_not_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if True:\n"
+        "    pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") is None
+
+
+def test_alternatives_after_a_constant_truthy_elif_are_not_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if unknown:\n"
+        "    pass\n"
+        "elif True:\n"
+        "    pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") is None
+
+
+def test_while_false_body_is_not_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "while False:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") is None
+
+
+def test_for_over_empty_list_body_is_not_scanned_but_its_else_is(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "for _ in []:\n"
+        "    app = FastAPI()\n"
+        "else:\n"
+        "    server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
 def test_detect_spec_js_default_is_unchanged(tmp_path):
     (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
     (tmp_path / "server.js").write_text("app.listen(3100)")
