@@ -64,6 +64,8 @@ def default_dockerfile(root: Path, lang: str = "js") -> str:
     (never guessed from a stray import: a mixed repo's JS run must build the Node image)."""
     if lang == "python":
         return _python_dockerfile(root, _py_framework(root) or "fastapi")
+    if lang == "php":
+        return _php_dockerfile(root)
     scripts = _pkg(root).get("scripts") or {}
     dev = bool(scripts.get("build"))
     template = BUILD_DOCKERFILE if dev else DEFAULT_DOCKERFILE
@@ -125,7 +127,8 @@ class TargetSpec:
     notes: str = ""
     prebuilt: dict | None = None  # {"image", "workdir", "user"}: copy the source onto a prepared image
     docker_env: dict | None = None  # Docker CLI settings for a remote host (a throwaway Railway sandbox)
-    lang: str = "js"  # js | python: which stack prompts and app discovery to use
+    lang: str = "js"  # js | python | php: which stack prompts and app discovery to use
+    tmpfs: list[str] = field(default_factory=list)  # extra writable mounts on the read-only app container
 
     @property
     def base_url(self) -> str:
@@ -204,13 +207,13 @@ def _guess_port(root: Path) -> int:
 
 
 # --- Python apps -----------------------------------------------------------------------------
-PY_FRAMEWORK_NAMES = {"fastapi": "FastAPI", "flask": "Flask"}
+PY_FRAMEWORK_NAMES = {"fastapi": "FastAPI", "flask": "Flask", "django": "Django"}
 PY_SKIP_DIRS = {"tests", "test", "migrations", "__pycache__", ".venv", "venv", "node_modules", ".git",
                 "site-packages", "dist", "build", ".pytest_cache"}
 PY_MANIFESTS = ("requirements.txt", "pyproject.toml", "Pipfile", "setup.py")
 PY_ENTRY_NAMES = ("main.py", "app.py", "server.py", "api.py", "asgi.py", "wsgi.py",
                   "app/main.py", "src/main.py", "src/app.py")
-PY_DEFAULT_PORT = {"fastapi": 8000, "flask": 5000}
+PY_DEFAULT_PORT = {"fastapi": 8000, "flask": 5000, "django": 8000}
 _PY_FW_RE = {fw: re.compile(rf"(^|[\s\"'\[,]){fw}([\s=<>~!\[;,\"']|$)", re.I) for fw in PY_FRAMEWORK_NAMES}
 _PY_ENTRY_RE = {
     "fastapi": re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(?:fastapi\.)?FastAPI\s*\(", re.M),
@@ -219,7 +222,9 @@ _PY_ENTRY_RE = {
 _PY_IMPORT_RE = {
     "fastapi": re.compile(r"^\s*(?:from fastapi import|import fastapi)", re.M),
     "flask": re.compile(r"^\s*(?:from flask import|import flask)", re.M),
+    "django": re.compile(r"^\s*(?:from django\b|import django\b|DJANGO_SETTINGS_MODULE)", re.M),
 }
+DJANGO_SETTINGS_RE = re.compile(r"""DJANGO_SETTINGS_MODULE['"]\s*(?:,\s*|\]\s*=\s*)['"]([\w.]+)['"]""")
 _PY_RUN_PORT_RE = re.compile(r"(?:uvicorn\.run|app\.run|application\.run)\s*\([^)]*\bport\s*=\s*(\d{4,5})")
 _PY_ENV_PORT_RE = re.compile(r"(?:environ\.get|getenv)\s*\(\s*['\"]PORT['\"]\s*,\s*['\"]?(\d{4,5})")
 
@@ -266,16 +271,37 @@ def _py_manifests(root: Path) -> list[tuple[Path, Path]]:
     return [(d, m) for _, _, d, m in found]
 
 
+def _django_manage(root: Path) -> Path | None:
+    """manage.py of a Django project: the shallowest one, skipping vendored and test folders."""
+    found = [f for f in _py_files(root) if f.name == "manage.py"]
+    return min(found, key=lambda f: (len(f.relative_to(root).parts), f.relative_to(root).as_posix())) if found else None
+
+
+def _django_settings(root: Path, manage: Path) -> str | None:
+    """The dotted settings module manage.py starts with, else the settings.py of the app package."""
+    if m := DJANGO_SETTINGS_RE.search(_read(manage)):
+        return m.group(1)
+    app_dir = manage.parent
+    hits = [f for f in _py_files(root) if f.name == "settings.py" and f.is_relative_to(app_dir)]
+    for f in sorted(hits, key=lambda f: len(f.relative_to(app_dir).parts)):
+        if (f.parent / "__init__.py").is_file():
+            parts = list(f.relative_to(app_dir).with_suffix("").parts)
+            return ".".join(parts)
+    return None
+
+
 def _py_framework(root: Path) -> str | None:
-    """FastAPI or Flask from a manifest mentioning it, else from the imports; FastAPI wins."""
+    """FastAPI, Flask or Django from a manifest mentioning it, else from the imports; FastAPI wins."""
     manifests = "\n".join(_read(m).lower() for _, m in _py_manifests(root))
-    for fw in ("fastapi", "flask"):
+    for fw in ("fastapi", "flask", "django"):
         if _PY_FW_RE[fw].search(manifests):
             return fw
     files = _py_files(root)[:300]
-    for fw in ("fastapi", "flask"):
+    for fw in ("fastapi", "flask", "django"):
         if any(_PY_IMPORT_RE[fw].search(_read(f)) for f in files):
             return fw
+    if _django_manage(root) is not None:
+        return "django"
     return None
 
 
@@ -341,6 +367,8 @@ def python_entry(root: Path, framework: str) -> tuple[str, str] | None:
 def _guess_python_port(root: Path, framework: str) -> int:
     if (m := re.search(r"^EXPOSE\s+(\d+)", _read(root / "Dockerfile"), re.M)):
         return int(m.group(1))
+    if framework == "django":
+        return PY_DEFAULT_PORT["django"]
     entry = _py_entry_file(root, framework)
     files = ([entry] if entry else []) + [f for f in _py_files(root) if f != entry]
     for f in files:
@@ -358,6 +386,16 @@ def _py_label(root: Path) -> str | None:
 def python_spec(root: Path) -> TargetSpec:
     framework = _py_framework(root) or "fastapi"
     name = PY_FRAMEWORK_NAMES[framework]
+    if framework == "django":
+        if _django_manage(root) is None:
+            raise SandboxError("could not find manage.py for this Django project to start")
+        port = _guess_python_port(root, framework)
+        return TargetSpec(label=_py_label(root) or root.name, port=port,
+                          # (DJANGO_SETTINGS_MODULE=pp_settings is set by the generated Dockerfile, the
+                          # only image that has the wrapper; a repo's own Dockerfile keeps its settings)
+                          env={"PORT": str(port), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
+                               "HOME": "/tmp"},
+                          notes="The app is a Python Django app.", lang="python")
     if python_entry(root, framework) is None:
         example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
         raise SandboxError(f"could not find a {name} app instance (for example `{example}`) in this repo to start")
@@ -386,7 +424,59 @@ def _pyproject_requires(text: str, name: str) -> bool:
     return bool(re.search(rf"['\"]{re.escape(name)}(\s*\[[^\]]*\])?\s*([=<>!~;]|['\"])", body, re.I))
 
 
+def _django_dockerfile(root: Path) -> str:
+    manage = _django_manage(root)
+    if manage is None:
+        raise SandboxError("could not find manage.py for this Django project to start")
+    settings = _django_settings(root, manage)
+    if settings is None:
+        raise SandboxError("could not find the Django settings module (DJANGO_SETTINGS_MODULE in "
+                           "manage.py, or a settings.py inside a package)")
+    app_dir = manage.parent  # import base -> WORKDIR
+    dep_dir = _manifest_app_dir(root) or app_dir
+    rel = app_dir.relative_to(root).as_posix()
+    prefix = f"{rel}/" if rel not in ("", ".") else ""
+    workdir_rel = rel if prefix else "."
+
+    def in_workdir(path: Path) -> str:
+        return posixpath.relpath(path.relative_to(root).as_posix(), workdir_rel)
+
+    port = _guess_python_port(root, "django")
+    lines = ["FROM python:3.12-slim",
+             "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp DJANGO_SETTINGS_MODULE=pp_settings",
+             f"WORKDIR /app{('/' + rel) if prefix else ''}"]
+    req = dep_dir / "requirements.txt"
+    if req.is_file():
+        extra = "" if _requires(_read(req), "django") else " django"
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir -r {in_workdir(req)}{extra}"]
+    elif (dep_dir / "pyproject.toml").is_file():
+        py = _read(dep_dir / "pyproject.toml")
+        extra = "" if _pyproject_requires(py, "django") else " django"
+        pkg = "." if dep_dir == app_dir else in_workdir(dep_dir)
+        lines += ["COPY . /app", f"RUN pip install --no-cache-dir {pkg}{extra}"]
+    else:
+        lines += ["RUN pip install --no-cache-dir django", "COPY . /app"]
+    # A wrapper settings module: import the project's own settings, then point the database at the
+    # container's writable /tmp (the root filesystem is read-only) and accept the sandbox host name.
+    wrapper = [
+        f"from {settings} import *",
+        # a fresh SQLite entry: OPTIONS of the old backend (`sslmode`) would make SQLite fail
+        ('DATABASES = {**globals().get("DATABASES", {}), '
+         '"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "/tmp/db.sqlite3"}}'),
+        'ALLOWED_HOSTS = ["*"]',
+        "DEBUG = False",
+        'SECRET_KEY = globals().get("SECRET_KEY") or "proofpatch-sandbox-only-key"',
+    ]
+    lines.append("RUN printf '%s\\n' " + " ".join(f"'{w}'" for w in wrapper) + " > pp_settings.py")
+    lines.append("USER 65534:65534")
+    lines.append("CMD " + json.dumps(
+        ["sh", "-c", f"python manage.py migrate --noinput && exec python manage.py runserver 0.0.0.0:{port} --noreload"]))
+    return "\n".join(lines) + "\n"
+
+
 def _python_dockerfile(root: Path, framework: str) -> str:
+    if framework == "django":
+        return _django_dockerfile(root)
     entry = python_entry(root, framework)
     if entry is None:
         example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
@@ -425,13 +515,89 @@ def _python_dockerfile(root: Path, framework: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+# --- PHP (Laravel) apps ----------------------------------------------------------------------
+PHP_IMAGE = "php:8.3-cli"
+PHP_DEFAULT_PORT = 8000
+# a valid 32-byte key for the sandbox only: Laravel encrypts cookies/sessions with it
+PHP_SANDBOX_APP_KEY = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+PHP_SKIP_DIRS = {"vendor", "node_modules", ".git", "storage", "tests", "test"}
+
+
+def _php_artisan(root: Path) -> Path | None:
+    """The Laravel `artisan` script: the shallowest one outside vendor/."""
+    found = []
+    for p in root.rglob("artisan"):
+        rel = p.relative_to(root)
+        if p.is_file() and not any(part in PHP_SKIP_DIRS for part in rel.parts):
+            found.append(p)
+    return min(found, key=lambda p: (len(p.relative_to(root).parts), p.relative_to(root).as_posix())) if found else None
+
+
+def _php_workdir(root: Path) -> str:
+    """Container path of the Laravel app root (the directory holding artisan)."""
+    artisan = _php_artisan(root)
+    rel = artisan.parent.relative_to(root).as_posix() if artisan else ""
+    return "/app" + (f"/{rel}" if rel not in ("", ".") else "")
+
+
+def php_spec(root: Path) -> TargetSpec:
+    if _php_artisan(root) is None:
+        raise SandboxError("could not find Laravel's artisan script in this repo to start")
+    port = PHP_DEFAULT_PORT
+    if m := re.search(r"^EXPOSE\s+(\d+)", _read(root / "Dockerfile"), re.M):
+        port = int(m.group(1))
+    workdir = _php_workdir(root)
+    # Laravel writes compiled views, cache, sessions and logs under storage/; the app container's
+    # root filesystem is read-only, so those directories are tmpfs mounts owned by nobody. Sessions
+    # use the file driver there, so a login or CSRF token carries over between proof requests.
+    tmpfs = [f"{workdir}/storage/framework/{d}:uid=65534,gid=65534" for d in ("views", "cache", "sessions")]
+    tmpfs += [f"{workdir}/storage/logs:uid=65534,gid=65534", f"{workdir}/bootstrap/cache:uid=65534,gid=65534"]
+    env = {"APP_ENV": "production", "APP_DEBUG": "false", "APP_KEY": PHP_SANDBOX_APP_KEY,
+           "DB_CONNECTION": "sqlite", "DB_DATABASE": "/tmp/database.sqlite", "SESSION_DRIVER": "file",
+           "CACHE_STORE": "array", "QUEUE_CONNECTION": "sync", "LOG_CHANNEL": "stderr", "HOME": "/tmp"}
+    return TargetSpec(label=_php_label(root) or root.name, port=port, env=env, tmpfs=tmpfs,
+                      notes="The app is a PHP Laravel app (routes in routes/api.php are under /api).",
+                      lang="php")
+
+
+def _php_label(root: Path) -> str | None:
+    try:
+        return json.loads(_read(root / "composer.json")).get("name")
+    except json.JSONDecodeError:
+        return None
+
+
+def _php_dockerfile(root: Path) -> str:
+    if _php_artisan(root) is None:
+        raise SandboxError("could not find Laravel's artisan script in this repo to start")
+    rel = posixpath.relpath(_php_workdir(root), "/app")
+    prefix = "" if rel in ("", ".") else f"/{rel}"
+    port = PHP_DEFAULT_PORT
+    app = root / rel if prefix else root  # the directory holding artisan (and its composer.json)
+    lines = [f"FROM {PHP_IMAGE}", "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+             "ENV COMPOSER_ALLOW_SUPERUSER=1 HOME=/tmp",
+             "RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*",
+             f"WORKDIR /app{prefix}"]
+    if (app / "composer.json").is_file():
+        manifests = [m for m in ("composer.json", "composer.lock") if (app / m).is_file()]
+        lines += [f"COPY {' '.join(f'{rel}/{m}' if prefix else m for m in manifests)} ./",
+                  "RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts --no-autoloader"]
+        # the whole repo at /app, so WORKDIR (/app/<dir with artisan>) is the app itself
+        lines += ["COPY . /app", "RUN composer dump-autoload --optimize --no-interaction"]
+    else:
+        lines += ["COPY . /app"]
+    cmd = ["sh", "-c", f"php artisan migrate --force --no-interaction && exec php artisan serve --host=0.0.0.0 --port={port}"]
+    lines += ["USER 65534:65534", f"EXPOSE {port}", "CMD " + json.dumps(cmd)]
+    return "\n".join(lines) + "\n"
+
+
 # ---------- build network policy (brief §12: network denied by default) ----------
 BUILD_NETWORK_ENV = "SANDBOX_BUILD_NETWORK"
 DEPS_PLACEHOLDER = "__PROOFPATCH_DEPS_IMAGE__"
 # a manifest-only dependency stage may copy only these files, never repository source
 MANIFEST_PATTERNS = ("package*.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml",
                      "requirements*.txt", "pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock",
-                     "uv.lock", "tsconfig.json")
+                     "uv.lock", "tsconfig.json", "composer.json", "composer.lock")
 # files a copied `requirements/` directory may contain for it to count as manifests (not source)
 REQUIREMENTS_DIR_FILES = ("*.txt", "*.in")
 # anything that lets a RUN line do more than run the install command itself: substitutions,
@@ -440,7 +606,9 @@ SHELL_META_RE = re.compile(r"[$`<>|(){}&*?\[\]!\\\n]")
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:@,+=-]*$")
 NETWORK_INSTALL_RE = re.compile(
     r"(?i)\b(?:npm\s+(?:ci|install)|yarn(?:\s+install)?|pnpm\s+(?:install|i)|pip3?\s+install|"
-    r"apt-get\s+(?:update|install)|apk\s+add)\b")
+    r"apt-get\s+(?:update|install)|apk\s+add|composer\s+(?:install|update|require))\b")
+# the one cleanup command the fetch stage accepts (it has a glob, which is otherwise rejected)
+APT_CLEANUP = "rm -rf /var/lib/apt/lists/*"
 
 
 def build_network_policy(remote: bool = False) -> str:
@@ -537,6 +705,10 @@ def _validate_install_command(tokens: list[str]) -> tuple[str, list[str]] | None
                 return None  # a local path is repository code
     elif (head in {"apt-get", "apt"} and sub in {"update", "install"}) or (head == "apk" and sub == "add"):
         mgr = "os"
+    elif head == "composer" and sub == "install":
+        mgr = "composer"
+        if "--no-scripts" not in args:  # the root composer.json's scripts are repository code
+            args = [*args, "--no-scripts"]
     else:
         return None
     out = tokens[:2] if sub or mgr != "yarn" else tokens[:1]
@@ -572,6 +744,9 @@ def _harden_install(run_text: str) -> tuple[str, set[str]] | None:
         p = part.strip()
         if not p:
             return None
+        if p == APT_CLEANUP:
+            out.append(p)
+            continue
         if SHELL_META_RE.search(p):
             return None
         try:
@@ -603,6 +778,22 @@ NODE_OFFLINE_HOOKS = (f"RUN if [ -f {NODE_KEEP} ]; then mv {NODE_KEEP} package.j
                       "&& npm run --if-present postinstall && npm run --if-present prepare")
 
 
+# the one external-image copy the splitter accepts in the network dependency stage
+COMPOSER_COPY_FLAG = "--from=composer:2"
+COMPOSER_COPY_OPERANDS = ["/usr/bin/composer", "/usr/local/bin/composer"]
+
+
+def _copy_flags_operands(parts: list[str]) -> tuple[list[str], list[str]]:
+    """(leading flags, operands) of a COPY/ADD instruction. Docker reads flags only at the front:
+    a `--from=...` token after the first operand is an ordinary source path, not a flag."""
+    flags: list[str] = []
+    i = 1
+    while i < len(parts) and parts[i].startswith("--"):
+        flags.append(parts[i])
+        i += 1
+    return flags, parts[i:]
+
+
 def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | None = None) -> tuple[str, str] | None:
     """Split a single-stage Dockerfile into (manifest-only dependency fetch, offline app build).
 
@@ -623,13 +814,19 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
         cmd = parts[0].upper()
         if cmd not in {"COPY", "ADD"}:
             continue
-        flags = [p for p in parts[1:] if p.startswith("--")]
+        flags, operands = _copy_flags_operands(parts)
         if any(f.startswith("--from") for f in flags):
-            return None
-        tokens = [p for p in parts[1:] if not p.startswith("--")]
-        if len(tokens) < 2:
+            # single-stage (checked above): --from names an external image, never the build
+            # context. Only a copy we generated ourselves is allowed in the network stage:
+            # `COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer`. An arbitrary
+            # external image could place an executable over npm/pip and run it with network.
+            if flags != [COMPOSER_COPY_FLAG] or operands != COMPOSER_COPY_OPERANDS:
+                return None
+            # it stays in the prefix and lands in the deps image, which the app stage builds on
             continue
-        sources = tokens[:-1]
+        if len(operands) < 2:
+            continue
+        sources = operands[:-1]
         if any(not _is_manifest_source(s, root) for s in sources):
             source_idx = i
             break
@@ -664,7 +861,7 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
     for ins in rest:
         parts = ins.split()
         cmd = parts[0].upper()
-        if cmd in {"COPY", "ADD"} and any(p.startswith("--from") for p in parts[1:] if p.startswith("--")):
+        if cmd in {"COPY", "ADD"} and any(f.startswith("--from") for f in _copy_flags_operands(parts)[0]):
             return None
         if cmd == "RUN" and NETWORK_INSTALL_RE.search(ins):
             return None
@@ -679,10 +876,68 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
     return deps_df, app_df
 
 
+def _django_split_dockerfile(root: Path, deps_image: str) -> tuple[str, str] | None:
+    """The generated Django image in two phases: requirements (plus django when missing) fetched
+    from manifests only, then the source, the sandbox settings wrapper and the start command in
+    the offline stage. pyproject installs need the source and fall back to the build policy."""
+    try:
+        full = _django_dockerfile(root).splitlines()
+    except SandboxError:
+        return None
+    manage = _django_manage(root)
+    app_dir = manage.parent if manage is not None else root
+    dep_dir = _manifest_app_dir(root) or app_dir
+    req = dep_dir / "requirements.txt"
+    env_line = next(l for l in full if l.startswith("ENV "))
+    if req.is_file():
+        extra = "" if _requires(_read(req), "django") else " django"
+        deps = ["FROM python:3.12-slim", env_line, "WORKDIR /deps",
+                f"COPY {req.relative_to(root).as_posix()} ./requirements.txt"]
+        for extra_req in sorted(dep_dir.glob("requirements*.txt")):
+            if extra_req.name != "requirements.txt":
+                deps.append(f"COPY {extra_req.relative_to(root).as_posix()} ./{extra_req.name}")
+        req_dir = dep_dir / "requirements"
+        if req_dir.is_dir():
+            if not _requirements_dir_ok(req_dir):
+                return None
+            deps.append(f"COPY {req_dir.relative_to(root).as_posix()} ./requirements")
+        deps.append(f"RUN pip install --no-cache-dir -r requirements.txt{extra}")
+    elif (dep_dir / "pyproject.toml").is_file():
+        return None
+    else:
+        deps = ["FROM python:3.12-slim", "RUN pip install --no-cache-dir django"]
+    # the offline stage: everything the generated image does except installing packages
+    app = [f"FROM {deps_image}"] + [l for l in full[1:] if not l.startswith("RUN pip install")]
+    return "\n".join(deps) + "\n", "\n".join(app) + "\n"
+
+
+def php_split_dockerfile(root: Path, deps_image: str) -> tuple[str, str] | None:
+    """The generated Laravel image in two phases: the harness's own image setup and
+    `composer install --no-scripts` from composer.json/composer.lock only (no repository code
+    runs: Composer scripts are disabled), then the source copy, autoload dump and start command in
+    the offline stage."""
+    try:
+        full = _php_dockerfile(root).splitlines()
+    except SandboxError:
+        return None
+    if "COPY . /app" not in full:
+        return None
+    cut = full.index("COPY . /app")
+    deps, rest = full[:cut], full[cut:]
+    if not any(l.startswith("RUN composer install") for l in deps):
+        return None
+    workdir = next((l for l in reversed(deps) if l.startswith("WORKDIR ")), None)
+    env = [l for l in deps if l.startswith("ENV ")]
+    app = [f"FROM {deps_image}", *env, *([workdir] if workdir else []), *rest]
+    return "\n".join(deps) + "\n", "\n".join(app) + "\n"
+
+
 def python_split_dockerfile(root: Path, framework: str, deps_image: str) -> tuple[str, str] | None:
     """Two-phase Dockerfile for a generated Python app: requirements/framework packages are fetched
     from manifests only; the application source is copied and run in an offline build. pyproject
     repos need the source to install and fall back to the build policy."""
+    if framework == "django":
+        return _django_split_dockerfile(root, deps_image)
     entry = python_entry(root, framework)
     if entry is None:
         return None
@@ -725,9 +980,11 @@ def python_split_dockerfile(root: Path, framework: str, deps_image: str) -> tupl
 
 def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
     """Known benchmark targets get a profile; anything else gets a generic Node profile, or a Python
-    one when the pipeline found only Python candidates."""
+    or PHP one when the pipeline found only that language's candidates."""
     if lang == "python":
         return python_spec(root)
+    if lang == "php":
+        return php_spec(root)
     pkg = _pkg(root)
     deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
     if pkg.get("name") == "owasp-nodejs-goat":
@@ -744,6 +1001,15 @@ def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
     if "mongodb" in deps or "mongoose" in deps:
         services.append(MONGO)
         env = {k: "mongodb://mongo:27017/app" for k in ("MONGODB_URI", "MONGO_URL", "MONGO_URI", "DATABASE_URL")}
+    if "next" in deps:
+        port = _guess_port(root)
+        return TargetSpec(
+            label=pkg.get("name") or root.name, port=port, services=services,
+            env={**env, "PORT": str(port), "NODE_ENV": "production", "NEXT_TELEMETRY_DISABLED": "1"},
+            tmpfs=["/app/.next/cache:uid=1000,gid=1000"],  # next start writes its image cache here
+            notes=("The app is a Next.js app: App Router handlers live in app/**/route.ts, Pages API routes "
+                   "in pages/api/**; JSON bodies are read with request.json(), query values with "
+                   "request.nextUrl.searchParams."))
     port = _guess_port(root)
     env.setdefault("PORT", str(port))  # apps that read process.env.PORT listen where the probe looks
     return TargetSpec(label=pkg.get("name") or root.name, port=port, env=env, services=services,
@@ -888,8 +1154,11 @@ class Sandbox:
         if pre:  # prepared target: no step of the repo's own Dockerfile runs
             df = self.src.parent / f"{self.src.name}.proofpatch.Dockerfile"
             chown = pre.get("chown") or f"{pre['user']}:{pre['user']}"
+            # a compiled target (Next.js) rebuilds from the copied source, so a patch takes effect;
+            # the command is ours (targets.py), not the repo's, and the build has no network
+            compile_ = f"RUN {pre['compile']}\n" if pre.get("compile") else ""
             df.write_text(f"FROM {pre['image']}\nCOPY --chown={chown} . {pre['workdir']}\n"
-                          f"USER {pre['user']}\n")
+                          f"USER {pre['user']}\n{compile_}")
             args = ["build", "-q", "--network", "none", "-f", str(df), "-t", self.image, str(self.src)]
             r = self._d(*args, timeout=600, check=False)
             self.build_log = (r.stdout + r.stderr)[-2000:]
@@ -923,6 +1192,8 @@ class Sandbox:
         split = None
         if not own_dockerfile and self.spec.lang == "python":
             split = python_split_dockerfile(self.src, _py_framework(self.src) or "fastapi", DEPS_PLACEHOLDER)
+        elif not own_dockerfile and self.spec.lang == "php":
+            split = php_split_dockerfile(self.src, DEPS_PLACEHOLDER)
         else:
             split = split_dockerfile_for_deps(text, DEPS_PLACEHOLDER, self.src)
         if split is not None:
@@ -976,9 +1247,10 @@ class Sandbox:
                 self._wait(lambda n=name, c=svc.ready_cmd: self._d("exec", n, *c, check=False, timeout=15).returncode == 0,
                            f"{svc.name} did not become ready")
         env = [a for k, v in self.spec.env.items() for a in ("-e", f"{k}={v}")]
+        extra_tmpfs = [a for t in self.spec.tmpfs for a in ("--tmpfs", t)]
         self._d("run", "-d", "--name", self.app, "--network", self.net, "--network-alias", "target",
                 "--memory", "256m", "--memory-swap", "256m", *HARDEN, "--read-only", "--tmpfs", "/tmp:rw,size=64m",
-                *env, self.image, *self.spec.cmd)
+                *extra_tmpfs, *env, self.image, *self.spec.cmd)
         self.containers.append(self.app)
         self._wait_healthy()
         self.up_s = round(time.time() - t_up, 2)

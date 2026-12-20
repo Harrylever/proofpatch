@@ -17,8 +17,8 @@ import tree_sitter_javascript as tsjs
 import tree_sitter_typescript as tsts
 from tree_sitter import Language, Node, Parser
 
-from .jsresolver import ModuleResolver
-from .routes import FoundRoute, _param_list, _Syms, discover
+from .jsresolver import MODULE_EXTS, ModuleResolver
+from .routes import FoundRoute, _param_list, _param_names, _Syms, discover
 from .dataflow import (SCHEMA_VERSION, ANALYSIS_BUDGET, MAX_CALL_DEPTH, MAX_CALL_EDGES,
                        MAX_CONTEXTS_PER_FUNCTION, MAX_HOPS, MAX_LOOP_ITERATIONS, ProgramState, Val, SAFE,
                        assign_step, bound_val, combine, flow_confidence, join, merge_steps,
@@ -41,7 +41,10 @@ def _parser_for(rel: str) -> Parser:
 
 
 HTTP_METHODS = {"get", "post", "put", "delete", "patch", "all"}
-INPUT_PREFIXES = ("req.body", "req.query", "req.params", "req.headers", "req.cookies")
+INPUT_PREFIXES = ("req.body", "req.query", "req.params", "req.headers", "req.cookies",
+                  "req.nextUrl", "request.nextUrl")  # last two: Next.js App Router request objects
+NEXT_BODY_CALLS = {"req.json", "request.json", "req.formData", "request.formData", "req.text",
+                   "request.text", "req.blob", "request.blob"}
 FUNC_TYPES = {"arrow_function", "function_expression", "function", "function_declaration",
               "generator_function", "method_definition"}
 NEST_INPUTS = {"Body", "Param", "Query", "Headers", "Req", "Ip", "Session", "UploadedFile"}
@@ -115,7 +118,8 @@ class Path_:
     condition: str = ""  # environment check the route sits in, if any
     guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...) on the route
     unresolved: list[str] = field(default_factory=list)  # injected-service calls whose body was not read
-    lang: str = "js"  # js | python (Python findings are mapped and triaged, never run)
+    lang: str = "js"  # js | python | php: which stack's sandbox can prove it
+    provable: bool = True  # False for entry points without a URL (Next.js Server Actions)
     lines: list[int] = field(default_factory=list)  # every sink line when similar calls are grouped
     snippet: str = field(repr=False, default="")
     # --- additive, schema-versioned evidence fields (brief §10) ---
@@ -1417,7 +1421,23 @@ def _nest_param_inputs(fn_node: Node, ri: "RepoIndex | None" = None, rel: str = 
     return out
 
 
+def _next_params(handler: Node) -> list[str]:
+    """Names that carry Next.js dynamic route segments: the second handler parameter (`{ params }`,
+    `context: { params }`, `params: Promise<{ id: string }>`). Empty when there is none."""
+    params = handler.child_by_field_name("parameters")
+    named = params.named_children if params is not None else []
+    if len(named) < 2:
+        return []
+    second = named[1]
+    if second.type in {"required_parameter", "optional_parameter"}:
+        second = second.child_by_field_name("pattern") or second
+    if "params" not in _text(second) and "context" not in _text(second).lower():
+        return []
+    return [v for v in _pattern_vars(second) if v not in {"string", "number", "boolean", "Promise", "any", "unknown"}]
+
+
 def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> list[Source]:
+    from .routes import is_next_file
     seen: dict[str, Source] = {}
     for n in _body_walk(handler):
         if n.type == "member_expression":
@@ -1426,8 +1446,18 @@ def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> lis
                 if t == p or t.startswith(p + "."):
                     seen.setdefault(t, Source(t, _line(n)))
                     break
+            if is_next_file(rel) and _base_ident(n) in _next_params(handler):
+                seen.setdefault(t, Source(t, _line(n)))
+        elif n.type == "call_expression" and is_next_file(rel):  # `await request.json()`
+            fn = n.child_by_field_name("function")
+            if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
+                seen.setdefault(f"{_text(fn)}()", Source(f"{_text(fn)}()", _line(n)))
     for _, label, line, _ in _nest_param_inputs(handler, ri, rel):
         seen.setdefault(label, Source(label, line))
+    if is_next_file(rel):
+        for pname in _next_params(handler):
+            if not any(s.expr.startswith(pname) for s in seen.values()):
+                seen.setdefault(pname, Source(pname, _line(handler)))
     return sorted(seen.values(), key=lambda s: s.line)
 
 
@@ -1469,6 +1499,10 @@ def _expr_taint(n: Node | None, tainted: dict[str, str], where: str = "") -> str
     if n is None:
         return None
     at = f"{where}:{_line(n)}" if where else f"line {_line(n)}"
+    if n.type == "call_expression":
+        fn = n.child_by_field_name("function")
+        if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
+            return f"{_text(fn)}() ({at})"  # await req.json(): the request body itself
     if n.type == "member_expression":
         t = _text(n)
         if t in tainted:  # exact key: `dto.qty` mapped to "" means the field is known safe
@@ -2374,10 +2408,22 @@ class _JsAnalyzer:
         if fmap_args:
             self.call_fields[n.id] = fmap_args
         fn_val = SAFE
+        if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
+            from .routes import is_next_file
+            if is_next_file(self.file):  # `await request.json()`: the Next.js request body itself
+                text = f"{_text(fn)}()"
+                self.sources_seen.append((text, _line(n)))
+                v = source_val(text, self.file, _line(n))
+                self.arg_vals[n.id] = v
+                return v
         if fn is not None:
             if fn.type == "member_expression":
                 obj = fn.child_by_field_name("object")
                 if obj is not None and obj.type == "call_expression":
+                    fn_val = self.eval(obj, scope)
+                elif obj is not None and _input_prefix(_text(obj)):
+                    # a method on request input (`request.nextUrl.searchParams.get('q')`): its
+                    # result is request input too
                     fn_val = self.eval(obj, scope)
             elif fn.type in {"call_expression", "parenthesized_expression"}:
                 fn_val = self.eval(fn, scope)
@@ -2849,6 +2895,9 @@ def _payload_taint(call: Node, kind: str, tainted: dict[str, str], where: str = 
     if kind == "sql":
         nodes = nodes[:1]
     for p in nodes:
+        hit = _expr_taint(p, tainted, where)  # the argument as a whole: `await req.json()`, a call
+        if hit:
+            return hit
         for c in _walk(p):
             if c.type not in {"identifier", "member_expression"}:
                 continue
@@ -3290,10 +3339,16 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     resolved = _resolve_handler(ri, fr.file, fr.handler_args)
     hfile, handler = resolved if resolved else (fr.file, None)
     sources = _sources(handler, ri, hfile) if handler is not None else []
+    if fr.server_action and handler is not None:
+        # a Server Action's arguments are attacker-controlled: the client calls it with anything
+        for name in sorted(_param_names(handler)):
+            if name not in {s.expr for s in sources}:
+                sources.append(Source(name, _line(handler)))
     hsnip = _text(handler) if handler is not None else _text(fr.call)
     common = dict(file=hfile, route=fr.full_path, method=fr.method, route_file=fr.file,
                   handler_line=_line(handler) if handler is not None else fr.line,
-                  confidence=fr.confidence, condition=fr.condition, guards=list(fr.guards))
+                  confidence=fr.confidence, condition=fr.condition, guards=list(fr.guards),
+                  provable=not fr.server_action)
     if fr.non_prod:  # a route that only exists outside production is a finding on its own
         out.append(Path_(id=f"{fr.method} {fr.full_path}:env:{fr.line}", sources=sources, snippet=hsnip,
                          sink=Sink("env_route", f"only when {fr.condition}", fr.line, False, fr.file,
@@ -3311,6 +3366,13 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         hinit[name] = f"{label} ({hfile}:{line})"
         for f in safe:
             hinit[f"{name}.{f}"] = ""  # a DTO field coerced to a number/boolean/enum: not tainted
+    from .routes import is_next_file
+    if is_next_file(hfile):
+        for pname in _next_params(handler):
+            hinit.setdefault(pname, f"route params ({hfile}:{_line(handler)})")  # never coerced
+    if fr.server_action:
+        for name in _param_names(handler):
+            hinit.setdefault(name, f"server action argument ({hfile}:{_line(handler)})")
     if not sources and not hinit and "req." not in _text(handler):
         return out  # no request input can reach this handler; nothing to analyze
     hres = _analyze_full(handler, hinit, where=hfile, ri=ri, rel=hfile)
@@ -3426,8 +3488,9 @@ def map_repo(root: Path, files: list[str], stats: dict | None = None) -> list[Pa
     """Map every route in a repo. `stats` (optional) is filled with §14.1 instrumentation:
     nodes_visited, handlers_analysed, hops_traversed, hop_cap_hits, routes."""
     stats = stats if stats is not None else {}
-    js = [f for f in files if not f.endswith(".py")]
+    js = [f for f in files if f.endswith(MODULE_EXTS)]
     py = [f for f in files if f.endswith(".py")]
+    php = [f for f in files if f.endswith(".php")]
     ri = RepoIndex({f: (root / f).read_bytes() for f in js}, stats=stats)
     ri.nosql = _has_nosql_dep(root, js)
     found = discover(ri)
@@ -3436,6 +3499,9 @@ def map_repo(root: Path, files: list[str], stats: dict | None = None) -> list[Pa
     if py:
         from .pymapper import map_python
         out += map_python({f: (root / f).read_bytes() for f in py}, stats=stats)
+    if php:
+        from .phpmapper import map_php
+        out += map_php({f: (root / f).read_bytes() for f in php})
     return out
 
 

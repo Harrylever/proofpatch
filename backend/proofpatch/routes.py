@@ -79,7 +79,8 @@ class FoundRoute:
     mounted: bool = True         # reached from an app through app.use / router.use
     served: bool = False         # the app is passed to http(s).createServer
     obj_id: str = ""
-    guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...) on the class or method
+    guards: list[str] = field(default_factory=list)  # NestJS @UseGuards(...), Next.js middleware
+    server_action: bool = False  # Next.js Server Action: no URL of its own, so no HTTP proof
 
 
 class _Syms:
@@ -246,6 +247,8 @@ def _pattern_names(pat: Node | None) -> set[str]:
         return out
     if pat.type in {"identifier", "shorthand_property_identifier_pattern"}:
         out.add(_text(pat))
+    elif pat.type == "pair_pattern":  # `{ cmd: command }` binds `command`
+        out |= _pattern_names(pat.child_by_field_name("value"))
     elif pat.type in {"assignment_pattern", "object_pattern", "array_pattern", "rest_pattern"}:
         for c in pat.named_children:
             out |= _pattern_names(c)
@@ -1047,8 +1050,445 @@ class Discovery:
                 self._walk_obj(child, _join(prefix, pfx), seen | {child.id}, True, by_obj, out, served)
 
 
+# ----- Next.js file-based routes: App Router route handlers and Pages Router API routes -----
+NEXT_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+NEXT_APP_ROUTE = re.compile(r"(?:^|/)app/(?:(.+)/)?route\.[cm]?[jt]sx?$")
+NEXT_PAGES_API = re.compile(r"(?:^|/)pages/(api(?:/.*)?)\.[cm]?[jt]sx?$")
+
+
+def is_next_file(rel: str) -> bool:
+    return bool(NEXT_APP_ROUTE.search(rel) or NEXT_PAGES_API.search(rel))
+
+
+def _next_url(segments: list[str], app: bool = False) -> str | None:
+    """File-system segments -> URL: route groups `(x)` and parallel slots `@x` are not in the URL;
+    `[id]` -> `:id`, `[...slug]` -> `*slug`. None for an App Router file under a private `_x` folder:
+    Next.js leaves that whole subtree out of routing."""
+    out: list[str] = []
+    for s in segments:
+        if app and s.startswith("_"):
+            return None
+        if not s or (s.startswith("(") and s.endswith(")")) or (app and s.startswith("@")):
+            continue
+        m = re.fullmatch(r"\[\[\.\.\.(.+)\]\]|\[\.\.\.(.+)\]|\[(.+)\]", s)
+        if m:
+            name = next(g for g in m.groups() if g)
+            out.append("*" + name if "..." in s else ":" + name)
+        else:
+            out.append(s)
+    return "/" + "/".join(out) if out else "/"
+
+
+def _next_app_handlers(sym: "_Syms", root: Node) -> list[tuple[str, Node, int]]:
+    """(METHOD, handler function, line) for each HTTP method a route.ts file exports."""
+    out: list[tuple[str, Node, int]] = []
+    for n in root.named_children:
+        if n.type != "export_statement":
+            continue
+        decl, value = n.child_by_field_name("declaration"), n.child_by_field_name("value")
+        if decl is not None and decl.type == "function_declaration":
+            nm = decl.child_by_field_name("name")
+            if nm is not None and _text(nm) in NEXT_METHODS:
+                out.append((_text(nm), decl, _line(nm)))
+        elif decl is not None and decl.type == "lexical_declaration":
+            for d in decl.named_children:
+                if d.type != "variable_declarator":
+                    continue
+                nm, v = d.child_by_field_name("name"), d.child_by_field_name("value")
+                if nm is None or _text(nm) not in NEXT_METHODS or v is None:
+                    continue
+                fn = sym.funcs.get(_text(v)) if v.type == "identifier" else (v if v.type in FUNC_TYPES else None)
+                if fn is not None:
+                    out.append((_text(nm), fn, _line(nm)))
+        elif value is not None and value.type == "identifier" and _text(value) in NEXT_METHODS \
+                and _text(value) in sym.funcs:
+            out.append((_text(value), sym.funcs[_text(value)], _line(value)))
+        else:
+            for c in n.children:
+                if c.type != "export_clause":
+                    continue
+                for s in c.named_children:
+                    nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
+                    if nm is None:
+                        continue
+                    exported = _text(al or nm)
+                    if exported in NEXT_METHODS and _text(nm) in sym.funcs:
+                        out.append((exported, sym.funcs[_text(nm)], _line(s)))
+    return out
+
+
+def _next_page_handler(sym: "_Syms", root: Node) -> Node | None:
+    for n in root.named_children:
+        if n.type != "export_statement" or not any(c.type == "default" for c in n.children):
+            continue
+        for c in n.named_children:
+            if c.type in FUNC_TYPES:
+                return c
+            if c.type == "identifier":
+                return sym.funcs.get(_text(c))
+            if c.type == "lexical_declaration":
+                for d in c.named_children:
+                    if d.type == "variable_declarator":
+                        v = d.child_by_field_name("value")
+                        if v is not None and v.type in FUNC_TYPES:
+                            return v
+    return None
+
+
+def _exits(n: Node | None) -> bool:
+    """Does this branch leave the handler (`return ...`, `throw ...`, a 405 response)?"""
+    if n is None:
+        return False
+    t = _text(n)
+    return n.type in {"return_statement", "throw_statement"} or "return" in t or "throw" in t or "405" in t
+
+
+def _ends_handler(stmt: Node, body: Node) -> bool:
+    """Is nothing reachable after `stmt`: it is the handler's last statement, or an if/else-if chain
+    that ends in a plain `else`?"""
+    rest = [c for c in body.named_children if c.type != "comment"]
+    if rest and rest[-1] == stmt:
+        return True
+    cur = stmt
+    while cur is not None and cur.type == "if_statement":
+        alt = cur.child_by_field_name("alternative")
+        if alt is None:
+            return False
+        inner = next((c for c in alt.named_children if c.type != "comment"), None)
+        if inner is None or inner.type != "if_statement":
+            return True  # a final `else { ... }`: every other method lands there
+        cur = inner
+    return False
+
+
+def _method_checks(fn: Node, req: str) -> list[str]:
+    """HTTP methods a Pages API handler serves, when its method checks say so for certain:
+    `if (req.method !== 'POST') return 405`, an if/else-if chain or `switch (req.method)` with
+    nothing after it. Empty (= any method) when a method that is not listed can still reach code."""
+    found: list[str] = []
+    body = fn.child_by_field_name("body")
+    if body is None or body.type != "statement_block":
+        return []
+
+    def add(m: str) -> None:
+        if m.upper() in NEXT_METHODS and m.upper() not in found:
+            found.append(m.upper())
+
+    def bare(n: Node) -> str:
+        t = _text(n).strip()
+        while t.startswith("(") and t.endswith(")"):
+            t = t[1:-1].strip()
+        return t
+
+    def top(n: Node) -> Node | None:  # the handler-body statement that holds `n`
+        while n.parent is not None and n.parent != body:
+            n = n.parent
+        return n if n.parent == body else None
+
+    def enclosing_if(n: Node) -> Node | None:  # the if whose condition is (or holds) `n`
+        cur = n
+        while cur.parent is not None and cur.parent.type in {"parenthesized_expression", "binary_expression",
+                                                             "unary_expression"}:
+            cur = cur.parent
+        parent = cur.parent
+        if parent is not None and parent.type == "if_statement" and parent.child_by_field_name("condition") == cur:
+            return parent
+        return None
+
+    for n in _walk(fn):
+        if n.type == "binary_expression":
+            op = n.child_by_field_name("operator")
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            if op is None or _text(op) not in {"==", "===", "!=", "!=="} or left is None or right is None:
+                continue
+            if bare(left) == f"{req}.method" and right.type == "string":
+                lit = _strval(right)
+            elif bare(right) == f"{req}.method" and left.type == "string":
+                lit = _strval(left)
+            else:
+                continue
+            branch = enclosing_if(n)
+            if branch is None:
+                return []  # a comparison outside an if (a ternary, a flag): no contract
+            cons = branch.child_by_field_name("consequence")
+            if _text(op) in {"!=", "!=="}:
+                if not _exits(cons):
+                    return []  # `if (req.method !== 'POST') log()`: other methods still run on
+                add(lit)  # the usual guard: anything but `lit` leaves
+            else:
+                if "405" in _text(cons or branch):
+                    return []  # `if (req.method === 'POST') return 405`: the literal is the one refused
+                stmt = top(branch)
+                if stmt is None or not _ends_handler(stmt, body):
+                    return []  # code after the if runs for every other method
+                add(lit)
+        elif n.type == "switch_statement":
+            value = n.child_by_field_name("value")
+            if value is not None and bare(value) == f"{req}.method":
+                stmt = top(n)
+                has_default = any(c.type == "switch_default" for c in _walk(n))
+                if not has_default and (stmt is None or not _ends_handler(stmt, body)):
+                    return []  # an unlisted method falls through to the code after the switch
+                for c in _walk(n):
+                    if c.type == "switch_case":
+                        v = c.child_by_field_name("value")
+                        if v is not None and v.type == "string" and "405" not in _text(c):
+                            add(_strval(v))
+    return found
+
+
+# ----- Next.js Server Actions and middleware -----
+NEXT_MIDDLEWARE = re.compile(r"(?:^|/)middleware\.[cm]?[jt]s$")
+MATCHER_RE = re.compile(r"matcher\s*:\s*(\[[^\]]*\]|'[^']*'|\"[^\"]*\")")
+
+
+def _directive(n: Node) -> str | None:
+    if n.type == "expression_statement" and n.named_children and n.named_children[0].type == "string":
+        return _strval(n.named_children[0])
+    return None
+
+
+def _module_use_server(root: Node) -> bool:
+    for n in root.named_children:
+        d = _directive(n)
+        if d is not None:
+            if d == "use server":
+                return True
+            continue
+        if n.type == "comment":
+            continue
+        break
+    return False
+
+
+def _fn_use_server(fn: Node) -> bool:
+    body = fn.child_by_field_name("body")
+    if body is None or body.type != "statement_block":
+        return False
+    for n in body.named_children:
+        if n.type == "comment":
+            continue  # a comment does not end the directive prologue
+        d = _directive(n)
+        if d is not None:
+            if d == "use server":
+                return True
+            continue
+        break
+    return False
+
+
+def _next_action_exports(sym: "_Syms", root: Node) -> list[tuple[str, Node, int]]:
+    """(name, function, line) for every exported function of a `"use server"` module."""
+    out: list[tuple[str, Node, int]] = []
+    for n in root.named_children:
+        if n.type != "export_statement":
+            continue
+        decl, value = n.child_by_field_name("declaration"), n.child_by_field_name("value")
+        if decl is not None and decl.type == "function_declaration":
+            nm = decl.child_by_field_name("name")
+            if nm is not None:
+                out.append((_text(nm), decl, _line(nm)))
+        elif decl is not None and decl.type == "lexical_declaration":
+            for d in decl.named_children:
+                if d.type != "variable_declarator":
+                    continue
+                nm, v = d.child_by_field_name("name"), d.child_by_field_name("value")
+                if nm is None or v is None:
+                    continue
+                fn = sym.funcs.get(_text(v)) if v.type == "identifier" else (v if v.type in FUNC_TYPES else None)
+                if fn is not None:
+                    out.append((_text(nm), fn, _line(nm)))
+        elif value is not None:
+            if value.type in FUNC_TYPES:
+                out.append(("default", value, _line(value)))
+            elif value.type == "identifier" and _text(value) in sym.funcs:
+                out.append((_text(value), sym.funcs[_text(value)], _line(value)))
+        else:
+            for c in n.children:
+                if c.type != "export_clause":
+                    continue
+                for s in c.named_children:
+                    nm, al = s.child_by_field_name("name"), s.child_by_field_name("alias")
+                    if nm is not None and _text(nm) in sym.funcs:
+                        out.append((_text(al or nm), sym.funcs[_text(nm)], _line(s)))
+    return out
+
+
+def _next_actions(rel: str, fi) -> list[FoundRoute]:
+    """Server Actions: exported async functions of a `"use server"` module, and functions whose own
+    body starts with the directive. They are invoked by POSTing to the page with a build-generated
+    `Next-Action` id, so there is no URL to fire at: they are mapped and triaged, never proven."""
+    sym = _Syms(rel, fi.root)
+    out: list[FoundRoute] = []
+    seen: set[int] = set()
+
+    def add(name: str, fn: Node, line: int) -> None:
+        if fn.start_byte in seen:
+            return
+        seen.add(fn.start_byte)
+        out.append(FoundRoute("POST", f"{rel}#{name}", f"{rel}#{name}", rel, line, [fn], fn,
+                              obj_id=f"next-action:{rel}:{name}", server_action=True))
+
+    if _module_use_server(fi.root):
+        for name, fn, line in _next_action_exports(sym, fi.root):
+            add(name, fn, line)
+    for n in _walk(fi.root):
+        if n.type in FUNC_TYPES and _fn_use_server(n):
+            nm = n.child_by_field_name("name")
+            if nm is not None:
+                name = _text(nm)
+            else:
+                name = next((k for k, v in sym.funcs.items() if v.start_byte == n.start_byte), f"action@{_line(n)}")
+            add(name, n, _line(n))
+    return out
+
+
+def _next_middlewares(ri) -> list[tuple[str, str, list[str]]]:
+    """(directory prefix, label, matchers) for each Next.js middleware file in the repo."""
+    out: list[tuple[str, str, list[str]]] = []
+    for rel, fi in ri.idx.items():
+        if not NEXT_MIDDLEWARE.search(rel):
+            continue
+        text = fi.root.text.decode("utf8", "replace")
+        matchers: list[str] = []
+        if m := MATCHER_RE.search(text):
+            matchers = [a or b for a, b in re.findall(r"'([^']*)'|\"([^\"]*)\"", m.group(1))]
+        base = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        label = rel + (f" (matcher: {', '.join(matchers)})" if matchers else "")
+        out.append((base + "/" if base else "", label, matchers))
+    return out
+
+
+def _matcher_regex(matcher: str) -> re.Pattern | None:
+    """A Next.js (path-to-regexp) matcher as a regex: `:name` is one segment, `:name*` zero or more,
+    `:name+` one or more, `:name?` an optional one; a `( ... )` group is raw regex
+    (`/((?!api|_next).*)`). None when the matcher is not understood."""
+    out, i = "", 0
+    while i < len(matcher):
+        c = matcher[i]
+        if c == "(":
+            depth, j = 0, i
+            while j < len(matcher):
+                if matcher[j] == "\\":
+                    j += 2
+                    continue
+                depth += {"(": 1, ")": -1}.get(matcher[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            if depth != 0:
+                return None
+            out += matcher[i:j + 1]
+            i = j + 1
+            if i < len(matcher) and matcher[i] in "*+?":
+                out += matcher[i]
+                i += 1
+        elif c == ":":
+            j = i + 1
+            while j < len(matcher) and (matcher[j].isalnum() or matcher[j] == "_"):
+                j += 1
+            mod = matcher[j] if j < len(matcher) and matcher[j] in "*+?" else ""
+            if mod in {"*", "?"} and out.endswith("/"):
+                out = out[:-1] + ("(?:/[^/]+)*" if mod == "*" else "(?:/[^/]+)?")
+            elif mod == "+":
+                out += "[^/]+(?:/[^/]+)*"
+            else:
+                out += "[^/]+"
+            i = j + (1 if mod else 0)
+        else:
+            out += re.escape(c)
+            i += 1
+    try:
+        return re.compile(out)
+    except re.error:
+        return None
+
+
+def _regex_is_bounded(pattern: str) -> bool:
+    """Conservative check before evaluating a pattern copied from repository source: no
+    backreferences, no nested quantifiers (the catastrophic-backtracking shape), and a length cap.
+    Returns False for anything the matcher should not evaluate."""
+    if len(pattern) > 200 or re.search(r"\\[1-9]", pattern):
+        return False
+    # a quantified group whose body itself contains a quantifier: `(a+)+`, `(.*)*`, `(x|y+)+`
+    for m in re.finditer(r"\((?:\?:|\?=|\?!|\?<=|\?<!|\?>)?", pattern):
+        depth, i = 1, m.end()
+        while i < len(pattern) and depth:
+            if pattern[i] == "\\":
+                i += 2
+                continue
+            depth += {"(": 1, ")": -1}.get(pattern[i], 0)
+            i += 1
+        if depth:
+            return False
+        body = pattern[m.end():i - 1]
+        if i < len(pattern) and pattern[i] in "*+?{" and re.search(r"(?<!\\)[*+?{]", body):
+            return False
+    return True
+
+
+def _matcher_matches(matcher: str, path: str) -> bool | None:
+    """Does this Next.js middleware matcher cover the route path? `/` is the home page only,
+    `/admin/:path*` its subtree, and `/((?!api|_next).*)` everything except what it excludes.
+    None when the matcher is not understood or is not safe to evaluate."""
+    rx = _matcher_regex(matcher)
+    # check the matcher as written in the repo, not the generated regex: the generated pattern
+    # contains our own (safe) quantified groups such as `(?:/[^/]+)*`
+    if rx is None or not _regex_is_bounded(matcher):
+        return None
+    # a sample URL for the route: `:id` and `*slug` placeholders become one plain segment
+    sample = re.sub(r"[:*][A-Za-z_][A-Za-z0-9_]*", "x", path)
+    if len(sample) > 200:
+        return None  # unknown, never a match on a truncated path
+    return rx.fullmatch(sample) is not None
+
+
+def discover_next(ri) -> list[FoundRoute]:
+    """Routes Next.js derives from file paths, as FoundRoutes the JS mapper treats like any other."""
+    out: list[FoundRoute] = []
+    middleware = _next_middlewares(ri)
+    for rel, fi in ri.idx.items():
+        if not is_next_file(rel):
+            out += _next_actions(rel, fi)
+            continue
+        sym = _Syms(rel, fi.root)
+        if m := NEXT_APP_ROUTE.search(rel):
+            url = _next_url(m.group(1).split("/") if m.group(1) else [], app=True)
+            if url is None:
+                continue
+            for method, fn, line in _next_app_handlers(sym, fi.root):
+                out.append(FoundRoute(method, url, url, rel, line, [fn], fn, obj_id=f"next:{rel}"))
+        elif m := NEXT_PAGES_API.search(rel):
+            segs = m.group(1).split("/")
+            if segs and segs[-1] == "index":
+                segs = segs[:-1]
+            url = _next_url(segs)
+            fn = _next_page_handler(sym, fi.root)
+            if fn is None or url is None:
+                continue
+            params = _param_list(fn)
+            req = params[0] if params and params[0] else "req"
+            for method in _method_checks(fn, req) or ["ANY"]:
+                out.append(FoundRoute(method, url, url, rel, _line(fn), [fn], fn, obj_id=f"next:{rel}"))
+    for r in out:
+        if r.server_action:
+            continue  # an action is invoked on the page URL, not on a route of its own
+        for base, label, matchers in middleware:
+            if base and not r.file.startswith(base):
+                continue  # middleware in apps/web only guards apps/web's routes
+            if matchers:
+                hits = [_matcher_matches(m, r.full_path) for m in matchers]
+                if not any(h is not False for h in hits):
+                    continue  # every matcher excludes this route
+                if not any(hits):  # only matchers we could not read: say so, don't claim coverage
+                    r.guards.append(f"{label} (matcher not understood: may not apply)")
+                    continue
+            r.guards.append(label)
+    return out
+
+
 def discover(ri) -> list[FoundRoute]:
     d = Discovery(ri)
     d._bind_params()
     d.scan()
-    return d.found()
+    return d.found() + discover_next(ri)

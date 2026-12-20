@@ -6,10 +6,9 @@ import { cn } from "@/lib/utils";
 // Detected but not scanned yet — the "none" entries in backend/proofpatch/detect.py. No timeline
 // is promised, so none is claimed.
 const DETECTED_ONLY: StackApp[] = [
-  { path: ".", framework: "Django", language: "Python", support: "none" },
   { path: ".", framework: "Fastify", language: "JavaScript", support: "none" },
   { path: ".", framework: "Koa", language: "JavaScript", support: "none" },
-  { path: ".", framework: "Next.js", language: "JavaScript", support: "none" },
+  { path: ".", framework: "Other PHP", language: "PHP", support: "none" },  // plain PHP, Symfony, WordPress
 ];
 
 const TIERS: {
@@ -24,7 +23,7 @@ const TIERS: {
     key: "full",
     label: "Proven and fixed",
     variant: "yes",
-    note: "JavaScript, TypeScript and Python. Exploited in a sandbox, patched, and re-attacked.",
+    note: "JavaScript, TypeScript, Python and PHP. Exploited in a sandbox, patched, and re-attacked.",
     apps: SUPPORTED.filter((a) => a.support === "full"),
   },
   {

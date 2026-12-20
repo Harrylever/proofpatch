@@ -44,7 +44,7 @@ def test_unsupported_stacks_say_so(tmp_path):
     dj = tmp_path / "dj"
     dj.mkdir()
     (dj / "requirements.txt").write_text("Django==5.0\n")
-    assert [(a["framework"], a["support"]) for a in detect(dj)["apps"]] == [("Django", "none")]
+    assert [(a["framework"], a["support"]) for a in detect(dj)["apps"]] == [("Django", "full")]
 
 
 def test_monorepo_lists_each_app(tmp_path):
@@ -126,3 +126,18 @@ def test_run_summary_carries_the_unsupported_message(tmp_path):
     res = pipeline.audit(str(repo), Settings("k", "https://x", "auto", 200, tmp_path), nexus=NoNexus(),
                          run_dir=tmp_path / "run")
     assert "not supported yet" in summarize(res)["unsupported"]
+
+
+def test_php_source_files_are_detected_without_a_composer_manifest(tmp_path):
+    (tmp_path / "index.php").write_text("<?php\nuse Illuminate\\Http\\Request;\n")
+    d = detect(tmp_path)
+    assert [(a["framework"], a["language"], a["support"]) for a in d["apps"]] == [("Laravel", "PHP", "full")]
+    (tmp_path / "index.php").write_text("<?php\necho 1;\n")
+    d = detect(tmp_path)
+    assert [(a["framework"], a["language"], a["support"]) for a in d["apps"]] == [("Other PHP", "PHP", "none")]
+
+
+def test_laravel_hints_do_not_match_non_php_source(tmp_path):
+    (tmp_path / "tool.py").write_text('ROUTE_EXAMPLE = "Route::get"\n')
+    d = detect(tmp_path)
+    assert d["apps"] == []  # a Python string is not Laravel

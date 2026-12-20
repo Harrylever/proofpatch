@@ -349,3 +349,49 @@ def test_allow_falls_back_to_a_full_build_when_the_split_cannot_build(tmp_path, 
     with pytest.raises(SandboxError, match="dependency fetch failed"):
         Sandbox(tmp_path, TargetSpec("py", 8000, lang="python"), tag="fb2").build()
     assert len(builds(calls2)) == 1
+
+
+# ---------- merge of PR #37 (Next.js / Django / Laravel): split support for the Laravel target ----------
+
+def test_laravel_target_dockerfile_splits_with_composer_scripts_disabled():
+    df = (TARGETS / "vuln-laravel" / "Dockerfile").read_text()
+    deps, app = split_dockerfile_for_deps(df, DEPS_PLACEHOLDER, TARGETS / "vuln-laravel")
+    assert "COPY --from=composer:2 /usr/bin/composer" in deps  # external image, not repository source
+    assert "COPY composer.json ./" in deps and "COPY . ." not in deps
+    assert "composer install" in deps and "--no-scripts" in deps and "--no-autoloader" in deps
+    # the autoloader is generated from the copied source by dump-autoload in the app stage
+    assert "apt-get install" in deps and "rm -rf /var/lib/apt/lists/*" in deps
+    assert app.startswith(f"FROM {DEPS_PLACEHOLDER}") and "COPY . ." in app
+    assert "composer dump-autoload" in app and "composer install" not in app
+
+
+def test_composer_grammar_and_apt_cleanup():
+    assert _harden_install_run("RUN composer install --no-dev") == "RUN composer install --no-dev --no-scripts"
+    assert _harden_install_run("RUN composer require evil/pkg") is None
+    assert _harden_install_run("RUN composer update") is None
+    assert _harden_install_run("RUN rm -rf /var/lib/apt/lists/*") == "RUN rm -rf /var/lib/apt/lists/*"
+    assert _harden_install_run("RUN rm -rf /var/lib/apt/lists/* /etc/passwd") is None
+    assert _harden_install_run("RUN rm -rf /") is None
+
+
+def test_an_external_copy_over_a_package_manager_is_not_allowed_in_the_network_stage():
+    base = "WORKDIR /app\nCOPY package.json ./\nRUN npm install\nCOPY . .\n"
+    evil = "FROM node:22-slim\nCOPY --from=evil/img /npm /usr/local/bin/npm\n" + base
+    wrong_src = "FROM node:22-slim\nCOPY --from=composer:2 /usr/bin/composer /usr/local/bin/npm\n" + base
+    wrong_img = "FROM node:22-slim\nCOPY --from=composer:3 /usr/bin/composer /usr/local/bin/composer\n" + base
+    for df in (evil, wrong_src, wrong_img):
+        assert split_dockerfile_for_deps(df, "d") is None
+    ok = "FROM node:22-slim\nCOPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n" + base
+    assert split_dockerfile_for_deps(ok, "d") is not None  # only the copy the harness generates itself
+
+
+def test_copy_flags_are_parsed_only_at_the_front_of_the_instruction():
+    base = "WORKDIR /app\nCOPY package.json ./\nRUN npm install\nCOPY . .\n"
+    operand_shaped = ("FROM node:22-slim\n"
+                      "COPY /usr/bin/composer --from=composer:2 /usr/local/bin/composer --payload/\n" + base)
+    assert split_dockerfile_for_deps(operand_shaped, "d") is None
+    extra_flag = ("FROM node:22-slim\nCOPY --chown=0:0 --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n"
+                  + base)
+    assert split_dockerfile_for_deps(extra_flag, "d") is None
+    legit = ("FROM node:22-slim\nCOPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n" + base)
+    assert split_dockerfile_for_deps(legit, "d") is not None

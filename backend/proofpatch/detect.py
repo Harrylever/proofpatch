@@ -4,7 +4,7 @@ cannot map is told so plainly instead of ending in a misleading "nothing to prov
 No model calls: package.json dependencies, Python requirement files, and the manifests of other
 ecosystems (go.mod, pom.xml, Gemfile, ...). A folder without a manifest falls back to the imports
 in its source files. Each app found (a monorepo has several) gets a support level:
-  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS, FastAPI, Flask)
+  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS, Next.js, FastAPI, Flask, Django, Laravel)
   map:  mapped and triaged; findings stay "found, not yet proven"
   none: not supported yet
 """
@@ -27,7 +27,7 @@ JS_FRAMEWORKS = [
     ("@adonisjs/core", "AdonisJS", "none"),
     ("sails", "Sails", "none"),
     ("@loopback/core", "LoopBack", "none"),
-    ("next", "Next.js", "none"),
+    ("next", "Next.js", "full"),
     ("nuxt", "Nuxt", "none"),
     ("@sveltejs/kit", "SvelteKit", "none"),
     ("@remix-run/node", "Remix", "none"),
@@ -37,7 +37,7 @@ FRONTEND_DEPS = {"react", "vue", "svelte", "@angular/core", "solid-js", "preact"
 PY_FRAMEWORKS = [
     ("fastapi", "FastAPI", "full"),
     ("flask", "Flask", "full"),
-    ("django", "Django", "none"),
+    ("django", "Django", "full"),
     ("starlette", "Starlette", "none"),
     ("tornado", "Tornado", "none"),
     ("aiohttp", "aiohttp", "none"),
@@ -55,15 +55,21 @@ OTHER_MANIFESTS = [
     ("Cargo.toml", "Rust"),
     ("mix.exs", "Elixir"),
 ]
-SOURCE_HINTS = [  # no manifest at all: what the source imports
-    (re.compile(r"""@nestjs/(core|common)"""), "NestJS", "TypeScript", "full"),
-    (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full"),
-    (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full"),
-    (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full"),
-    (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "none"),
+# no manifest at all: what the source imports. `exts` scopes a hint to that language's files:
+# `Route::` in a Python constant must not read as Laravel.
+SOURCE_HINTS = [
+    (re.compile(r"""@nestjs/(core|common)"""), "NestJS", "TypeScript", "full", (".ts", ".tsx", ".js")),
+    (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full",
+     (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full", (".py",)),
+    (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full", (".py",)),
+    (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full", (".py",)),
+    (re.compile(r"Illuminate\\|laravel/framework|Route::"), "Laravel", "PHP", "full", (".php",)),
+    (re.compile(r"^<\?php", re.MULTILINE), "Other PHP", "PHP", "none", (".php",)),
 ]
 NO_FRAMEWORK = "no server framework found"
-SUPPORTED_TEXT = "proofpatch maps Express, NestJS, FastAPI and Flask (all proven and fixed in a sandbox)"
+SUPPORTED_TEXT = ("proofpatch maps Express, NestJS, Next.js, FastAPI, Flask, Django and Laravel "
+                  "(all proven and fixed in a sandbox)")
 
 
 def _manifests(root: Path) -> list[Path]:
@@ -118,6 +124,17 @@ def _py_app(manifest: Path) -> tuple[str, str, str] | None:
     return None
 
 
+def _php_app(manifest: Path) -> tuple[str, str, str] | None:
+    try:
+        data = json.loads(manifest.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    reqs = {**data.get("require", {}), **data.get("require-dev", {})}
+    if "laravel/framework" in reqs or "laravel/laravel" in reqs:
+        return "Laravel", "PHP", "full"
+    return "PHP", "PHP", "none"
+
+
 def detect(root: Path) -> dict:
     apps: dict[str, dict] = {}
     for m in _manifests(root):
@@ -126,6 +143,8 @@ def detect(root: Path) -> dict:
             found = _js_app(m)
         elif m.name in {"requirements.txt", "pyproject.toml", "Pipfile", "setup.py"}:
             found = _py_app(m)
+        elif m.name == "composer.json":
+            found = _php_app(m)
         else:
             found = ("", dict(OTHER_MANIFESTS)[m.name], "none")
         if not found:
@@ -136,9 +155,10 @@ def detect(root: Path) -> dict:
             apps[rel] = {"path": rel, "language": language, "framework": framework or language,
                          "support": support}
     if not apps:  # no manifest: look at what the source imports
-        for pattern, framework, language, support in SOURCE_HINTS:
-            for f in list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]:
-                if any(part in SKIP for part in f.relative_to(root).parts):
+        for pattern, framework, language, support, exts in SOURCE_HINTS:
+            for f in (list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]
+                      + list(root.rglob("*.php"))[:300]):
+                if f.suffix not in exts or any(part in SKIP for part in f.relative_to(root).parts):
                     continue
                 try:
                     if pattern.search(f.read_text(errors="replace")):
