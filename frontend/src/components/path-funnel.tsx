@@ -265,8 +265,8 @@ export function PathFunnel() {
 
       {/* "not proven" is about the attempt, not the score: say what the score is and why the 9/10 stayed unproven */}
       <p className="m-0 max-w-[90ch] text-xs leading-relaxed text-muted-foreground">
-        Score is triage&apos;s risk estimate from one model call per path, not a proof. Not proven means no usable
-        attack was run: on POST /login the model did not return a usable attack, so the sandbox never fired it.
+        Score is triage&apos;s risk estimate from one model call per path, not a proof. Not proven means the sandbox
+        produced no proof. On POST /login the model did not return a usable attack, so the sandbox never fired it.
       </p>
     </section>
   );
