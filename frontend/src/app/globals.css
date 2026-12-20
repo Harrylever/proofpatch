@@ -239,16 +239,20 @@
 /* ── Hero: the cycling word ─────────────────────────────
    Each letter rises in, tinted primary, and settles to the word's colour.
    .cw-pending holds the server-rendered final word hidden until hydration
-   starts the cycle, so it never flashes ahead of the first word. It applies
-   only when scripting is enabled: with JavaScript off the headline is simply
-   visible. Reduced motion shows it at once; a bundle that never loads reveals
-   it after the 3s fallback. */
+   starts the cycle, so it never flashes ahead of the first word. Both the
+   letter entrance and the hold apply only when scripting is enabled: with
+   JavaScript off the headline is the finished static word. Reduced motion
+   shows it at once; a bundle that never loads reveals it after the 3s fallback. */
 
 .cw-letter {
   display: inline-block;
-  animation: cw-letter 0.5s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0ms) both;
 }
+/* The cycle is motion, so the letters' entrance runs only when scripting is on:
+   with JavaScript off the headline is simply the finished static word. */
 @media (scripting: enabled) {
+  .cw-letter {
+    animation: cw-letter 0.5s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0ms) both;
+  }
   .cw-pending {
     visibility: hidden;
     animation: cw-show 0s linear 3s forwards;

@@ -1,11 +1,11 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 
 const HOLD_MS = 2600;
 /** Safety net only: if the final word's animationend never fires (e.g. the browser
- *  disables animations), the wait still resolves this long after the last step. */
+ *  disables animations), the wait still resolves this long after that word commits. */
 const FALLBACK_MS = 2500;
 /** The hero's last word. The final one is the real headline. */
 const WORDS = ["result.", "verdict.", "ending."];
@@ -62,7 +62,6 @@ function start() {
       }, i * HOLD_MS),
     );
   }
-  timers.push(setTimeout(settle, LAST * HOLD_MS + FALLBACK_MS));
   // reduced motion switched on mid-cycle: jump to the end
   mq.addEventListener("change", () => mq.matches && finish(), { once: true });
 }
@@ -87,6 +86,14 @@ export function CyclingWord({ className }: { className?: string }) {
   const index = pending ? LAST : Math.min(s, LAST);
   const isFinal = !pending && index === LAST;
   const lastChar = WORDS[LAST].length - 1;
+
+  // fallback starts when the final word commits, so a stalled main thread can never
+  // make it fire before that word's letters have had their time to land
+  useEffect(() => {
+    if (!isFinal) return;
+    const t = setTimeout(settleCycle, FALLBACK_MS);
+    return () => clearTimeout(t);
+  }, [isFinal]);
 
   return (
     <>
