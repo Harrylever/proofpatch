@@ -399,3 +399,18 @@
     visibility: visible;
   }
 }
+
+/* Product tour (product-tour.tsx): the active tab's progress bar, and the triage score bars. */
+@keyframes tour-fill {
+  from {
+    width: 0;
+  }
+  to {
+    width: 100%;
+  }
+}
+@keyframes tour-grow {
+  from {
+    transform: scaleX(0);
+  }
+}

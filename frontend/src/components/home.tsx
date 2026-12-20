@@ -11,6 +11,7 @@ import { Mark } from "@/components/logo";
 import { CyclingWord } from "@/components/motion/cycling-word";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
+import { ProductTour } from "@/components/product-tour";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
@@ -125,6 +126,7 @@ export function Home() {
           {!runId && (
             <nav className="hidden gap-8 text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground md:flex">
               <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
+              <a href="#how" className="transition-colors hover:text-foreground">How it works</a>
               <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
               <a href="#cost" className="transition-colors hover:text-foreground">Cost</a>
               <a href="#coverage" className="transition-colors hover:text-foreground">Coverage</a>
@@ -178,6 +180,8 @@ export function Home() {
             <div className="mt-10">
               <ExampleProof />
             </div>
+
+            <ProductTour />
 
             <Reveal delay={60}>
               <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">

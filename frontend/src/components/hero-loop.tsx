@@ -113,7 +113,7 @@ export function HeroLoop() {
   const finished = t >= END;
 
   return (
-    <div ref={ref} className="bg-muted/60 p-2 shadow-card sm:p-6 lg:p-10">
+    <div ref={ref} className="bg-muted/60 p-2 shadow-card select-none sm:p-6 lg:p-10">
       <p className="sr-only">
         A replay of a real proofpatch run on the Express demo app: it maps POST /login, Nexus Auto ranks the SQL
         injection, writes an exploit that leaks the admin user with HTTP 200, patches the query, and the same request
