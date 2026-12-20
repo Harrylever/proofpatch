@@ -22,8 +22,11 @@ Model spend for the saved runs in `gallery/`, summed from the per-call `usage.co
 | NestJS app | SQL injection on `POST /login` proven and fixed | 5 | 0.0046 |
 | FastAPI app | SQL injection on `POST /login` proven and fixed | 4 | 0.0052 |
 | Flask app | SQL injection on `POST /login` proven and fixed | 4 | 0.0051 |
+| Next.js app | shell injection on `GET /api/ping` proven and fixed | 6 | 0.0053 |
+| Django app | SQL injection on `GET /api/users/search/` proven and fixed | 6 | 0.0264 |
+| Laravel app | shell injection on `POST /api/ping` proven and fixed | 5 | 0.0060 |
 | OWASP NodeGoat | `eval` injection on `POST /contributions` proven and fixed | 15 | 0.065 |
-| OWASP NodeGoat, every finding tried | 2 of 2 in-scope flaws proven (`eval` and MongoDB `$where`), `eval` fixed | 28 | 0.15 |
+| OWASP NodeGoat, every finding tried | 2 of 2 in-scope flaws proven (`eval` and MongoDB `$where`), `eval` fixed; 5 paths tried, 4 exploits confirmed | 28 | 0.15 |
 
 A small app is audited, exploited and patched for under one US cent. The full NodeGoat benchmark run costs about 15 cents.
 
@@ -131,7 +134,7 @@ Start the worker first. The page reads it from `NEXT_PUBLIC_WORKER_URL` (default
 
 ### Saved demo runs
 
-`gallery/` holds six full runs recorded on a laptop with Docker: the demo app (SQL injection on `POST /login`), the NestJS app (SQL injection on `POST /login`, traced through controller → service → repository), the FastAPI app (SQL injection on `POST /login` through a Pydantic JSON body; run `20261218-183533-11c6`), the Flask app (SQL injection on `POST /login` through a JSON body; run `20261218-183608-1400`), OWASP NodeGoat (server-side JS injection via `eval` on `POST /contributions`), and the NodeGoat count (every exploitable finding tried: 2 of 2 in-scope flaws proven by marker — `eval` on `POST /contributions` and `$where` on `GET /allocations/:userId` — with the eval fixed). All were proven and fixed. Each folder keeps only what a replay needs (`events.jsonl`, `result.json`, `report.md`, `routing.jsonl`), so the public link can replay every step, model call, proof and diff without running anything. The gallery lists these first; the public worker lists only these, never other visitors' runs.
+`gallery/` holds nine full runs: the demo app (SQL injection on `POST /login`), the NestJS app (SQL injection on `POST /login`, traced through controller → service → repository), the FastAPI app (SQL injection on `POST /login` through a Pydantic JSON body; run `20261218-183533-11c6`), the Flask app (SQL injection on `POST /login` through a JSON body; run `20261218-183608-1400`), the Next.js app (shell injection on `GET /api/ping`; run `20261220-200536-c576`), the Django app (SQL injection on `GET /api/users/search/`; run `20261220-200656-493b`), the Laravel app (shell injection on `POST /api/ping`; run `20261220-200940-7374`), OWASP NodeGoat (server-side JS injection via `eval` on `POST /contributions`), and the NodeGoat count (every exploitable finding tried: 5 paths tried, 4 exploits confirmed by marker — `eval` on `POST /contributions`, `$where` and `find` on `GET /allocations/:userId`, `findOne` on `POST /signup` — with the eval patched and re-attacked; against NodeGoat's documented benchmark, 2 of 2 in-scope flaws proven). The first six were recorded on a laptop with Docker, the Next.js, Django and Laravel runs on the public worker's sandbox. Every framework run was proven and fixed. Each folder keeps only what a replay needs (`events.jsonl`, `result.json`, `report.md`, `routing.jsonl`), so the public link can replay every step, model call, proof and diff without running anything. The gallery lists these first; the public worker lists only these, never other visitors' runs.
 
 One run at a time. GitHub URLs may point at a folder: `https://github.com/<owner>/<repo>/tree/<branch>/<folder>`. Pasted code always runs in `reason` mode: map, triage and a proposed proof for the top lead, never executed, so its findings stay "found, not yet proven".
 
@@ -172,7 +175,7 @@ Targets run on an internal Docker network with no internet access and no ports p
 - Regression checks: `backend/tests/fixtures/safe_manifest.json` holds labelled safe / vulnerable / ambiguous fixtures for both mappers; `benchmarks.py` scores them (`score_manifest`) and carries manifests for the four targets (`TARGETS`, `score_static`). Every run records §14.1 metrics in `result.json` → `metrics` (phase wall-clock, mapper nodes/handlers/hops, model calls/retries/tokens, sandbox build/up time, budget exhaustion) and shows them in the report. `scripts/perf_baseline.py --check` runs in CI and fails when mapping time or candidate counts regress beyond the recorded tolerance on the targets (and NodeGoat/immich when checked out under `workdir/`).
 - TypeScript `paths` aliases other than baseUrl-style folder imports (`src/...`), Express middleware/auth context are not mapped yet (NestJS guards are; they are recorded, not evaluated). NestJS `RouterModule` prefixes and global guards (`APP_GUARD`, `useGlobalGuards`) are not mapped yet either; URI versioning, `@InjectRepository`, TypeORM query-builder fragments and Prisma raw-query APIs are (see above).
 - Public repos only; the patch is shown as a diff, not opened as a pull request.
-- Pasted code is never run, and on the public link neither is any repo except the prepared targets: their findings are "found, not yet proven". The public link also has the same file cap, a few runs an hour per visitor, a daily cap on sandbox runs, and keeps the Nexus key on the server.
+- Pasted code is never run. On the public link the prepared targets run on the worker's sandbox and any other public repo runs on a throwaway Railway sandbox (`REMOTE_SANDBOX=1`), or is reasoned about only when that is off: its findings are then "found, not yet proven". The public link also has the same file cap, a few runs an hour per visitor, a daily cap on sandbox runs, and keeps the Nexus key on the server.
 
 ## Repo layout
 

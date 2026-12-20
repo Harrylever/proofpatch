@@ -21,10 +21,13 @@ const EXAMPLES = [
 export function RunForm({
   health,
   busy,
+  offline = false,
   onStarted,
 }: {
   health: Health | null;
   busy: boolean;
+  /** The health check failed: say so, instead of "Connecting to the worker…" for ever. */
+  offline?: boolean;
   onStarted: (runId: string) => void;
 }) {
   const [tab, setTab] = useState<"repo" | "paste">("repo");
@@ -115,8 +118,10 @@ export function RunForm({
           </TabsContent>
 
           <div className="flex flex-col gap-4 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
-            <p className="flex-1 text-sm leading-relaxed text-muted-foreground sm:basis-80">
-              {health === null
+            <p className="flex-1 text-sm leading-relaxed text-muted-foreground sm:basis-80" aria-live="polite">
+              {offline
+                ? "The worker is offline right now, so a run can't start. Reload the page to check again."
+                : health === null
                 ? "Connecting to the worker…"
                 : tab === "paste"
                   ? "A snippet is not a runnable app, so pasted code is read and reasoned about but never run. Its findings stay found, not yet proven."

@@ -30,10 +30,15 @@ function money(usd: number): string {
   return `$${Number(usd.toPrecision(2))}`;
 }
 
+/** How many saved runs the page shows before the visitor asks for the rest. */
+const INITIAL_RUNS = 3;
+
 /** Saved runs from the laptop, with full sandbox proof, so the public page still shows the whole story. */
 export function Gallery({ onOpen }: { onOpen: (runId: string) => void }) {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [failed, setFailed] = useState(false);
+  // the gallery is long (one card per saved run); the first row shows, the rest sit behind the CTA
+  const [showAll, setShowAll] = useState(false);
 
   useEffect(() => {
     listRuns()
@@ -47,15 +52,35 @@ export function Gallery({ onOpen }: { onOpen: (runId: string) => void }) {
   if (failed || !runs) return null;
   const featured = runs.filter((r) => r.featured);
   const local = runs.filter((r) => !r.featured);
+  const collapsible = featured.length > INITIAL_RUNS;
+  const shown = collapsible && !showAll ? featured.slice(0, INITIAL_RUNS) : featured;
   return (
     <>
       <RunList
         id="saved"
         title="Saved runs"
         note="Full runs in the Docker sandbox. Open one to replay every step."
-        runs={featured}
+        runs={shown}
+        total={featured.length}
         onOpen={onOpen}
       />
+      {collapsible && (
+        <button
+          type="button"
+          onClick={() => setShowAll((v) => !v)}
+          aria-expanded={showAll}
+          aria-controls="saved-runs"
+          className="mt-4 flex w-full items-center justify-center gap-2 border border-border py-3.5 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {showAll ? "Show fewer runs" : `Show all ${featured.length} runs`}
+          <span
+            aria-hidden
+            className={cn("inline-block font-normal text-muted-foreground transition-transform", showAll && "rotate-180")}
+          >
+            ↓
+          </span>
+        </button>
+      )}
       <RunList id="gallery-local" title="Your earlier runs" runs={local} onOpen={onOpen} small />
     </>
   );
@@ -68,6 +93,7 @@ function RunList({
   runs,
   onOpen,
   small = false,
+  total,
 }: {
   id: string;
   title: string;
@@ -75,6 +101,8 @@ function RunList({
   runs: RunSummary[];
   onOpen: (runId: string) => void;
   small?: boolean;
+  /** The full count for the heading when only some runs are shown. */
+  total?: number;
 }) {
   if (runs.length === 0) return null;
   return (
@@ -88,12 +116,12 @@ function RunList({
           )}
         >
           {title}
-          <span className="ml-3 font-mono text-sm font-normal tracking-normal text-muted-foreground">{runs.length}</span>
+          <span className="ml-3 font-mono text-sm font-normal tracking-normal text-muted-foreground">{total ?? runs.length}</span>
         </h2>
         {note && <p className="max-w-[60ch] text-sm text-muted-foreground">{note}</p>}
       </div>
       {!small ? (
-        <ul className="grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
+        <ul id={`${id}-runs`} className="grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
           {runs.map((r) => (
             <li key={r.run_id} className="flex">
               <RunCard run={r} onOpen={onOpen} />

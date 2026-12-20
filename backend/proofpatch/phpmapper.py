@@ -492,6 +492,7 @@ def php_routes(sources: dict[str, bytes]) -> list[PhpRoute]:
 
 
 def map_php(sources: dict[str, bytes]) -> list:
+    from .ir import fingerprint_path
     from .mapper import Path_, Source
     repo = _Repo(sources)
     paths: list = []
@@ -522,7 +523,10 @@ def map_php(sources: dict[str, bytes]) -> list:
             continue
         snippet = _t(r.handler)
         for i, s in enumerate(_sinks(r.handler, r.handler_file, tainted, req_objs)):
-            paths.append(Path_(id=f"{r.method} {r.full}:{r.handler_file}:{s.line}:{i}", file=r.handler_file,
-                               route=r.full, method=r.method, handler_line=_line(r.handler), sources=sources,
-                               sink=s, route_file=r.rel, guards=list(r.guards), snippet=snippet, lang="php"))
+            p = Path_(id=f"{r.method} {r.full}:{r.handler_file}:{s.line}:{i}", file=r.handler_file,
+                      route=r.full, method=r.method, handler_line=_line(r.handler), sources=sources,
+                      sink=s, route_file=r.rel, guards=list(r.guards), snippet=snippet, lang="php")
+            # like the JS and Python mappers: the stable fingerprint the evidence contract expects
+            p.fingerprint = fingerprint_path(p.to_dict())
+            paths.append(p)
     return paths

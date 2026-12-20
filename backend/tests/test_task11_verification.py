@@ -471,3 +471,15 @@ def test_failure_kind_counts_only_attempts_that_reached_the_sandbox(tmp_path):
     nx2 = scripted_nexus(tmp_path, ["x", "y", "z", "w"])
     rec2 = prove(FINDING, _Boom(), nx2, TARGET, ["server.js"])
     assert rec2["failure_kind"] == "no_attempt_executed"
+
+
+def test_an_any_method_route_is_requested_by_a_get_normal_use_check():
+    """Django views without a method decorator map as ANY; a GET normal-use check to that route
+    is the affected route (the Django gallery run 20261220-200656-493b recorded it as not)."""
+    any_finding = {"method": "ANY", "route": "/api/users/search/"}
+    steps = [{"method": "GET", "path": "/api/users/search/?username=nonexistentuser123"}]
+    assert patch_mod._affected_route_steps(any_finding, steps) == [0]
+    # still bound to the route and to a method the route can answer
+    assert patch_mod._affected_route_steps(any_finding, [{"method": "GET", "path": "/api/ping/"}]) == []
+    # same path as the GET step, so only the method mismatch can reject it
+    assert patch_mod._affected_route_steps({"method": "POST", "route": "/api/users/search/"}, steps) == []

@@ -265,7 +265,10 @@ def migrate_result(result: dict) -> dict:
     findings = out.get("findings") or []
     for f in findings:
         p = f.get("path") or {}
-        p.setdefault("fingerprint", fingerprint_path(p))
+        # an empty string is as missing as an absent key: PHP-mapper runs saved before the
+        # fingerprint fix carry "" and are repaired here on read
+        if not p.get("fingerprint"):
+            p["fingerprint"] = fingerprint_path(p)
         p.setdefault("dependencies", [])
         p.setdefault("analysis_partial", False)
         p.setdefault("partial_reasons", [])
@@ -273,7 +276,8 @@ def migrate_result(result: dict) -> dict:
         is_proven = proven_id == p.get("id") and (ex.get("proven") or {}).get("proof") == "marker"
         p.setdefault("evidence_state", finding_state(p, tr, proven=is_proven,
                                                      patch=patch if is_proven else None))
-        f.setdefault("fingerprint", p["fingerprint"])
+        if not f.get("fingerprint"):
+            f["fingerprint"] = p["fingerprint"]
         f.setdefault("evidence_state", p["evidence_state"])
     out["verification"] = verification_summary(patch if proven_id else None)
     if "ir" not in out:

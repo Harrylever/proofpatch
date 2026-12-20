@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
+import { ClosingCta } from "@/components/closing";
 import { Cost } from "@/components/cost";
 import { HeroLoop } from "@/components/hero-loop";
 import { Coverage } from "@/components/coverage";
@@ -21,6 +22,7 @@ import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/st
 import { StepRail } from "@/components/step-rail";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TracePanel } from "@/components/trace-panel";
+import { TrustNote } from "@/components/trust";
 import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { useRun } from "@/lib/useRun";
@@ -175,8 +177,10 @@ export function Home() {
                 <br />
                 Different <CyclingWord className="text-fixed" />
               </h1>
-              <p className="text-lg text-muted-foreground">
-                Security review for small teams, for under a cent in model spend.
+              {/* the problem, in one line, before the demo shows the answer */}
+              <p className="max-w-[54ch] text-lg leading-relaxed text-muted-foreground">
+                A scanner hands you a list of maybes. proofpatch proves which findings are real, writes the fix, and
+                shows the same attack failing.
               </p>
             </section>
 
@@ -196,7 +200,8 @@ export function Home() {
 
             <Reveal delay={60}>
               <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
-                <RunForm health={workerDown ? null : health} busy={!!health?.busy} onStarted={open} />
+                <RunForm health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
+                <TrustNote health={health} offline={workerDown} />
               </div>
             </Reveal>
 
@@ -210,6 +215,11 @@ export function Home() {
 
             <Reveal delay={180}>
               <Coverage />
+            </Reveal>
+
+            {/* the closing call to action: the heading and the way in, on a hand-plotted plate */}
+            <Reveal delay={210}>
+              <ClosingCta />
             </Reveal>
           </>
         ) : (

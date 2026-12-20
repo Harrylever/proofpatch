@@ -10,8 +10,8 @@ import { cn } from "@/lib/utils";
 // CodeRabbit-style stat strip: the numbers that carry the story, no prose around them.
 const STATS: { value: string; label: string; ours?: boolean }[] = [
   { value: "<1¢", label: "model spend per run on a small app", ours: true },
-  { value: "2 / 2", label: "OWASP NodeGoat flaws proven (1 fixed)", ours: true },
-  { value: "28", label: "Nexus Auto calls for the full NodeGoat run" },
+  { value: "2 / 2", label: "OWASP NodeGoat benchmark flaws proven (1 fixed)", ours: true },
+  { value: "28", label: "Nexus Auto calls for the full NodeGoat run (US$0.15)" },
   { value: "7", label: "frameworks mapped, exploited and patched" },
 ];
 
@@ -54,6 +54,18 @@ export function Cost() {
           </li>
         ))}
       </ul>
+
+      {/* The benchmark counts NodeGoat's own documented flaws, not every finding the run proved;
+          say so here so "2 / 2" and the funnel's "4 exploited" read as the two different counts they are.
+          The scope is the one the saved run (18 Dec) was scored against: the current mapper also covers
+          SSRF and open redirect, which that run listed as not mapped yet. */}
+      <p className="m-0 max-w-[90ch] text-xs leading-relaxed text-muted-foreground">
+        NodeGoat benchmark, as scored when this run was recorded (18 Dec): the two documented flaws proofpatch mapped
+        then, eval on POST /contributions and $where on GET /allocations/:userId, both proven by marker; the eval was
+        patched and the same attack re-fired. The same run confirmed two more exploits (find on GET
+        /allocations/:userId, findOne on POST /signup). The current build also maps SSRF and open redirect;
+        NodeGoat&apos;s template-rendered XSS and its other non-mapped flaws stay outside the scope.
+      </p>
 
     </section>
   );
