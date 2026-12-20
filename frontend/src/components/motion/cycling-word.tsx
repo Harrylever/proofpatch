@@ -120,8 +120,10 @@ export function CyclingWord({ className }: { className?: string }) {
   }, [isFinal]);
 
   // Only while words are cycling is the visible word decoration with an sr-only stand-in for the
-  // final word. Before the cycle starts and once it settles on the final word, the visible word
-  // is the only copy in the DOM, so the headline's text reads "ending." once, not twice.
+  // final word. While pending it is hidden with opacity (see .cw-pending), so it stays in the
+  // accessibility tree and no stand-in is needed; once the cycle settles on the final word, the
+  // visible word is exposed again. Either way the visible word is the only copy in the DOM, so
+  // the headline's text reads "ending." once, not twice.
   const cycling = !pending && !isFinal;
 
   return (

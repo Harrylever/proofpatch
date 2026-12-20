@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 // CodeRabbit-style stat strip: the numbers that carry the story, no prose around them.
 const STATS: { value: string; label: string; ours?: boolean }[] = [
   { value: "<1¢", label: "model spend per run on a small app", ours: true },
-  { value: "2 / 2", label: "documented OWASP NodeGoat benchmark flaws proven (+2 bonus exploits, 1 fixed)", ours: true },
+  { value: "2 / 2", label: "mapped OWASP NodeGoat benchmark flaws proven (+2 bonus exploits, 1 fixed)", ours: true },
   { value: "28", label: "model calls for the full NodeGoat run (US$0.15)" },
   { value: "7", label: "frameworks mapped, exploited and patched" },
 ];
