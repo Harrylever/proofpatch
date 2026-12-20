@@ -177,6 +177,35 @@ def test_try_handlers_are_scanned_before_else(tmp_path):
     assert python_entry(tmp_path, "fastapi") == ("main", "app")
 
 
+def test_chained_assignment_to_the_app_is_found(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\n"
+        "application = \\\n"
+        "app = Flask(__name__)\n")
+    assert python_entry(tmp_path, "flask") == ("app", "app")
+
+
+def test_main_guard_with_an_identifier_named_main_is_not_skipped(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "__main__ = __name__\n"
+        "if __name__ == __main__:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_elif_false_body_is_skipped_but_later_alternatives_are_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if False:\n"
+        "    app = FastAPI()\n"
+        "elif False:\n"
+        "    other = FastAPI()\n"
+        "else:\n"
+        "    server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
 def test_detect_spec_js_default_is_unchanged(tmp_path):
     (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
     (tmp_path / "server.js").write_text("app.listen(3100)")

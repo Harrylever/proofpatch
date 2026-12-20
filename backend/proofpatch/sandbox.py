@@ -343,13 +343,22 @@ def _py_is_ctor(node: Node, framework: str) -> bool:
 
 
 def _py_bound_name(stmt: Node, framework: str) -> str | None:
-    """Variable bound by `name = FastAPI()` or `name: FastAPI = FastAPI()`, else None."""
+    """Variable bound by `name = FastAPI()`, `name: FastAPI = FastAPI()` or a chained
+    `other = name = FastAPI()`, else None. The innermost target is the name that is started."""
     if stmt.type != "assignment":
         return None
-    left, right = stmt.child_by_field_name("left"), stmt.child_by_field_name("right")
-    if left is not None and left.type == "identifier" and right is not None and _py_is_ctor(right, framework):
-        return _py_text(left)
-    return None
+    right, inner = stmt.child_by_field_name("right"), None
+    while right is not None and right.type == "assignment":
+        left = right.child_by_field_name("left")
+        if left is not None and left.type == "identifier":
+            inner = _py_text(left)
+        right = right.child_by_field_name("right")
+    if right is None or not _py_is_ctor(right, framework):
+        return None
+    if inner is not None:
+        return inner
+    left = stmt.child_by_field_name("left")
+    return _py_text(left) if left is not None and left.type == "identifier" else None
 
 
 def _py_if_runs_on_import(cond: Node) -> bool:
@@ -360,9 +369,16 @@ def _py_if_runs_on_import(cond: Node) -> bool:
         parts = list(cond.named_children)
         ops = cond.child_by_field_name("operators")
         if len(parts) == 2 and ops is not None and _py_text(ops) == "==":
-            a, b = _py_text(parts[0]).strip(), _py_text(parts[1]).strip()
-            return not ((a == "__name__" and b.strip("'\"").strip() == "__main__")
-                        or (b == "__name__" and a.strip("'\"").strip() == "__main__"))
+            a, b = parts
+
+            def is_name(n: Node) -> bool:
+                return n.type == "identifier" and _py_text(n) == "__name__"
+
+            def is_main_string(n: Node) -> bool:
+                return n.type == "string" and any(
+                    c.type == "string_content" and _py_text(c) == "__main__" for c in n.named_children)
+
+            return not ((is_name(a) and is_main_string(b)) or (is_name(b) and is_main_string(a)))
     return True
 
 
@@ -389,6 +405,10 @@ def _py_module_scope(root: Node, framework: str) -> str | None:
                 kids = [c for c in child.named_children if c.type in {"elif_clause", "else_clause"}]
                 stack.extend(reversed(kids))
                 continue
+        if child.type == "elif_clause":
+            cond = child.child_by_field_name("condition")
+            if cond is not None and not _py_if_runs_on_import(cond):
+                continue  # its body is skipped on import; later elif/else siblings are separate nodes
         stack.extend(reversed(child.named_children))
     return None
 
