@@ -1,6 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import { usePlayOnView } from "@/components/motion/use-play-on-view";
+import { strandPath, useStrands } from "@/components/motion/use-strands";
 import { cn } from "@/lib/utils";
 
 /** The 13 scored paths from a real full run on OWASP/NodeGoat, strongest first. */
@@ -20,9 +22,17 @@ const PATHS: { route: string; via: string; score: number }[] = [
   { route: "POST /benefits", via: "find", score: 0 },
 ];
 
-const ROW = 30; // px per row; the curves start at each row's centre
+// Only the top paths get a written row; the weak ones stay as faint curves,
+// so the eye lands on the curves and the one proven path, not on thirteen lines of text.
+const SHOWN = 7;
+const REST = PATHS.slice(SHOWN);
+const REST_RANGE = `${Math.min(...REST.map((p) => p.score))}–${Math.max(...REST.map((p) => p.score))}`;
+
+const ROW = 36; // px per row; the curves start at each row's centre
 const HEIGHT = PATHS.length * ROW;
 const MID = HEIGHT / 2;
+const W = 400; // svg viewBox width
+const STRANDS = PATHS.map((_, i) => ({ y: i * ROW + ROW / 2 }));
 
 /** Strong leads (scored 5+) stay half-lit; weak ones fade back first. */
 const strong = (score: number) => score >= 5;
@@ -47,6 +57,14 @@ const vars = (d: number, d2?: number) =>
 export function PathFunnel() {
   const root = usePlayOnView<HTMLElement>();
   const top = PATHS[0];
+  const { svg, paths } = useStrands({ strands: STRANDS, mid: MID, width: W, height: HEIGHT, row: ROW });
+  // the weak leads open from their summary line; clicking any of them folds them back
+  const [expanded, setExpanded] = useState(false);
+  const [hovered, setHovered] = useState<number | null>(null);
+  const collapse = () => {
+    setExpanded(false);
+    setHovered(null);
+  };
 
   return (
     <section ref={root} aria-labelledby="funnel-title" className="mt-28 flex flex-col gap-7">
@@ -59,15 +77,22 @@ export function PathFunnel() {
           {/* non-breaking spaces keep each count with its word: never "1 / exploited" */}
           13{"\u00a0"}paths scored. 1{"\u00a0"}exploited. <span className="text-fixed">1{"\u00a0"}fixed.</span>
         </h2>
-        <p className="text-base leading-[1.55] text-muted-foreground">
-          Every route where user input reaches a risky call gets a score. The strongest leads are attacked in a sandbox,
-          and only what is exploited becomes a finding. The rest stay leads.
-        </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-6 bg-card p-5 shadow-card sm:p-7">
-        <ol aria-label="Scored paths" className="m-0 w-full max-w-[360px] min-w-0 flex-[1_1_300px] list-none p-0">
-          {PATHS.map((p, i) => {
+      {/* items-start: the list rows and the curve starts share the same 36px pitch, so row i lines
+          up with curve i only if both columns begin at the top of the card */}
+      <div className="flex flex-wrap items-start gap-6 bg-card p-5 shadow-card sm:p-7">
+        <ol
+          aria-label="Scored paths"
+          className="relative m-0 w-full max-w-[340px] min-w-0 flex-[1_1_260px] list-none p-0 sm:[height:var(--rows-h)]"
+          style={
+            {
+              "--rows-h": `${HEIGHT}px`,
+              "--band-top": `${(SHOWN + REST.length / 2) * ROW}px`,
+            } as React.CSSProperties
+          }
+        >
+          {PATHS.slice(0, SHOWN).map((p, i) => {
             const { d, d2 } = timing(i);
             const proven = i === 0;
             return (
@@ -79,6 +104,9 @@ export function PathFunnel() {
                   proven || strong(p.score) ? "text-foreground" : "text-muted-foreground",
                 )}
                 style={{ height: ROW, ...vars(d, d2) }}
+                // hovering any row lights up its strand; only the six weak rows are clickable
+                onMouseEnter={() => setHovered(i)}
+                onMouseLeave={() => setHovered(null)}
               >
                 <span className={cn("truncate", proven && "pv-heal font-bold text-fixed")} style={proven ? vars(d, d2) : undefined}>
                   {p.route}{" "}
@@ -91,37 +119,95 @@ export function PathFunnel() {
               </li>
             );
           })}
+          {expanded ? (
+            REST.map((p, k) => {
+              const i = SHOWN + k;
+              return (
+                <li key={`${p.route}-${p.via}`} style={{ height: ROW }}>
+                  <button
+                    type="button"
+                    onClick={collapse}
+                    onMouseEnter={() => setHovered(i)}
+                    onMouseLeave={() => setHovered(null)}
+                    onFocus={() => setHovered(i)}
+                    onBlur={() => setHovered(null)}
+                    aria-label={`${p.route} via ${p.via}, ${p.score}/10. Hide the weak leads`}
+                    className={cn(
+                      "flex h-full w-full cursor-pointer items-center justify-between gap-3 text-left font-mono text-xs transition-colors",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                      "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1",
+                      hovered === i ? "text-foreground" : "text-muted-foreground",
+                    )}
+                    style={{ animationDelay: `${k * 40}ms`, animationFillMode: "both" }}
+                  >
+                    <span className="truncate">
+                      {p.route} <span className={hovered === i ? "text-foreground/70" : "opacity-70"}>via {p.via}</span>
+                    </span>
+                    <span className="tabular-nums">{p.score}/10</span>
+                  </button>
+                </li>
+              );
+            })
+          ) : (
+            /* Sits in the middle of the faint-curve band instead of leaving the space under the
+               rows empty. Below sm the curves are hidden, so it falls back into the normal flow. */
+            <li
+              className="pv-row text-xs text-muted-foreground sm:absolute sm:inset-x-0 sm:-translate-y-1/2 sm:[top:var(--band-top)]"
+              style={{ height: ROW, ...vars(0.4, 2.2) }}
+            >
+              <button
+                type="button"
+                onClick={() => setExpanded(true)}
+                aria-expanded={false}
+                className="group flex h-full w-full cursor-pointer items-center gap-2 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <span aria-hidden className="h-px flex-1 bg-border transition-colors group-hover:bg-foreground/30" />
+                <span className="shrink-0">
+                  + {REST.length} weak leads, scored {REST_RANGE}
+                </span>
+                <span aria-hidden className="h-px flex-1 bg-border transition-colors group-hover:bg-foreground/30" />
+              </button>
+            </li>
+          )}
         </ol>
 
+        {/* the strands are elastic: hover leans them, press and drag pulls one, let go and they wobble home */}
         <svg
+          ref={svg}
           aria-hidden
-          viewBox={`0 0 400 ${HEIGHT}`}
+          viewBox={`0 0 ${W} ${HEIGHT}`}
           preserveAspectRatio="none"
-          className="hidden min-w-[160px] flex-[1_1_200px] sm:block"
+          className="hidden min-w-[220px] flex-[1_1_320px] cursor-grab touch-pan-y select-none sm:block"
           style={{ height: HEIGHT }}
         >
           {PATHS.map((p, i) => {
             const { d, d2 } = timing(i);
-            const y = i * ROW + ROW / 2;
             const proven = i === 0;
             return (
               <path
                 key={i}
+                ref={(el) => {
+                  paths.current[i] = el;
+                }}
                 className={proven ? "pv-proven" : "pv-path"}
                 pathLength={100}
-                d={`M0 ${y} C 160 ${y}, 240 ${MID}, 400 ${MID}`}
+                d={strandPath(STRANDS[i].y, MID, W)}
                 fill="none"
                 stroke={proven ? "var(--yes)" : "var(--foreground)"}
-                strokeWidth={proven ? 2.5 : 1}
+                strokeWidth={proven ? 3 : hovered === i ? 2 : 1.25}
                 strokeDasharray={100}
                 vectorEffect="non-scaling-stroke"
-                style={{ ...vars(0.2 + d, d2), opacity: proven ? 1 : strong(p.score) ? 0.6 : 0.15 }}
+                style={{
+                  ...vars(0.2 + d, d2),
+                  // a hovered weak lead goes dark with its row; open weak leads read a little stronger
+                  opacity: proven ? 1 : hovered === i ? 0.95 : strong(p.score) ? 0.6 : expanded && i >= SHOWN ? 0.3 : 0.15,
+                }}
               />
             );
           })}
         </svg>
 
-        <div className="flex w-full max-w-[320px] flex-[1_1_260px] flex-col gap-3.5 bg-background p-5 shadow-popover">
+        <div className="flex w-full max-w-[320px] flex-[1_1_260px] flex-col gap-3.5 self-center bg-background p-5 shadow-popover">
           <div className="flex flex-col gap-1">
             <span className="font-mono text-sm font-bold">{top.route}</span>
             <span className="text-[13px] text-muted-foreground">Server-side code injection (eval) · {top.score}/10</span>

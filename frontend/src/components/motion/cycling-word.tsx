@@ -3,7 +3,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 
-const HOLD_MS = 2600;
+const HOLD_MS = 1500;
 /** Safety net only: if the final word's animationend never fires (e.g. the browser
  *  disables animations), the wait still resolves this long after that word commits. */
 const FALLBACK_MS = 2500;
@@ -36,6 +36,30 @@ function settle() {
 export function whenCycleDone(): Promise<void> {
   if (done || step < 0) return Promise.resolve();
   return new Promise((resolve) => waiters.push(resolve));
+}
+
+/**
+ * Like whenCycleDone, but only waits while the hero word is on screen: if it is out of
+ * view now, or scrolls out while waiting, this resolves at once, since nobody is watching
+ * the two motions compete.
+ */
+export function whenCycleDoneIfVisible(): Promise<void> {
+  const word = document.querySelector("[data-cycling-word]");
+  if (!word || typeof IntersectionObserver === "undefined") return whenCycleDone();
+  return new Promise((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      io.disconnect();
+      resolve();
+    };
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) finish();
+    });
+    io.observe(word);
+    whenCycleDone().then(finish);
+  });
 }
 
 /** The final word's last letter finished its entrance (see CyclingWord). */
@@ -97,7 +121,11 @@ export function CyclingWord({ className }: { className?: string }) {
 
   return (
     <>
-      <span aria-hidden className={cn("inline-block whitespace-nowrap", pending && "cw-pending", className)}>
+      <span
+        aria-hidden
+        data-cycling-word
+        className={cn("inline-block whitespace-nowrap", pending && "cw-pending", className)}
+      >
         {/* the key remounts the letters, so each new word replays its entrance */}
         <span key={index}>
           {[...WORDS[index]].map((ch, i) => (
