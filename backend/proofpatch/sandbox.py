@@ -6,7 +6,6 @@ caps, read-only root filesystems with tmpfs scratch, all capabilities dropped, n
 privileges, pid limits, and a hard timeout on every probe. The source copy, not the user's
 checkout, is what gets built, so the patch step can edit it freely.
 """
-import ast
 import fnmatch
 import json
 import os
@@ -19,6 +18,9 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import tree_sitter_python as tspy
+from tree_sitter import Language, Node, Parser
 
 PROBE_IMG = "node:22-slim"
 HARDEN = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256"]
@@ -217,6 +219,9 @@ PY_ENTRY_NAMES = ("main.py", "app.py", "server.py", "api.py", "asgi.py", "wsgi.p
 PY_DEFAULT_PORT = {"fastapi": 8000, "flask": 5000, "django": 8000}
 _PY_FW_RE = {fw: re.compile(rf"(^|[\s\"'\[,]){fw}([\s=<>~!\[;,\"']|$)", re.I) for fw in PY_FRAMEWORK_NAMES}
 _PY_APP_CTOR = {"fastapi": "FastAPI", "flask": "Flask"}
+_PY_PARSER = Parser(Language(tspy.language()))
+# statements whose bodies do not run when the module is imported
+_PY_NOT_IMPORT_SCOPE = {"function_definition", "class_definition", "decorated_definition", "lambda"}
 _PY_IMPORT_RE = {
     "fastapi": re.compile(r"^\s*(?:from fastapi import|import fastapi)", re.M),
     "flask": re.compile(r"^\s*(?:from flask import|import flask)", re.M),
@@ -311,67 +316,120 @@ def _manifest_app_dir(root: Path) -> Path | None:
     return None
 
 
-def _py_parse(source: str) -> ast.AST | None:
-    try:
-        return ast.parse(source)
-    except (SyntaxError, ValueError):
+def _py_parse(source: str) -> Node:
+    """Tree-sitter parse: independent of the host Python grammar (a 3.11 worker still reads
+    PEP 695 `type` statements) and of Python recursion limits."""
+    return _PY_PARSER.parse(source.encode("utf-8", "replace")).root_node
+
+
+def _py_text(node: Node) -> str:
+    return (node.text or b"").decode("utf-8", "replace")
+
+
+def _py_is_ctor(node: Node, framework: str) -> bool:
+    """True for `FastAPI(...)` / `fastapi.FastAPI(...)` (and Flask) — the framework's own class."""
+    if node.type != "call":
+        return False
+    fn = node.child_by_field_name("function")
+    if fn is None:
+        return False
+    if fn.type == "identifier":
+        return _py_text(fn) == _PY_APP_CTOR[framework]
+    if fn.type == "attribute":
+        obj, attr = fn.child_by_field_name("object"), fn.child_by_field_name("attribute")
+        return (obj is not None and obj.type == "identifier" and _py_text(obj) == framework
+                and attr is not None and _py_text(attr) == _PY_APP_CTOR[framework])
+    return False
+
+
+def _py_bound_name(stmt: Node, framework: str) -> str | None:
+    """Variable bound by `name = FastAPI()` or `name: FastAPI = FastAPI()`, else None."""
+    if stmt.type != "assignment":
         return None
+    left, right = stmt.child_by_field_name("left"), stmt.child_by_field_name("right")
+    if left is not None and left.type == "identifier" and right is not None and _py_is_ctor(right, framework):
+        return _py_text(left)
+    return None
 
 
-def _py_app_binding(tree: ast.AST, framework: str) -> tuple[str | None, bool]:
-    """(variable name, factory) for the first FastAPI()/Flask() call in `tree`.
+def _py_if_runs_on_import(cond: Node) -> bool:
+    """False for `if __name__ == "__main__":` and constant-falsy tests (the body is skipped on import)."""
+    if _py_text(cond).strip() in {"False", "None", "0"}:
+        return False
+    if cond.type == "comparison_operator":
+        parts = list(cond.named_children)
+        ops = cond.child_by_field_name("operators")
+        if len(parts) == 2 and ops is not None and _py_text(ops) == "==":
+            a, b = _py_text(parts[0]).strip(), _py_text(parts[1]).strip()
+            return not ((a == "__name__" and b.strip("'\"").strip() == "__main__")
+                        or (b == "__name__" and a.strip("'\"").strip() == "__main__"))
+    return True
+
+
+def _py_module_scope(root: Node, framework: str) -> str | None:
+    """First module-scope binding of a FastAPI()/Flask() instance, in source order.
+
+    Descends into compound statements whose bodies run at import (`if`/`try`/`with`/`for`/
+    `while`/`match`), in source order (so a `try` handler comes before its `else`), skipping
+    function and class bodies and `if` bodies that cannot run on import."""
+    stack = list(reversed(root.named_children))
+    while stack:
+        child = stack.pop()
+        if child.type in _PY_NOT_IMPORT_SCOPE:
+            continue
+        if child.type == "expression_statement":
+            for st in child.named_children:
+                name = _py_bound_name(st, framework)
+                if name:
+                    return name
+            continue
+        if child.type == "if_statement":
+            cond = child.child_by_field_name("condition")
+            if cond is not None and not _py_if_runs_on_import(cond):
+                kids = [c for c in child.named_children if c.type in {"elif_clause", "else_clause"}]
+                stack.extend(reversed(kids))
+                continue
+        stack.extend(reversed(child.named_children))
+    return None
+
+
+def _py_contains_ctor(node: Node, framework: str) -> bool:
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if _py_is_ctor(n, framework):
+            return True
+        stack.extend(n.named_children)
+    return False
+
+
+def _py_app_binding(root: Node, framework: str) -> tuple[str | None, bool]:
+    """(variable name, factory) for the first FastAPI()/Flask() call in `root`.
 
     Only a binding that exists when the module is imported counts as the variable to start
-    (`app = FastAPI()`, `app: FastAPI = FastAPI()`, also inside a top-level `if`/`try`/`with`
-    block, whose body runs at import). A call inside a function body — an app factory — is
-    reported only as `factory=True`: it does not exist at import time, so `module:name` would
-    fail to start. The variable name is None when only a factory exists."""
-    want = _PY_APP_CTOR[framework]
-
-    def is_ctor(node: ast.AST | None) -> bool:
-        if not isinstance(node, ast.Call):
-            return False
-        fn = node.func
-        return (isinstance(fn, ast.Name) and fn.id == want) or (
-            isinstance(fn, ast.Attribute) and fn.attr == want)
-
-    def bound_name(stmt: ast.stmt) -> str | None:
-        if isinstance(stmt, ast.Assign) and is_ctor(stmt.value):
-            return next((t.id for t in stmt.targets if isinstance(t, ast.Name)), None)
-        if isinstance(stmt, ast.AnnAssign) and stmt.value is not None and is_ctor(stmt.value):
-            return stmt.target.id if isinstance(stmt.target, ast.Name) else None
-        return None
-
-    def module_scope(stmts: list[ast.stmt]) -> str | None:
-        for st in stmts:
-            name = bound_name(st)
-            if name:
-                return name
-            if isinstance(st, (ast.If, ast.Try, ast.With, ast.AsyncWith)):
-                for attr in ("body", "orelse", "finalbody"):
-                    name = module_scope(getattr(st, attr, None) or [])
-                    if name:
-                        return name
-                for h in getattr(st, "handlers", None) or []:
-                    name = module_scope(h.body)
-                    if name:
-                        return name
-        return None
-
-    name = module_scope(tree.body)
+    (`app = FastAPI()`, `app: FastAPI = FastAPI()`, also inside a top-level `if`/`try`/`with`/
+    `for`/`while`/`match` block, whose body runs at import — but not inside an
+    `if __name__ == "__main__":` or `if False:` body). A call inside a function body — an app
+    factory — is reported only as `factory=True`: it does not exist at import time, so
+    `module:name` would fail to start. The variable name is None when only a factory exists."""
+    name = _py_module_scope(root, framework)
     if name:
         return name, False
-    factory = any(is_ctor(n) for fn in ast.walk(tree)
-                  if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-                  for n in ast.walk(fn))
-    return None, factory
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.type in {"function_definition", "lambda"}:
+            if _py_contains_ctor(n, framework):
+                return None, True
+            continue
+        stack.extend(n.named_children)
+    return None, False
 
 
 def _py_factory_only(root: Path, framework: str) -> bool:
     """True when the framework app is created only inside a function (an app factory)."""
     for f in _py_files(root):
-        tree = _py_parse(_read(f))
-        if tree is not None and _py_app_binding(tree, framework)[1]:
+        if _py_app_binding(_py_parse(_read(f)), framework)[1]:
             return True
     return False
 
@@ -388,11 +446,7 @@ def _no_python_app(root: Path, framework: str) -> SandboxError:
 
 def _py_entry_file(root: Path, framework: str) -> Path | None:
     app_dir = _manifest_app_dir(root) or root
-    hits = []
-    for f in _py_files(root):
-        tree = _py_parse(_read(f))
-        if tree is not None and _py_app_binding(tree, framework)[0] is not None:
-            hits.append(f)
+    hits = [f for f in _py_files(root) if _py_app_binding(_py_parse(_read(f)), framework)[0] is not None]
     if not hits:
         return None
 
@@ -432,8 +486,7 @@ def python_entry(root: Path, framework: str) -> tuple[str, str] | None:
     f = _py_entry_file(root, framework)
     if f is None:
         return None
-    tree = _py_parse(_read(f))
-    var = _py_app_binding(tree, framework)[0] if tree is not None else None
+    var = _py_app_binding(_py_parse(_read(f)), framework)[0]
     if var is None:
         return None
     app_dir = python_app_dir(root)

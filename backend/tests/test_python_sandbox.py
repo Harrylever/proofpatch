@@ -113,6 +113,70 @@ def test_annotated_module_level_app_still_starts(tmp_path):
     assert python_entry(tmp_path, "fastapi") == ("main", "app")
 
 
+def test_deeply_nested_expression_in_an_unrelated_file_does_not_abort_discovery(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "helpers.py").write_text("value = " + "+".join(["1"] * 20000) + "\n")
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+
+
+def test_pep695_type_statement_does_not_hide_the_app(tmp_path):
+    # parsed by tree-sitter, so the host Python grammar (3.11 worker, 3.12+ syntax) does not matter
+    (tmp_path / "main.py").write_text("type Route = str\n" + FASTAPI_MAIN)
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+
+
+def test_other_library_flask_call_is_not_an_entry(tmp_path):
+    (tmp_path / "requirements.txt").write_text("flask\n")
+    (tmp_path / "app.py").write_text("import other_lib\napp = other_lib.Flask(__name__)\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("from flask import Flask\napp = Flask(__name__)\n")
+    assert python_entry(tmp_path, "flask") == ("src.main", "app")
+
+
+def test_module_level_app_inside_a_loop_still_starts(tmp_path):
+    (tmp_path / "app.py").write_text("from fastapi import FastAPI\nfor _ in (0,): app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_module_level_app_inside_a_match_case_still_starts(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "match 1:\n"
+        "    case 1:\n"
+        "        app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_main_guard_binding_is_not_started(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if __name__ == '__main__':\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") is None
+
+
+def test_if_false_binding_is_skipped_but_its_else_is_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if False:\n"
+        "    app = FastAPI()\n"
+        "else:\n"
+        "    server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_try_handlers_are_scanned_before_else(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "try:\n"
+        "    import optional_extension\n"
+        "except ImportError:\n"
+        "    app = FastAPI()\n"
+        "else:\n"
+        "    alternate = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+
+
 def test_detect_spec_js_default_is_unchanged(tmp_path):
     (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
     (tmp_path / "server.js").write_text("app.listen(3100)")
