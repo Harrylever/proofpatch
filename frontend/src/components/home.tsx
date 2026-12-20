@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
+import { ClosingCta } from "@/components/closing";
 import { Cost } from "@/components/cost";
 import { HeroLoop } from "@/components/hero-loop";
 import { Coverage } from "@/components/coverage";
@@ -28,7 +29,7 @@ import { useRun } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { GithubIcon } from "@hugeicons/core-free-icons";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 
 const DEMO_URL = "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest";
 
@@ -216,23 +217,9 @@ export function Home() {
               <Coverage />
             </Reveal>
 
-            {/* the closing call to action: back to the run form, nothing louder than the demo */}
+            {/* the closing call to action: the heading and the way in, on a hand-plotted plate */}
             <Reveal delay={210}>
-              <section aria-labelledby="closing-title" className="mt-24 flex flex-col items-start gap-4 border-t border-border pt-10 sm:flex-row sm:items-end sm:justify-between">
-                <div className="flex flex-col gap-2">
-                  <h2 id="closing-title" className="font-heading text-3xl font-black tracking-[-0.03em] sm:text-4xl">
-                    Have a repo in mind?
-                  </h2>
-                  <p className="max-w-[54ch] text-sm leading-relaxed text-muted-foreground">
-                    Point proofpatch at a public GitHub repo, or start with one of the demo apps, and see what it can
-                    prove.
-                  </p>
-                </div>
-                <a href="#run" className={buttonVariants({ size: "lg", className: "shrink-0" })}>
-                  Run a proof
-                  <span aria-hidden className="ml-1 font-normal">↗</span>
-                </a>
-              </section>
+              <ClosingCta />
             </Reveal>
           </>
         ) : (
