@@ -4,7 +4,7 @@ ENV COMPOSER_ALLOW_SUPERUSER=1 HOME=/tmp
 RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY composer.json ./
-RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts
+RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts --no-autoloader
 COPY . .
 RUN composer dump-autoload --optimize --no-interaction
 USER 65534:65534

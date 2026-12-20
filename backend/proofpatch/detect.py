@@ -61,6 +61,8 @@ SOURCE_HINTS = [  # no manifest at all: what the source imports
     (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full"),
     (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full"),
     (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full"),
+    (re.compile(r"Illuminate\\|laravel/framework|Route::"), "Laravel", "PHP", "full"),
+    (re.compile(r"^<\?php", re.MULTILINE), "Other PHP", "PHP", "none"),
 ]
 NO_FRAMEWORK = "no server framework found"
 SUPPORTED_TEXT = ("proofpatch maps Express, NestJS, Next.js, FastAPI, Flask, Django and Laravel "
@@ -151,7 +153,8 @@ def detect(root: Path) -> dict:
                          "support": support}
     if not apps:  # no manifest: look at what the source imports
         for pattern, framework, language, support in SOURCE_HINTS:
-            for f in list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]:
+            for f in (list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]
+                      + list(root.rglob("*.php"))[:300]):
                 if any(part in SKIP for part in f.relative_to(root).parts):
                     continue
                 try:

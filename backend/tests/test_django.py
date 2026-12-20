@@ -159,3 +159,16 @@ def test_django_review_fixes_routes_and_inputs():
     assert ("GET", "/api/q/", "shell", True) in got         # decorated method + self.request
     assert ("GET", "/api/v/items/", "sql", True) in got     # aliased router import; extra(select=...)
     assert ("ANY", "/tenant/<slug:tenant>/run/", "shell", True) in got  # parent path parameter is input
+
+
+def test_unresolved_django_pattern_is_reported_with_low_confidence():
+    files = {
+        "proj/urls.py": b"from django.urls import path\nfrom . import views\n"
+                        b"urlpatterns = [path(PREFIX + 'x/', views.detail)]\n",
+        "proj/views.py": b"import os\nfrom django.http import HttpResponse\n"
+                         b"def detail(request):\n    return HttpResponse(os.system(request.GET.get('q')))\n",
+    }
+    paths = map_python(files)
+    assert paths and "<dynamic>" in paths[0].route
+    assert paths[0].discovery_confidence == "low"
+    assert "dynamic route path (not a literal)" in paths[0].unresolved

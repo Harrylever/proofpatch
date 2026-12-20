@@ -1404,15 +1404,40 @@ def _matcher_regex(matcher: str) -> re.Pattern | None:
         return None
 
 
+def _regex_is_bounded(pattern: str) -> bool:
+    """Conservative check before evaluating a pattern copied from repository source: no
+    backreferences, no nested quantifiers (the catastrophic-backtracking shape), and a length cap.
+    Returns False for anything the matcher should not evaluate."""
+    if len(pattern) > 200 or re.search(r"\\[1-9]", pattern):
+        return False
+    # a quantified group whose body itself contains a quantifier: `(a+)+`, `(.*)*`, `(x|y+)+`
+    for m in re.finditer(r"\((?:\?:|\?=|\?!|\?<=|\?<!|\?>)?", pattern):
+        depth, i = 1, m.end()
+        while i < len(pattern) and depth:
+            if pattern[i] == "\\":
+                i += 2
+                continue
+            depth += {"(": 1, ")": -1}.get(pattern[i], 0)
+            i += 1
+        if depth:
+            return False
+        body = pattern[m.end():i - 1]
+        if i < len(pattern) and pattern[i] in "*+?{" and re.search(r"(?<!\\)[*+?{]", body):
+            return False
+    return True
+
+
 def _matcher_matches(matcher: str, path: str) -> bool | None:
     """Does this Next.js middleware matcher cover the route path? `/` is the home page only,
     `/admin/:path*` its subtree, and `/((?!api|_next).*)` everything except what it excludes.
-    None when the matcher is not understood."""
+    None when the matcher is not understood or is not safe to evaluate."""
     rx = _matcher_regex(matcher)
-    if rx is None:
+    # check the matcher as written in the repo, not the generated regex: the generated pattern
+    # contains our own (safe) quantified groups such as `(?:/[^/]+)*`
+    if rx is None or not _regex_is_bounded(matcher):
         return None
     # a sample URL for the route: `:id` and `*slug` placeholders become one plain segment
-    sample = re.sub(r"[:*][A-Za-z_][A-Za-z0-9_]*", "x", path)
+    sample = re.sub(r"[:*][A-Za-z_][A-Za-z0-9_]*", "x", path)[:200]
     return rx.fullmatch(sample) is not None
 
 

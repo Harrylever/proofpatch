@@ -16,6 +16,7 @@ function shortSkipNote(note: string): string {
   if (/not supported yet/.test(note)) return "Not supported yet";
   if (/no candidate path/.test(note)) return "Nothing to prove";
   if (/sandbox build failed/.test(note)) return "Sandbox build failed";
+  if (/Server Actions have no URL/.test(note)) return "Server Actions: no URL";
   if (/stay "found, not yet proven"|no sandbox in this mode/.test(note)) return "No sandbox here";
   if (/nothing was proven/.test(note)) return "Nothing was proven";
   if (/not requested/.test(note)) return "Not requested";

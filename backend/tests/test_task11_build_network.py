@@ -358,7 +358,8 @@ def test_laravel_target_dockerfile_splits_with_composer_scripts_disabled():
     deps, app = split_dockerfile_for_deps(df, DEPS_PLACEHOLDER, TARGETS / "vuln-laravel")
     assert "COPY --from=composer:2 /usr/bin/composer" in deps  # external image, not repository source
     assert "COPY composer.json ./" in deps and "COPY . ." not in deps
-    assert "composer install" in deps and "--no-scripts" in deps  # root composer scripts never run with network
+    assert "composer install" in deps and "--no-scripts" in deps and "--no-autoloader" in deps
+    # the autoloader is generated from the copied source by dump-autoload in the app stage
     assert "apt-get install" in deps and "rm -rf /var/lib/apt/lists/*" in deps
     assert app.startswith(f"FROM {DEPS_PLACEHOLDER}") and "COPY . ." in app
     assert "composer dump-autoload" in app and "composer install" not in app

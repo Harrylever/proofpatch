@@ -3301,7 +3301,8 @@ def _iter_routes(repo: _Repo):
                     yield hrel, hfn, kind, path, _join(prefix, path), methods, [], dynamic
     # --- Django URLconf routes (no route-level dependencies; patterns are literal) ---
     for drel, dfn, dkind, dpattern, dfull, dmethods in _django_routes(repo):
-        yield drel, dfn, dkind, dpattern, dfull, dmethods, [], False
+        # an unresolved pattern stays marked dynamic, so the report does not claim high confidence
+        yield drel, dfn, dkind, dpattern, dfull, dmethods, [], "<dynamic>" in dpattern
 
 
 def map_python(sources: dict[str, bytes], stats: dict | None = None) -> list:

@@ -257,3 +257,18 @@ def test_next_spec_keeps_mongo_and_prepared_target_compiles(tmp_path):
     assert spec.env["NODE_ENV"] == "production"
     target = next(t for t in ALLOWED if t.key == "vuln-next")
     assert "next build" in target.prebuilt()["compile"]  # a patched source is rebuilt, not ignored
+
+
+def test_middleware_matcher_with_catastrophic_backtracking_is_not_evaluated():
+    from proofpatch.routes import _matcher_matches
+    assert _matcher_matches("/((a+)+$)", "/aaaa") is None
+    assert _matcher_matches("/((?!api|_next).*)", "/dashboard") is True
+    assert _matcher_matches("/((?!api|_next).*)", "/api/x") is False
+    assert _matcher_matches("/api/:path*", "/api/users/1") is True
+    assert _matcher_matches("/" + "a" * 300, "/x") is None
+
+
+def test_mixed_language_note_says_unprovable_not_unexploitable():
+    from proofpatch.pipeline import _mixed_note
+    note = _mixed_note("js", {"php"}, has_targets=False)
+    assert "eligible for sandbox proof" in note and "is exploitable" not in note

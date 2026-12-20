@@ -334,7 +334,8 @@ def _mixed_note(lang: str, others: set[str], has_targets: bool) -> str:
     policy = f"a repo with more than one language is proven in its {mine} sandbox only"
     if has_targets:
         return f"{names} findings stay \"found, not yet proven\": {policy}"
-    return f"{names} findings stay \"found, not yet proven\": {policy}, and no {mine} finding is exploitable"
+    return (f"{names} findings stay \"found, not yet proven\": {policy}, and no {mine} finding is eligible "
+            "for sandbox proof")
 
 
 def plan_leads(ranked: list[dict], ing: IngestResult, nexus: Nexus, emit=_quiet,

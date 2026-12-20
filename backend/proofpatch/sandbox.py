@@ -581,7 +581,7 @@ def _php_dockerfile(root: Path) -> str:
     if (app / "composer.json").is_file():
         manifests = [m for m in ("composer.json", "composer.lock") if (app / m).is_file()]
         lines += [f"COPY {' '.join(f'{rel}/{m}' if prefix else m for m in manifests)} ./",
-                  "RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts"]
+                  "RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts --no-autoloader"]
         # the whole repo at /app, so WORKDIR (/app/<dir with artisan>) is the app itself
         lines += ["COPY . /app", "RUN composer dump-autoload --optimize --no-interaction"]
     else:

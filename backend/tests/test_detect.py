@@ -126,3 +126,12 @@ def test_run_summary_carries_the_unsupported_message(tmp_path):
     res = pipeline.audit(str(repo), Settings("k", "https://x", "auto", 200, tmp_path), nexus=NoNexus(),
                          run_dir=tmp_path / "run")
     assert "not supported yet" in summarize(res)["unsupported"]
+
+
+def test_php_source_files_are_detected_without_a_composer_manifest(tmp_path):
+    (tmp_path / "index.php").write_text("<?php\nuse Illuminate\\Http\\Request;\n")
+    d = detect(tmp_path)
+    assert [(a["framework"], a["language"], a["support"]) for a in d["apps"]] == [("Laravel", "PHP", "full")]
+    (tmp_path / "index.php").write_text("<?php\necho 1;\n")
+    d = detect(tmp_path)
+    assert [(a["framework"], a["language"], a["support"]) for a in d["apps"]] == [("Other PHP", "PHP", "none")]
