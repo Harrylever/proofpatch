@@ -176,11 +176,8 @@ export function Home() {
                 <br />
                 Different <CyclingWord className="text-fixed" />
               </h1>
-              <p className="text-lg text-muted-foreground">
-                Security review for small teams, for under a cent in model spend.
-              </p>
               {/* the problem, in one line, before the demo shows the answer */}
-              <p className="max-w-[54ch] text-base leading-relaxed text-muted-foreground">
+              <p className="max-w-[54ch] text-lg leading-relaxed text-muted-foreground">
                 A scanner hands you a list of maybes. proofpatch proves which findings are real, writes the fix, and
                 shows the same attack failing.
               </p>
