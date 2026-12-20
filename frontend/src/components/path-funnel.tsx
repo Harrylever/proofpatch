@@ -8,10 +8,10 @@ import { cn } from "@/lib/utils";
 /** The 13 scored paths from a real full run on OWASP/NodeGoat, strongest first. */
 const PATHS: { route: string; via: string; score: number }[] = [
   { route: "POST /contributions", via: "eval", score: 10 },
+  { route: "POST /login", via: "findOne", score: 9 },
   { route: "GET /allocations/:userId", via: "$where", score: 9 },
   { route: "GET /allocations/:userId", via: "find", score: 9 },
-  { route: "POST /login", via: "findOne", score: 8 },
-  { route: "POST /signup", via: "findOne", score: 7 },
+  { route: "POST /signup", via: "findOne", score: 8 },
   { route: "POST /contributions", via: "update", score: 2 },
   { route: "POST /signup", via: "insert", score: 1 },
   { route: "POST /profile", via: "update", score: 1 },
