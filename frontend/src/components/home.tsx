@@ -162,6 +162,9 @@ export function Home() {
                 <br />
                 Different <CyclingWord className="text-fixed" />
               </h1>
+              <p className="text-lg text-muted-foreground">
+                Security review for small teams, for less than a cent a run.
+              </p>
             </section>
 
             {/* the product itself, replayed from a real run, in place of a paragraph about it */}

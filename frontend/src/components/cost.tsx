@@ -64,10 +64,13 @@ const MAX_SPEND = 4000;
 export function Cost() {
   return (
     <section id="cost" aria-labelledby="cost-title" className="mt-24 flex scroll-mt-8 flex-col gap-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
-        <h2 id="cost-title" className="font-heading text-4xl font-black tracking-[-0.03em]">
-          What proof costs
-        </h2>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+        <div className="flex flex-col gap-3">
+          <span className="font-mono text-xs uppercase tracking-[0.1em] text-primary">Built for small teams</span>
+          <h2 id="cost-title" className="font-heading text-4xl font-black tracking-[-0.03em]">
+            What proof costs
+          </h2>
+        </div>
         <p className="max-w-[50ch] text-sm text-muted-foreground">
           Scanners flag. Pentests investigate. proofpatch exploits the flaw, fixes it, and proves the same attack
           fails.
