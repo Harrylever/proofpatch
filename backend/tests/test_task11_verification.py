@@ -481,4 +481,5 @@ def test_an_any_method_route_is_requested_by_a_get_normal_use_check():
     assert patch_mod._affected_route_steps(any_finding, steps) == [0]
     # still bound to the route and to a method the route can answer
     assert patch_mod._affected_route_steps(any_finding, [{"method": "GET", "path": "/api/ping/"}]) == []
-    assert patch_mod._affected_route_steps({"method": "POST", "route": "/api/ping/"}, steps) == []
+    # same path as the GET step, so only the method mismatch can reject it
+    assert patch_mod._affected_route_steps({"method": "POST", "route": "/api/users/search/"}, steps) == []
