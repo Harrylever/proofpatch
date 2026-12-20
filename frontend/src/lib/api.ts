@@ -113,6 +113,8 @@ export interface RunSummary {
   benchmark?: string | null; // e.g. "2 of 2 in-scope OWASP NodeGoat flaws proven in the sandbox ..."
   unsupported?: string | null; // the stack was not supported, so the run stopped early
   stack?: { apps: StackApp[]; supported: boolean; message: string } | null; // absent on older saved runs
+  /** Model calls and summed Nexus cost from the run's routing.jsonl; null without a routing log. */
+  spend?: { calls: number; cost_usd: number } | null;
 }
 
 export interface Health {

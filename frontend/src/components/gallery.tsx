@@ -15,6 +15,21 @@ function outcome(r: RunSummary): { text: string; variant: "yes" | "no" | "second
   return { text: "Nothing proven", variant: "secondary" };
 }
 
+/** A readable name: "Express demo" for the repo's own targets, otherwise owner/repo without the path. */
+function runName(r: RunSummary): string {
+  const src = shortSource(r.source);
+  const framework = r.stack?.apps[0]?.framework;
+  if (/\/targets\/vuln-[\w-]+$/.test(src) && framework) return `${framework} demo`;
+  if (/^OWASP\/NodeGoat/i.test(src)) return r.benchmark ? "OWASP NodeGoat · full benchmark" : "OWASP NodeGoat";
+  return src.split("/tree/")[0];
+}
+
+/** Two significant figures, as in the README's cost table: $0.0075, $0.065, $0.15. */
+function money(usd: number): string {
+  if (usd >= 1) return `$${usd.toFixed(2)}`;
+  return `$${Number(usd.toPrecision(2))}`;
+}
+
 /** Saved runs from the laptop, with full sandbox proof, so the public page still shows the whole story. */
 export function Gallery({ onOpen }: { onOpen: (runId: string) => void }) {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
@@ -77,6 +92,15 @@ function RunList({
         </h2>
         {note && <p className="max-w-[60ch] text-sm text-muted-foreground">{note}</p>}
       </div>
+      {!small ? (
+        <ul className="grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
+          {runs.map((r) => (
+            <li key={r.run_id} className="flex">
+              <RunCard run={r} onOpen={onOpen} />
+            </li>
+          ))}
+        </ul>
+      ) : (
       <ul className="list-none bg-card p-0 shadow-card">
         {runs.map((r) => {
           const o = outcome(r);
@@ -114,6 +138,69 @@ function RunList({
           );
         })}
       </ul>
+      )}
     </section>
+  );
+}
+
+/** A featured run as a card: the stack, the finding, the proof chain and what the run cost. */
+function RunCard({ run: r, onOpen }: { run: RunSummary; onOpen: (runId: string) => void }) {
+  const o = outcome(r);
+  const app = r.stack?.apps[0];
+  const title = r.proven ? r.proven.tags?.title ?? r.proven.vuln_type : r.summary ?? `${r.findings} paths scored`;
+  const chain = r.proven
+    ? [
+        { label: "Exploited", tone: "bg-exploit" },
+        { label: "Patched", tone: "bg-muted-foreground" },
+        ...(r.fixed ? [{ label: "Re-attacked", tone: "bg-fixed" }] : []),
+      ]
+    : [];
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(r.run_id)}
+      className="group flex w-full flex-col gap-5 bg-card p-6 text-left shadow-card transition-[box-shadow,transform] hover:-translate-y-0.5 hover:shadow-popover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:hover:translate-y-0"
+    >
+      <span className="flex items-center gap-3">
+        {app && (
+          <span role="img" aria-label={stackIconLabel(app)} className="inline-flex size-11 shrink-0 items-center justify-center bg-background shadow-popover">
+            <StackIcon app={app} size={26} />
+          </span>
+        )}
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate font-heading text-lg font-semibold tracking-[-0.02em]">{runName(r)}</span>
+          {app && <span className="font-mono text-[11px] text-muted-foreground">{app.language}</span>}
+        </span>
+        <span aria-hidden className="ml-auto text-muted-foreground transition-transform group-hover:translate-x-0.5">→</span>
+      </span>
+
+      <span className="flex flex-col gap-1">
+        <span className="text-[15px] font-medium">{title}</span>
+        {r.proven && <span className="truncate font-mono text-xs text-muted-foreground">{r.proven.route}</span>}
+        {r.benchmark && <span className="text-xs text-muted-foreground">{r.benchmark.split(" (")[0].split(";")[0]}</span>}
+      </span>
+
+      {chain.length > 0 && (
+        <span className="flex items-center gap-1.5" aria-label={chain.map((c) => c.label).join(", then ")}>
+          {chain.map((c, i) => (
+            <span key={c.label} className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className={cn("h-1", c.tone)} />
+              <span className="truncate font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
+                {String(i + 1).padStart(2, "0")} {c.label}
+              </span>
+            </span>
+          ))}
+        </span>
+      )}
+
+      <span className="mt-auto flex items-center justify-between gap-3 border-t border-border pt-4">
+        <Badge variant={o.variant}>{o.text}</Badge>
+        {r.spend && (
+          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+            {r.spend.calls} calls · <span className="text-foreground">{money(r.spend.cost_usd)}</span>
+          </span>
+        )}
+      </span>
+    </button>
   );
 }

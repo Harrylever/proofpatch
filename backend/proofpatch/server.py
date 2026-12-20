@@ -152,6 +152,27 @@ def saved_agent_prompt(result: dict) -> str | None:
         return None
 
 
+def model_spend(run_dir: Path) -> dict | None:
+    """Model calls and summed Nexus cost (US$) for a saved run, from its routing.jsonl.
+    None when the run has no routing log; a call without usage counts as a call with no cost."""
+    log = run_dir / "routing.jsonl"
+    if not log.exists():
+        return None
+    calls, cost = 0, 0.0
+    for line in log.read_text().splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        calls += 1
+        c = (row.get("usage") or {}).get("cost")
+        if isinstance(c, (int, float)):
+            cost += c
+    return {"calls": calls, "cost_usd": round(cost, 6)}
+
+
 def summarize(result: dict) -> dict:
     """One line per run for the gallery and the done event (old saved runs are migrated on read)."""
     if result.get("schema_version") != SCHEMA_VERSION or "ir" not in result:
@@ -201,7 +222,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             if RUN_ID.match(d.name) and (d / "result.json").exists():
                 try:
                     out.append({"run_id": d.name, "featured": featured, "replayable": (d / "events.jsonl").exists(),
-                                **summarize(json.loads((d / "result.json").read_text()))})
+                                "spend": model_spend(d), **summarize(json.loads((d / "result.json").read_text()))})
                 except (json.JSONDecodeError, KeyError):
                     continue
         return out
