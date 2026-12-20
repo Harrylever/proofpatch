@@ -65,7 +65,7 @@ These were found in the code but not proven here, so treat them as leads, not fa
 ## Verification
 
 - Outcome: `blocked_original_payload`; root cause verified: no
-- Original payload blocked: yes; payload variants blocked: no; normal use passed: yes; route still usable: no
+- Original payload blocked: yes; payload variants blocked: no; normal use passed: yes; route still usable: yes
 - Not tested: payload variants that did not reproduce on the original app: sql-variant-1, sql-variant-2, sql-variant-3, sql-variant-4, sql-variant-5
 
 ## Run metrics

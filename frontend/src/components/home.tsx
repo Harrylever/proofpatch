@@ -201,7 +201,7 @@ export function Home() {
             <Reveal delay={60}>
               <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
                 <RunForm health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
-                <TrustNote health={workerDown ? null : health} />
+                <TrustNote health={health} offline={workerDown} />
               </div>
             </Reveal>
 

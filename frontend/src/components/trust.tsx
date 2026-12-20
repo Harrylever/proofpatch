@@ -3,18 +3,26 @@ import type { Health } from "@/lib/api";
 /**
  * The trust boundary, stated plainly next to the run form. Every line here describes what the
  * code does today: backend/proofpatch/ingest.py (shallow clone, pasted code kept as a one-file
- * repo), sandbox.py (prepared images, internal network, read-only rootfs, caps dropped, limits,
- * per-probe timeout), remote.py (throwaway Railway sandbox per run, destroyed on exit) and
- * server.py (the public worker lists only the featured gallery runs, never a visitor's run).
- * Keep it in step with those files if the sandbox changes. The "any other repo" line follows
- * the worker's own report: a throwaway sandbox only when REMOTE_SANDBOX=1 is on.
+ * repo), targets.py + sandbox.py (prepared images: source copied in, the repo's Dockerfile steps
+ * skipped, the app on an internal network with no internet, read-only rootfs, caps dropped,
+ * limits, per-probe timeout; the Next.js target is compiled offline after the copy),
+ * server.py (an example without a prepared image falls back to the throwaway sandbox when
+ * REMOTE_SANDBOX=1, else reasoning only), remote.py (throwaway Railway sandbox per run,
+ * destroyed on exit) and server.py (the public worker lists only the featured gallery runs,
+ * never a visitor's run). Keep it in step with those files if the sandbox changes.
  */
-export function TrustNote({ health }: { health: Health | null }) {
-  // Until the worker answers, describe the public deployment; a local worker overrides it.
-  const publicWorker = health === null || health.public;
-  const remote = health === null || !!health.remote_sandbox;
+export function TrustNote({ health, offline = false }: { health: Health | null; offline?: boolean }) {
+  // Before the first answer, describe the public deployment. Once the worker has failed, claim
+  // nothing about how it is configured (a local worker must not get the public-worker wording).
+  const known = !offline && health !== null;
+  const publicWorker = known ? health.public : !offline;
+  const remote = known ? !!health.remote_sandbox : !offline;
+  const otherRepos = publicWorker
+    ? remote
+      ? "is built and run on a throwaway Railway sandbox created for that run and destroyed when it ends. Its own install and build steps run there, with internet access to fetch dependencies, never on the worker."
+      : "is only read and reasoned about: never built, never run."
+    : null;
   return (
-    // native <details>: collapsed by default, keyboard and screen-reader accessible without JS
     <details className="group mt-6 border-l-2 border-border pl-5">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
         What happens to your code
@@ -35,9 +43,10 @@ export function TrustNote({ health }: { health: Health | null }) {
             <>
               <span className="text-foreground">A GitHub repo is shallow-cloned to the worker, then proved on a copy.</span>{" "}
               The example apps in this repo (Express, NestJS, FastAPI, Flask, Next.js, Django, Laravel) and OWASP
-              NodeGoat run from an image built ahead of time: only the source is copied in, no build step of the repo
-              runs, and the app has no internet. It runs on an internal Docker network, with a read-only filesystem,
-              all capabilities dropped, memory and process limits, and a timeout on every request.
+              NodeGoat run from an image built ahead of time when that image is ready on the worker: only the source
+              is copied in, the repo&apos;s own Dockerfile steps do not run, and the app has no internet. (Next.js is
+              compiled offline in the sandbox after the copy.) It runs on an internal Docker network, with a read-only
+              filesystem, all capabilities dropped, memory and process limits, and a timeout on every request.
             </>
           ) : (
             <>
@@ -47,19 +56,14 @@ export function TrustNote({ health }: { health: Health | null }) {
             </>
           )}
         </li>
-        {publicWorker &&
-          (remote ? (
-            <li>
-              <span className="text-foreground">Any other public repo</span> is built and run on a throwaway Railway
-              sandbox created for that run and destroyed when it ends. Its own install and build steps run there, with
-              internet access to fetch dependencies, never on the worker.
-            </li>
-          ) : (
-            <li>
-              <span className="text-foreground">Any other public repo</span> is only read and reasoned about: never
-              built, never run.
-            </li>
-          ))}
+        {otherRepos && (
+          <li>
+            <span className="text-foreground">
+              Any other public repo, or an example app without a prepared image here,
+            </span>{" "}
+            {otherRepos}
+          </li>
+        )}
         <li>
           <span className="text-foreground">Exploits and patches only touch the sandbox copy.</span> Nothing is pushed
           to your repository and no pull request is opened.

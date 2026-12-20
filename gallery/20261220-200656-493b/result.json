@@ -624,8 +624,8 @@
        "users/views.py"
       ],
       "diff_nonempty": true,
-      "route_usable": false,
-      "notes": "the normal-use check did not request the affected route"
+      "route_usable": true,
+      "notes": "source-only edits; normal-use request to the affected route succeeds"
      },
      "related_routes": [
       {
@@ -685,8 +685,8 @@
      "users/views.py"
     ],
     "diff_nonempty": true,
-    "route_usable": false,
-    "notes": "the normal-use check did not request the affected route"
+    "route_usable": true,
+    "notes": "source-only edits; normal-use request to the affected route succeeds"
    },
    "not_tested": [
     "payload variants that did not reproduce on the original app: sql-variant-1, sql-variant-2, sql-variant-3, sql-variant-4, sql-variant-5"
@@ -703,7 +703,7 @@
   "original_payload_blocked": true,
   "payload_variants_blocked": false,
   "normal_use_passed": true,
-  "route_still_usable": false,
+  "route_still_usable": true,
   "related_routes_tested": true,
   "not_tested": [
    "payload variants that did not reproduce on the original app: sql-variant-1, sql-variant-2, sql-variant-3, sql-variant-4, sql-variant-5"
@@ -1133,7 +1133,7 @@
      "original_payload_blocked": true,
      "payload_variants_blocked": false,
      "normal_use_passed": true,
-     "route_still_usable": false,
+     "route_still_usable": true,
      "related_routes_tested": true,
      "not_tested": [
       "payload variants that did not reproduce on the original app: sql-variant-1, sql-variant-2, sql-variant-3, sql-variant-4, sql-variant-5"
@@ -1363,7 +1363,7 @@
     "original_payload_blocked": true,
     "payload_variants_blocked": false,
     "normal_use_passed": true,
-    "route_still_usable": false,
+    "route_still_usable": true,
     "related_routes_tested": true,
     "not_tested": [
      "payload variants that did not reproduce on the original app: sql-variant-1, sql-variant-2, sql-variant-3, sql-variant-4, sql-variant-5"

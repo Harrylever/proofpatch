@@ -11,7 +11,7 @@ import { buttonVariants } from "@/components/ui/button";
 export function ClosingCta() {
   return (
     // shadow-popover is the stronger hairline ring: in the dark theme it keeps the band's edge visible
-    <section aria-labelledby="closing-title" className="relative mt-24 overflow-hidden shadow-popover">
+    <section aria-labelledby="closing-title" className="relative mt-24 overflow-hidden bg-[#0a0908] shadow-popover">
       <Image
         src="/closing-bg.webp"
         alt=""

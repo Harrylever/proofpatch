@@ -253,7 +253,14 @@ def _affected_route_steps(path: dict, steps: list[dict]) -> list[int]:
     method = str(path.get("method") or "").upper()
     rx = _route_regex(str(path.get("route") or "/"))
     return [i for i, s in enumerate(steps)
-            if str(s.get("method", "GET")).upper() == method and rx.match(str(s.get("path", "")).split("?")[0])]
+            if _method_matches(method, str(s.get("method", "GET")).upper())
+            and rx.match(str(s.get("path", "")).split("?")[0])]
+
+
+def _method_matches(route_method: str, step_method: str) -> bool:
+    """A route mapped as ANY (a Django view that declares no HTTP method) answers every method,
+    so a GET normal-use check requests it; an unknown method on another route still does not."""
+    return route_method in {"", "ANY", "*"} or route_method == step_method
 
 
 def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nexus, src: Path,

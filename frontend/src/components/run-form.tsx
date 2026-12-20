@@ -120,7 +120,7 @@ export function RunForm({
           <div className="flex flex-col gap-4 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
             <p className="flex-1 text-sm leading-relaxed text-muted-foreground sm:basis-80" aria-live="polite">
               {offline
-                ? "The worker is offline right now, so a run can't start. Try again in a minute."
+                ? "The worker is offline right now, so a run can't start. Reload the page to check again."
                 : health === null
                 ? "Connecting to the worker…"
                 : tab === "paste"

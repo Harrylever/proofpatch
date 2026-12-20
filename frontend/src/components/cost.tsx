@@ -56,12 +56,15 @@ export function Cost() {
       </ul>
 
       {/* The benchmark counts NodeGoat's own documented flaws, not every finding the run proved;
-          say so here so "2 / 2" and the funnel's "4 exploited" read as the two different counts they are. */}
+          say so here so "2 / 2" and the funnel's "4 exploited" read as the two different counts they are.
+          The scope is the one the saved run (18 Dec) was scored against: the current mapper also covers
+          SSRF and open redirect, which that run listed as not mapped yet. */}
       <p className="m-0 max-w-[90ch] text-xs leading-relaxed text-muted-foreground">
-        NodeGoat benchmark: the two documented flaws proofpatch&apos;s mappers cover, eval on POST /contributions and
-        $where on GET /allocations/:userId, both proven by marker; the eval was patched and the same attack re-fired.
-        The same run confirmed two more exploits (find on GET /allocations/:userId, findOne on POST /signup).
-        NodeGoat&apos;s other documented flaws, such as SSRF, open redirect and XSS, are outside what proofpatch maps.
+        NodeGoat benchmark, as scored when this run was recorded (18 Dec): the two documented flaws proofpatch mapped
+        then, eval on POST /contributions and $where on GET /allocations/:userId, both proven by marker; the eval was
+        patched and the same attack re-fired. The same run confirmed two more exploits (find on GET
+        /allocations/:userId, findOne on POST /signup). The current build also maps SSRF and open redirect;
+        NodeGoat&apos;s template-rendered XSS and its other non-mapped flaws stay outside the scope.
       </p>
 
     </section>
