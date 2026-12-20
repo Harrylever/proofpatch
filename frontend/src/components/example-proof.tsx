@@ -46,7 +46,7 @@ export function ExampleProof() {
   // starts only once well into view, and never while the hero word is still cycling
   const root = usePlayOnView<HTMLDivElement>({
     threshold: 0,
-    rootMargin: "0px 0px -35% 0px",
+    insetBottom: 0.35,
     waitFor: whenCycleDone,
   });
 

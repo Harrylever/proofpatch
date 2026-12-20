@@ -54,9 +54,10 @@ export function PathFunnel() {
         <span className="font-mono text-xs uppercase tracking-[0.1em] text-primary">Sample run · OWASP/NodeGoat</span>
         <h2
           id="funnel-title"
-          className="font-heading text-[clamp(2rem,4vw,2.75rem)] leading-none font-black tracking-[-0.035em] text-balance"
+          className="font-heading text-[clamp(2rem,4vw,2.75rem)] leading-none font-black tracking-[-0.035em]"
         >
-          13 paths scored. 1 exploited. <span className="text-fixed">1 fixed.</span>
+          {/* non-breaking spaces keep each count with its word: never "1 / exploited" */}
+          13{"\u00a0"}paths scored. 1{"\u00a0"}exploited. <span className="text-fixed">1{"\u00a0"}fixed.</span>
         </h2>
         <p className="text-base leading-[1.55] text-muted-foreground">
           Every route where user input reaches a risky call gets a score. The strongest leads are attacked in a sandbox,

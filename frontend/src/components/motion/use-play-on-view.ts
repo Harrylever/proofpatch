@@ -7,17 +7,20 @@ import { useEffect, useRef } from "react";
  * state) and plays it once when it scrolls into view (data-play). The timeline itself
  * is CSS: the .pv-* classes in globals.css, timed per element with --d / --d2.
  *
- * rootMargin moves the trigger line (e.g. "0px 0px -35% 0px": the block must reach the
- * upper 65% of the screen). waitFor holds the start until another motion has finished,
- * so two never compete.
+ * threshold is the share of the block that must be visible. insetBottom (0–1) moves
+ * the trigger line up: the block must rise above that share of the viewport's height
+ * (0.35 = past the lower third). It is computed in pixels from the viewport height,
+ * never as a percentage rootMargin, which browsers resolve against the root's width
+ * and which would swallow the whole root on a wide, short window. waitFor holds the
+ * start until another motion has finished, so two never compete.
  *
  * Server HTML, no JS and reduced motion never arm, so they show the finished state.
  */
 export function usePlayOnView<T extends HTMLElement>({
   threshold = 0.3,
-  rootMargin,
+  insetBottom = 0,
   waitFor,
-}: { threshold?: number; rootMargin?: string; waitFor?: () => Promise<void> } = {}) {
+}: { threshold?: number; insetBottom?: number; waitFor?: () => Promise<void> } = {}) {
   const ref = useRef<T>(null);
 
   useEffect(() => {
@@ -30,13 +33,16 @@ export function usePlayOnView<T extends HTMLElement>({
     el.setAttribute("data-armed", "true");
     const io = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return;
+        // isIntersecting alone can arrive below the threshold (e.g. when the
+        // observer starts with the block already partly on screen)
+        // (the small epsilon absorbs float rounding at the crossing)
+        if (!entries.some((e) => e.isIntersecting && e.intersectionRatio + 1e-3 >= threshold)) return;
         io.disconnect();
         Promise.resolve(waitFor?.()).then(() => {
           if (!cancelled && el.hasAttribute("data-armed")) el.setAttribute("data-play", "true");
         });
       },
-      { threshold, rootMargin },
+      { threshold, rootMargin: `0px 0px -${Math.round(insetBottom * window.innerHeight)}px 0px` },
     );
     io.observe(el);
 
@@ -53,7 +59,7 @@ export function usePlayOnView<T extends HTMLElement>({
       io.disconnect();
       mq.removeEventListener("change", settle);
     };
-  }, [threshold, rootMargin, waitFor]);
+  }, [threshold, insetBottom, waitFor]);
 
   return ref;
 }
