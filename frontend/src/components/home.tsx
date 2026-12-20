@@ -6,7 +6,9 @@ import { ExampleProof } from "@/components/example-proof";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
 import { Mark } from "@/components/logo";
+import { CyclingWord } from "@/components/motion/cycling-word";
 import { Reveal } from "@/components/motion/reveal";
+import { PathFunnel } from "@/components/path-funnel";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
@@ -148,14 +150,14 @@ export function Home() {
 
         {!runId ? (
           <>
-            <section className="flex flex-col items-center gap-7 pt-20 pb-14 text-center sm:pt-24">
+            <section className="flex flex-col items-center gap-7 pt-20 pb-24 text-center sm:pt-24 sm:pb-36">
               <p className="font-mono text-xs uppercase tracking-[0.1em] text-primary">
                 No exploit, no finding. No failed re-attack, no fix.
               </p>
               <h1 className="font-heading text-[clamp(2.25rem,8vw,7rem)] leading-[0.92] font-black tracking-[-0.045em] text-balance">
                 Same attack.
                 <br />
-                Different <span className="text-fixed">ending</span>.
+                Different <CyclingWord className="text-fixed" />
               </h1>
               <p className="max-w-[620px] text-lg leading-[1.55] text-muted-foreground">
                 proofpatch finds a flaw in a public GitHub repo, proves it by exploiting it in a sandbox, patches it,
@@ -163,9 +165,9 @@ export function Home() {
               </p>
             </section>
 
-            <Reveal>
-              <ExampleProof />
-            </Reveal>
+            {/* both play their own entrance when scrolled into view, so no Reveal around them */}
+            <ExampleProof />
+            <PathFunnel />
 
             <Reveal delay={60}>
               <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
