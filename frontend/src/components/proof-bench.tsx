@@ -10,9 +10,11 @@ import { TagLinks } from "./tag-links";
 function Request({ step }: { step: PlanStep }) {
   const [head, ...rest] = requestText(step).split("\n");
   return (
-    <div>
-      <span className="block text-muted-foreground">{head}</span>
-      {rest.length > 0 && <span className="block break-all whitespace-pre-wrap">{rest.join("\n")}</span>}
+    <div className="min-w-0">
+      <span className="block text-muted-foreground break-all whitespace-pre-wrap">{head}</span>
+      {rest.length > 0 && (
+        <span className="block break-all whitespace-pre-wrap wrap-anywhere">{rest.join("\n")}</span>
+      )}
     </div>
   );
 }
@@ -24,15 +26,15 @@ function Response({ r, marker, tone }: { r: ProbeResponse; marker: string; tone:
     return (
       <div className="border-t border-dashed border-border pt-3.5">
         <span className={cn("block font-bold", color)}>← request failed</span>
-        <span className="block break-all">{r.error}</span>
+        <span className="block break-all whitespace-pre-wrap wrap-anywhere">{r.error}</span>
       </div>
     );
   }
   const text = visibleText(r.marker_excerpt ?? r.body ?? "").slice(0, 600) || "(empty body)";
   return (
-    <div className="border-t border-dashed border-border pt-3.5">
+    <div className="min-w-0 border-t border-dashed border-border pt-3.5">
       <span className={cn("block font-bold", color)}>← HTTP {r.status}</span>
-      <span className="block break-all whitespace-pre-wrap">
+      <span className="block break-all whitespace-pre-wrap wrap-anywhere">
         {splitMarker(text, marker).map((part, i) =>
           part.hit ? (
             <mark key={i} className={cn("px-0.5 font-bold", color, surface)}>
@@ -126,7 +128,7 @@ export function ProofBench({
       <header className="flex flex-col gap-2">
         <SectionLabel>Proof</SectionLabel>
         <h2 id="proof-title" className="font-heading text-[34px] leading-[1.15] font-extrabold tracking-[-0.02em]">
-          {title} on <span className="font-mono text-[0.82em] font-semibold">{finding?.route}</span>
+          {title} on <span className="break-all font-mono text-[0.82em] font-semibold">{finding?.route}</span>
         </h2>
         <span className="font-mono text-[13px] text-muted-foreground">
           {finding?.where}
@@ -135,15 +137,15 @@ export function ProofBench({
         {finding?.tags && <TagLinks tags={finding.tags} className="mt-1" />}
       </header>
 
-      <div className="grid bg-card shadow-popover shadow-panel md:grid-cols-2">
-        <div className="flex flex-col">
+      <div className="grid overflow-hidden bg-card shadow-popover shadow-panel md:grid-cols-2">
+        <div className="flex min-w-0 flex-col">
           <div className="flex items-center justify-between gap-3 border-b border-border bg-no-surface px-5 py-3.5">
             <span className="text-xs font-semibold uppercase tracking-[0.1em]">Before the patch</span>
             <Badge variant="no">Attack works</Badge>
           </div>
-          <div className="flex flex-col gap-3.5 p-5 font-mono text-[13px] leading-[1.75]">
+          <div className="flex min-w-0 flex-col gap-3.5 p-5 font-mono text-[13px] leading-[1.75]">
             {setup.length > 0 && (
-              <span className="font-sans text-[13px] text-muted-foreground">
+              <span className="break-all whitespace-pre-wrap wrap-anywhere font-sans text-[13px] text-muted-foreground">
                 After {setup.length === 1 ? "one setup request" : `${setup.length} setup requests`} (
                 {setup.map((s) => `${s.method} ${s.path}`).join(", ")})
               </span>
@@ -153,7 +155,7 @@ export function ProofBench({
             <p className="font-sans text-sm leading-normal text-muted-foreground">
               {proof.proof === "marker" ? (
                 <>
-                  The response contains <code className="font-mono text-foreground">{proof.plan.marker}</code>, which
+                  The response contains <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which
                   is not in the request. It only appears if the payload ran.
                 </>
               ) : (
@@ -163,7 +165,7 @@ export function ProofBench({
           </div>
         </div>
 
-        <div className="flex flex-col border-t border-border md:border-t-0 md:border-l">
+        <div className="flex min-w-0 flex-col border-t border-border md:border-t-0 md:border-l">
           <div
             className={cn(
               "flex items-center justify-between gap-3 border-b border-border px-5 py-3.5",
@@ -178,11 +180,11 @@ export function ProofBench({
             )}
           </div>
           {fix && after ? (
-            <div className="flex flex-col gap-3.5 p-5 font-mono text-[13px] leading-[1.75]">
+            <div className="flex min-w-0 flex-col gap-3.5 p-5 font-mono text-[13px] leading-[1.75]">
               <Request step={attack} />
               <Response r={after} marker={proof.plan.marker} tone="fixed" />
               <p className="font-sans text-sm leading-normal text-muted-foreground">
-                Same request, byte for byte. <code className="font-mono text-foreground">{proof.plan.marker}</code> is
+                Same request, byte for byte. <code className="break-all font-mono text-foreground">{proof.plan.marker}</code> is
                 gone.
               </p>
             </div>
