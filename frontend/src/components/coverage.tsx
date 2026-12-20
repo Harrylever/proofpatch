@@ -1,7 +1,6 @@
 import { StackIcon, SUPPORTED } from "@/components/stack-badge";
 import { Badge } from "@/components/ui/badge";
 import type { StackApp } from "@/lib/useRun";
-import { cn } from "@/lib/utils";
 
 // Detected but not scanned yet — the "none" entries in backend/proofpatch/detect.py. No timeline
 // is promised, so none is claimed.
@@ -43,8 +42,11 @@ const TIERS: {
   },
 ];
 
-/** The landing page's answer to "will it work on my repo?", before anything is pasted. */
+/** The landing page's answer to "will it work on my repo?", before anything is pasted. A logo wall:
+ *  the frameworks proven end to end, big; the ones only detected, small and muted. */
 export function Coverage() {
+  const full = TIERS.find((t) => t.key === "full")!.apps;
+  const mapped = TIERS.find((t) => t.key === "map")!.apps;
   return (
     <section id="coverage" aria-labelledby="coverage-title" className="mt-24 flex flex-col gap-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
@@ -52,48 +54,34 @@ export function Coverage() {
           What it scans
         </h2>
         <p className="max-w-[60ch] text-sm text-muted-foreground">
-          Server code where user input reaches a risky call. Detected from the repo, no setup.
+          Detected from the repo, no setup. Each one is exploited in a sandbox, patched and re-attacked.
         </p>
       </div>
 
-      <ul className="list-none bg-card p-0 shadow-card">
-        {/* A tier with no frameworks (e.g. "found, not yet proven" once everything mapped is proven) is left out. */}
-        {TIERS.filter((t) => t.apps.length > 0).map((t) => (
+      <ul className="grid list-none grid-cols-2 gap-px bg-border p-0 shadow-card sm:grid-cols-4 lg:grid-cols-7">
+        {[...full, ...mapped].map((a) => (
           <li
-            key={t.key}
-            className="grid gap-x-8 gap-y-4 border-t border-border px-6 py-6 first:border-t-0 md:grid-cols-[240px_minmax(0,1fr)] md:items-center"
+            key={a.framework}
+            className="group/stack flex flex-col items-center justify-center gap-3 bg-card px-4 py-8 text-center"
+            title={`${a.framework} · ${a.language}`}
           >
-            <div className="flex flex-col gap-2">
-              <Badge variant={t.variant}>{t.label}</Badge>
-              <span className="text-[13px] leading-normal text-muted-foreground">{t.note}</span>
-            </div>
-            <ul
-              className={cn(
-                "list-none gap-2 p-0",
-                t.muted ? "flex flex-wrap" : "grid grid-cols-2 lg:grid-cols-4",
-              )}
-            >
-              {t.apps.map((a) => (
-                <li
-                  key={a.framework}
-                  className={cn(
-                    "group/stack flex min-w-0 items-center gap-3 px-4 shadow-popover",
-                    t.muted ? "h-11 text-muted-foreground" : "h-14 bg-background",
-                  )}
-                >
-                  <StackIcon app={a} size={t.muted ? 18 : 22} />
-                  <span className="flex flex-col leading-tight">
-                    <span className={cn("font-medium", t.muted ? "text-sm" : "text-[15px] text-foreground")}>
-                      {a.framework}
-                    </span>
-                    {!t.muted && <span className="font-mono text-[11px] text-muted-foreground">{a.language}</span>}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <StackIcon app={a} size={40} />
+            <span className="text-sm font-medium">{a.framework}</span>
+            {a.support === "map" && <Badge variant="default">Found, not yet proven</Badge>}
           </li>
         ))}
       </ul>
+
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-muted-foreground">
+        <span>Detected, not scanned yet:</span>
+        {DETECTED_ONLY.map((a) => (
+          <span key={a.framework} className="inline-flex items-center gap-1.5">
+            <StackIcon app={a} size={14} />
+            {a.framework}
+          </span>
+        ))}
+        <span>and other major frameworks.</span>
+      </p>
     </section>
   );
 }

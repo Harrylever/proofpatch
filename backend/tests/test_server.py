@@ -312,3 +312,54 @@ def test_draining_flag_reports_in_health_and_refuses_new_runs(make, tmp_path, mo
     assert r2.status_code == 202  # runs work again once the flag is gone
     gate.set()
     events(c2, r2.json()["run_id"])
+
+
+def test_gallery_lists_model_spend_from_routing_log(make, tmp_path):
+    c = make()
+    rid = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(c, rid)
+    log = tmp_path / "runs" / rid / "routing.jsonl"
+    log.write_text("\n".join(json.dumps(r) for r in [
+        {"step": "triage", "model": "m1", "usage": {"cost": 0.001}},
+        {"step": "exploit", "model": "m2", "usage": {"cost": 0.0025}},
+        {"step": "patch", "model": "m2", "usage": None},     # no usage: counted as a call, no cost
+        {"step": "report", "model": "m3"},
+    ]) + "\n\nnot json\n")                                    # blank and broken lines are skipped
+    run = next(r for r in c.get("/runs").json() if r["run_id"] == rid)
+    assert run["spend"] == {"calls": 4, "cost_usd": 0.0035}
+
+
+def test_gallery_spend_is_null_without_a_routing_log(make, tmp_path):
+    c = make()
+    rid = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(c, rid)
+    run = next(r for r in c.get("/runs").json() if r["run_id"] == rid)
+    assert run["spend"] is None
+
+
+def test_gallery_spend_survives_a_bad_routing_log_and_odd_usage(make, tmp_path):
+    c = make()
+    bad = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(c, bad)
+    (tmp_path / "runs" / bad / "routing.jsonl").write_bytes(b"\xff\xfe not utf-8\n")
+    odd = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(c, odd)
+    (tmp_path / "runs" / odd / "routing.jsonl").write_text(json.dumps({"step": "triage", "usage": "oops"}) + "\n")
+    listed = {r["run_id"]: r for r in c.get("/runs").json()}
+    assert bad in listed and listed[bad]["spend"] is None        # listed, spend unavailable
+    assert odd in listed and listed[odd]["spend"] == {"calls": 1, "cost_usd": 0.0}
+
+
+def test_gallery_spend_is_only_read_for_returned_runs(make, tmp_path, monkeypatch):
+    import proofpatch.server as server
+    c = make()
+    for _ in range(3):
+        rid = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+        events(c, rid)
+        (tmp_path / "runs" / rid / "routing.jsonl").write_text(json.dumps({"usage": {"cost": 0.01}}) + "\n")
+    seen = []
+    real = server.model_spend
+    monkeypatch.setattr(server, "model_spend", lambda d: seen.append(d.name) or real(d))
+    page = c.get("/runs?limit=1").json()
+    assert len(page) == 1 and page[0]["spend"] == {"calls": 1, "cost_usd": 0.01}
+    assert seen == [page[0]["run_id"]]  # the routing log is read only for the run on the page

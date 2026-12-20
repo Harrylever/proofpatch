@@ -299,7 +299,7 @@
   animation: pv-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both;
 }
 [data-play] .pv-type {
-  animation: pv-type 0.8s steps(32) var(--d, 0s) both;
+  animation: pv-type 0.5s steps(32) var(--d, 0s) both;
 }
 [data-play] .pv-pop {
   animation: pv-pop 0.35s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both;
@@ -397,5 +397,20 @@
   }
   .cw-pending {
     visibility: visible;
+  }
+}
+
+/* Product tour (product-tour.tsx): the active tab's progress bar, and the triage score bars. */
+@keyframes tour-fill {
+  from {
+    width: 0;
+  }
+  to {
+    width: 100%;
+  }
+}
+@keyframes tour-grow {
+  from {
+    transform: scaleX(0);
   }
 }

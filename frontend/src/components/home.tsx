@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
+import { Cost } from "@/components/cost";
+import { HeroLoop } from "@/components/hero-loop";
 import { Coverage } from "@/components/coverage";
 import { ExampleProof } from "@/components/example-proof";
 import { Findings } from "@/components/findings";
@@ -9,6 +11,7 @@ import { Mark } from "@/components/logo";
 import { CyclingWord } from "@/components/motion/cycling-word";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
+import { ProductTour } from "@/components/product-tour";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
@@ -123,7 +126,9 @@ export function Home() {
           {!runId && (
             <nav className="hidden gap-8 text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground md:flex">
               <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
+              <a href="#how" className="transition-colors hover:text-foreground">How it works</a>
               <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
+              <a href="#cost" className="transition-colors hover:text-foreground">Cost</a>
               <a href="#coverage" className="transition-colors hover:text-foreground">Coverage</a>
             </nav>
           )}
@@ -159,15 +164,24 @@ export function Home() {
                 <br />
                 Different <CyclingWord className="text-fixed" />
               </h1>
-              <p className="max-w-[620px] text-lg leading-[1.55] text-muted-foreground">
-                proofpatch finds a flaw in a public GitHub repo, proves it by exploiting it in a sandbox, patches it,
-                then fires the same attack at the fixed app.
+              <p className="text-lg text-muted-foreground">
+                Security review for small teams, for under a cent in model spend.
               </p>
             </section>
 
+            {/* the product itself, replayed from a real run, in place of a paragraph about it */}
+            <div className="-mt-10 sm:-mt-20">
+              <HeroLoop />
+            </div>
+
             {/* both play their own entrance when scrolled into view, so no Reveal around them */}
-            <ExampleProof />
             <PathFunnel />
+            {/* the split verdict sits under the funnel (it is from the Express demo run, not NodeGoat) */}
+            <div className="mt-10">
+              <ExampleProof />
+            </div>
+
+            <ProductTour />
 
             <Reveal delay={60}>
               <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
@@ -177,6 +191,10 @@ export function Home() {
 
             <Reveal delay={120}>
               <Gallery onOpen={open} />
+            </Reveal>
+
+            <Reveal delay={150}>
+              <Cost />
             </Reveal>
 
             <Reveal delay={180}>
