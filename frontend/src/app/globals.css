@@ -238,11 +238,14 @@
 
 /* ── Hero: the cycling word ─────────────────────────────
    Each letter rises in, tinted primary, and settles to the word's colour.
-   .cw-pending holds the server-rendered final word hidden until hydration
-   starts the cycle, so it never flashes ahead of the first word. Both the
-   letter entrance and the hold apply only when scripting is enabled: with
-   JavaScript off the headline is the finished static word. Reduced motion
-   shows it at once; a bundle that never loads reveals it after the 3s fallback. */
+   .cw-pending hides the server-rendered final word until hydration starts the
+   cycle, so it never flashes ahead of the first word. It fades with opacity,
+   not visibility, so the word stays in the accessibility tree while pending:
+   screen readers get "ending." from the first paint, with no sr-only copy
+   needed (and no duplicate text in the DOM). Both the letter entrance and the
+   hold apply only when scripting is enabled: with JavaScript off the headline
+   is the finished static word. Reduced motion shows it at once; a bundle that
+   never loads reveals it after the 3s fallback. */
 
 .cw-letter {
   display: inline-block;
@@ -254,7 +257,7 @@
     animation: cw-letter 0.5s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0ms) both;
   }
   .cw-pending {
-    visibility: hidden;
+    opacity: 0;
     animation: cw-show 0s linear 3s forwards;
   }
 }
@@ -267,7 +270,7 @@
 }
 @keyframes cw-show {
   to {
-    visibility: visible;
+    opacity: 1;
   }
 }
 
@@ -396,21 +399,6 @@
     animation: none !important;
   }
   .cw-pending {
-    visibility: visible;
-  }
-}
-
-/* Product tour (product-tour.tsx): the active tab's progress bar, and the triage score bars. */
-@keyframes tour-fill {
-  from {
-    width: 0;
-  }
-  to {
-    width: 100%;
-  }
-}
-@keyframes tour-grow {
-  from {
-    transform: scaleX(0);
+    opacity: 1;
   }
 }

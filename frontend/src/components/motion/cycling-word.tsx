@@ -119,10 +119,17 @@ export function CyclingWord({ className }: { className?: string }) {
     return () => clearTimeout(t);
   }, [isFinal]);
 
+  // Only while words are cycling is the visible word decoration with an sr-only stand-in for the
+  // final word. While pending it is hidden with opacity (see .cw-pending), so it stays in the
+  // accessibility tree and no stand-in is needed; once the cycle settles on the final word, the
+  // visible word is exposed again. Either way the visible word is the only copy in the DOM, so
+  // the headline's text reads "ending." once, not twice.
+  const cycling = !pending && !isFinal;
+
   return (
     <>
       <span
-        aria-hidden
+        aria-hidden={cycling || undefined}
         data-cycling-word
         className={cn("inline-block whitespace-nowrap", pending && "cw-pending", className)}
       >
@@ -142,7 +149,7 @@ export function CyclingWord({ className }: { className?: string }) {
           ))}
         </span>
       </span>
-      <span className="sr-only">{WORDS[LAST]}</span>
+      {cycling && <span className="sr-only">{WORDS[LAST]}</span>}
     </>
   );
 }

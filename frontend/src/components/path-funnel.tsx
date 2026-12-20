@@ -99,8 +99,9 @@ export function PathFunnel() {
           <span className="text-fixed">1{"\u00a0"}fixed.</span>
         </h2>
         <p className="max-w-[62ch] text-sm leading-relaxed text-muted-foreground">
-          The five paths triage marked exploitable went to the sandbox. Four returned proof; the top one was patched
-          and the same attack re-fired.
+          Four of the five paths triage marked exploitable were fired in the sandbox and returned proof — the two
+          documented NodeGoat benchmark flaws plus two more exploits; the top one was patched and the same attack
+          re-fired.
         </p>
       </div>
 
@@ -141,6 +142,11 @@ export function PathFunnel() {
                   {/* the tried paths say how far each one got; the top one's story is in the card below */}
                   {p.outcome && !proven && (
                     <span
+                      title={
+                        p.outcome === "not-proven"
+                          ? "Triage scored this 9/10. The model did not return a usable attack, so the sandbox did not run it."
+                          : undefined
+                      }
                       className={cn(
                         "font-sans text-[10px] font-semibold uppercase tracking-[0.08em]",
                         p.outcome === "exploited" ? "text-exploit" : "text-muted-foreground",
@@ -257,6 +263,12 @@ export function PathFunnel() {
           <Stage at={4.3} label="Re-attacked" tone="text-fixed" detail="Same request · pp1337 gone" />
         </div>
       </div>
+
+      {/* "not proven" is about the attempt, not the score: say what the score is and why the 9/10 stayed unproven */}
+      <p className="m-0 max-w-[90ch] text-xs leading-relaxed text-muted-foreground">
+        Score is triage&apos;s risk estimate from one model call per path, not a proof. Not proven means the sandbox
+        produced no proof. On POST /login the model did not return a usable attack, so the sandbox never fired it.
+      </p>
     </section>
   );
 }

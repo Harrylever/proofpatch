@@ -115,9 +115,9 @@ export function HeroLoop() {
   return (
     <div ref={ref} className="bg-muted/60 p-2 shadow-card select-none sm:p-6 lg:p-10">
       <p className="sr-only">
-        A replay of a real proofpatch run on the Express demo app: it maps POST /login, Nexus Auto ranks the SQL
-        injection, writes an exploit that leaks the admin user with HTTP 200, patches the query, and the same request
-        then gets HTTP 401. Four model calls, US$0.0075 in model spend.
+        A replay of a real proofpatch run on the Express demo app: it maps POST /login, Fireworks Nexus Auto ranks
+        the SQL injection, writes an exploit that leaks the admin user with HTTP 200, patches the query, and the same
+        request then gets HTTP 401. Four model calls, US$0.0075 in model spend.
       </p>
 
       <div aria-hidden className="overflow-hidden bg-background text-left shadow-popover">
@@ -183,10 +183,11 @@ export function HeroLoop() {
             </div>
           </div>
 
-          {/* Nexus routing */}
+          {/* model calls, and the router that picks a model for each one */}
           <div className="flex flex-col border-t border-border bg-card lg:border-t-0 lg:border-l">
-            <div className="border-b border-border px-5 py-3.5 text-[11px] font-semibold uppercase tracking-[0.1em]">
-              Nexus routing
+            <div className="border-b border-border px-5 py-3">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.1em]">Model calls</div>
+              <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">routed by Fireworks Nexus Auto</div>
             </div>
             <ol className="m-0 min-h-[236px] flex-1 list-none p-0">
               {calls.map((c) => (

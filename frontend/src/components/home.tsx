@@ -12,7 +12,6 @@ import { Mark } from "@/components/logo";
 import { CyclingWord } from "@/components/motion/cycling-word";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
-import { ProductTour } from "@/components/product-tour";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
@@ -141,10 +140,9 @@ export function Home() {
           </button>
           {!runId && (
             <nav className="hidden gap-6 text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground lg:flex xl:gap-8">
-              <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
-              <a href="#how" className="transition-colors hover:text-foreground">How it works</a>
-              <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
               <a href="#cost" className="transition-colors hover:text-foreground">Cost</a>
+              <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
+              <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
               <a href="#coverage" className="transition-colors hover:text-foreground">Coverage</a>
             </nav>
           )}
@@ -196,9 +194,12 @@ export function Home() {
               <ExampleProof />
             </div>
 
-            <ProductTour />
-
+            {/* the story peaks on the proof, then the price: cost, then the way in */}
             <Reveal delay={60}>
+              <Cost />
+            </Reveal>
+
+            <Reveal delay={90}>
               <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
                 <RunForm health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
                 <TrustNote health={health} offline={workerDown} />
@@ -209,16 +210,13 @@ export function Home() {
               <Gallery onOpen={open} />
             </Reveal>
 
+            {/* coverage is supporting detail after the call to action */}
             <Reveal delay={150}>
-              <Cost />
-            </Reveal>
-
-            <Reveal delay={180}>
               <Coverage />
             </Reveal>
 
             {/* the closing call to action: the heading and the way in, on a hand-plotted plate */}
-            <Reveal delay={210}>
+            <Reveal delay={180}>
               <ClosingCta />
             </Reveal>
           </>
