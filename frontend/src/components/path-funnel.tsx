@@ -99,8 +99,9 @@ export function PathFunnel() {
           <span className="text-fixed">1{"\u00a0"}fixed.</span>
         </h2>
         <p className="max-w-[62ch] text-sm leading-relaxed text-muted-foreground">
-          The five paths triage marked exploitable went to the sandbox. Four returned proof — the two documented
-          NodeGoat benchmark flaws plus two more exploits; the top one was patched and the same attack re-fired.
+          Four of the five paths triage marked exploitable were fired in the sandbox and returned proof — the two
+          documented NodeGoat benchmark flaws plus two more exploits; the top one was patched and the same attack
+          re-fired.
         </p>
       </div>
 
