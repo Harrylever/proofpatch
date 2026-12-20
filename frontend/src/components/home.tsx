@@ -110,6 +110,20 @@ export function Home() {
         : "bg-foreground";
 
   // overflow-clip, not overflow-hidden: hidden makes a scroll container and breaks the sticky trace panel
+  const status: { short: string; full: string } = workerDown
+    ? { short: "Worker offline", full: "Worker offline: start it with uv run uvicorn proofpatch.server:app" }
+    : !health
+      ? { short: "", full: "" }
+      : health.public
+        ? health.remote_sandbox
+          ? { short: "Public · any repo, sandboxed", full: "Public version: any public repo runs in a throwaway sandbox" }
+          : health.sandbox
+            ? { short: "Public · examples sandboxed", full: "Public version: the examples run in the sandbox" }
+            : { short: "Public · reasoning only", full: "Public version: finds and reasons, never runs code" }
+        : health.sandbox
+          ? { short: "Sandbox ready", full: "Sandbox ready" }
+          : { short: "Docker off · find only", full: "Docker is off: runs can find but not prove" };
+
   return (
     <div className="relative overflow-clip">
       {!runId && <div aria-hidden className="grid-bg pointer-events-none absolute inset-x-0 top-0 h-[760px]" />}
@@ -124,7 +138,7 @@ export function Home() {
             proofpatch
           </button>
           {!runId && (
-            <nav className="hidden gap-8 text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground md:flex">
+            <nav className="hidden gap-6 text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground lg:flex xl:gap-8">
               <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
               <a href="#how" className="transition-colors hover:text-foreground">How it works</a>
               <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
@@ -134,21 +148,18 @@ export function Home() {
           )}
           <div className="flex items-center gap-3">
             <ThemeToggle />
-            <p className="flex items-center gap-2 text-right font-mono text-[11.5px] text-muted-foreground" aria-live="polite">
+            {/* Short label in the header so it never pushes the nav onto a second row; the full
+                sentence is the tooltip and what screen readers hear. */}
+            <p
+              className="flex items-center gap-2 text-right font-mono text-[11.5px] whitespace-nowrap text-muted-foreground"
+              aria-live="polite"
+              title={status.full || undefined}
+            >
               <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
-              {workerDown
-                ? "Worker offline: start it with uv run uvicorn proofpatch.server:app"
-                : health
-                  ? health.public
-                    ? health.remote_sandbox
-                      ? "Public version: any public repo runs in a throwaway sandbox"
-                      : health.sandbox
-                        ? "Public version: the examples run in the sandbox"
-                        : "Public version: finds and reasons, never runs code"
-                    : health.sandbox
-                      ? "Sandbox ready"
-                      : "Docker is off: runs can find but not prove"
-                  : ""}
+              {/* phones get the part before the dot ("Public", "Docker off"); wider screens the whole label */}
+              <span aria-hidden className="sm:hidden">{status.short.split(" · ")[0]}</span>
+              <span aria-hidden className="hidden sm:inline">{status.short}</span>
+              <span className="sr-only">{status.full}</span>
             </p>
           </div>
         </header>
