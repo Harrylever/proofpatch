@@ -69,6 +69,50 @@ def test_python_spec_without_an_entry_point_says_so(tmp_path):
         detect_spec(tmp_path, lang="python")
 
 
+def test_factory_only_flask_app_is_not_started(tmp_path):
+    # routes inside an app factory are mapped, but the sandbox starts a module-level instance
+    (tmp_path / "requirements.txt").write_text("flask\n")
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask, request\n\n"
+        "def create_app():\n"
+        "    app = Flask(__name__)\n"
+        "    @app.route('/login')\n"
+        "    def login():\n"
+        "        return request.args.get('q')\n"
+        "    return app\n")
+    assert python_entry(tmp_path, "flask") is None
+    with pytest.raises(SandboxError, match="could not find a Flask app instance") as exc:
+        detect_spec(tmp_path, lang="python")
+    assert "app factory" in str(exc.value)
+
+
+def test_factory_only_fastapi_app_is_not_started(tmp_path):
+    (tmp_path / "requirements.txt").write_text("fastapi\n")
+    (tmp_path / "main.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def create_app():\n"
+        "    app = FastAPI()\n"
+        "    return app\n")
+    assert python_entry(tmp_path, "fastapi") is None
+    with pytest.raises(SandboxError, match="could not find a FastAPI app instance"):
+        detect_spec(tmp_path, lang="python")
+
+
+def test_module_level_app_inside_a_top_level_block_still_starts(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\n"
+        "if True:\n"
+        "    app = Flask(__name__)\n")
+    assert python_entry(tmp_path, "flask") == ("app", "app")
+
+
+def test_annotated_module_level_app_still_starts(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "from fastapi import FastAPI\n"
+        "app: FastAPI = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+
+
 def test_detect_spec_js_default_is_unchanged(tmp_path):
     (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
     (tmp_path / "server.js").write_text("app.listen(3100)")

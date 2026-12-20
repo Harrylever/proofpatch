@@ -6,6 +6,7 @@ caps, read-only root filesystems with tmpfs scratch, all capabilities dropped, n
 privileges, pid limits, and a hard timeout on every probe. The source copy, not the user's
 checkout, is what gets built, so the patch step can edit it freely.
 """
+import ast
 import fnmatch
 import json
 import os
@@ -215,10 +216,7 @@ PY_ENTRY_NAMES = ("main.py", "app.py", "server.py", "api.py", "asgi.py", "wsgi.p
                   "app/main.py", "src/main.py", "src/app.py")
 PY_DEFAULT_PORT = {"fastapi": 8000, "flask": 5000, "django": 8000}
 _PY_FW_RE = {fw: re.compile(rf"(^|[\s\"'\[,]){fw}([\s=<>~!\[;,\"']|$)", re.I) for fw in PY_FRAMEWORK_NAMES}
-_PY_ENTRY_RE = {
-    "fastapi": re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(?:fastapi\.)?FastAPI\s*\(", re.M),
-    "flask": re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(?:flask\.)?Flask\s*\(", re.M),
-}
+_PY_APP_CTOR = {"fastapi": "FastAPI", "flask": "Flask"}
 _PY_IMPORT_RE = {
     "fastapi": re.compile(r"^\s*(?:from fastapi import|import fastapi)", re.M),
     "flask": re.compile(r"^\s*(?:from flask import|import flask)", re.M),
@@ -313,10 +311,88 @@ def _manifest_app_dir(root: Path) -> Path | None:
     return None
 
 
+def _py_parse(source: str) -> ast.AST | None:
+    try:
+        return ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _py_app_binding(tree: ast.AST, framework: str) -> tuple[str | None, bool]:
+    """(variable name, factory) for the first FastAPI()/Flask() call in `tree`.
+
+    Only a binding that exists when the module is imported counts as the variable to start
+    (`app = FastAPI()`, `app: FastAPI = FastAPI()`, also inside a top-level `if`/`try`/`with`
+    block, whose body runs at import). A call inside a function body — an app factory — is
+    reported only as `factory=True`: it does not exist at import time, so `module:name` would
+    fail to start. The variable name is None when only a factory exists."""
+    want = _PY_APP_CTOR[framework]
+
+    def is_ctor(node: ast.AST | None) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        fn = node.func
+        return (isinstance(fn, ast.Name) and fn.id == want) or (
+            isinstance(fn, ast.Attribute) and fn.attr == want)
+
+    def bound_name(stmt: ast.stmt) -> str | None:
+        if isinstance(stmt, ast.Assign) and is_ctor(stmt.value):
+            return next((t.id for t in stmt.targets if isinstance(t, ast.Name)), None)
+        if isinstance(stmt, ast.AnnAssign) and stmt.value is not None and is_ctor(stmt.value):
+            return stmt.target.id if isinstance(stmt.target, ast.Name) else None
+        return None
+
+    def module_scope(stmts: list[ast.stmt]) -> str | None:
+        for st in stmts:
+            name = bound_name(st)
+            if name:
+                return name
+            if isinstance(st, (ast.If, ast.Try, ast.With, ast.AsyncWith)):
+                for attr in ("body", "orelse", "finalbody"):
+                    name = module_scope(getattr(st, attr, None) or [])
+                    if name:
+                        return name
+                for h in getattr(st, "handlers", None) or []:
+                    name = module_scope(h.body)
+                    if name:
+                        return name
+        return None
+
+    name = module_scope(tree.body)
+    if name:
+        return name, False
+    factory = any(is_ctor(n) for fn in ast.walk(tree)
+                  if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  for n in ast.walk(fn))
+    return None, factory
+
+
+def _py_factory_only(root: Path, framework: str) -> bool:
+    """True when the framework app is created only inside a function (an app factory)."""
+    for f in _py_files(root):
+        tree = _py_parse(_read(f))
+        if tree is not None and _py_app_binding(tree, framework)[1]:
+            return True
+    return False
+
+
+def _no_python_app(root: Path, framework: str) -> SandboxError:
+    name = PY_FRAMEWORK_NAMES[framework]
+    example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
+    factory = ("; the app is created inside a function (an app factory) — the sandbox starts a "
+               "module-level app instance, so define it at the top of the module"
+               if _py_factory_only(root, framework) else "")
+    return SandboxError(
+        f"could not find a {name} app instance (for example `{example}`) in this repo to start{factory}")
+
+
 def _py_entry_file(root: Path, framework: str) -> Path | None:
     app_dir = _manifest_app_dir(root) or root
-    pat = _PY_ENTRY_RE[framework]
-    hits = [f for f in _py_files(root) if pat.search(_read(f))]
+    hits = []
+    for f in _py_files(root):
+        tree = _py_parse(_read(f))
+        if tree is not None and _py_app_binding(tree, framework)[0] is not None:
+            hits.append(f)
     if not hits:
         return None
 
@@ -354,14 +430,18 @@ def python_app_dir(root: Path) -> Path:
 def python_entry(root: Path, framework: str) -> tuple[str, str] | None:
     """(module, variable) to start: `app = FastAPI()` in app/main.py with app dir backend -> app.main, app."""
     f = _py_entry_file(root, framework)
-    if f is None or (m := _PY_ENTRY_RE[framework].search(_read(f))) is None:
+    if f is None:
+        return None
+    tree = _py_parse(_read(f))
+    var = _py_app_binding(tree, framework)[0] if tree is not None else None
+    if var is None:
         return None
     app_dir = python_app_dir(root)
     rel = f.relative_to(app_dir).as_posix() if f.is_relative_to(app_dir) else f.relative_to(root).as_posix()
     parts = rel[:-3].split("/")
     if parts[-1] == "__init__":
         parts = parts[:-1] or [app_dir.name]
-    return ".".join(parts), m.group(1)
+    return ".".join(parts), var
 
 
 def _guess_python_port(root: Path, framework: str) -> int:
@@ -397,8 +477,7 @@ def python_spec(root: Path) -> TargetSpec:
                                "HOME": "/tmp"},
                           notes="The app is a Python Django app.", lang="python")
     if python_entry(root, framework) is None:
-        example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
-        raise SandboxError(f"could not find a {name} app instance (for example `{example}`) in this repo to start")
+        raise _no_python_app(root, framework)
     port = _guess_python_port(root, framework)
     return TargetSpec(label=_py_label(root) or root.name, port=port,
                       env={"PORT": str(port), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "HOME": "/tmp"},
@@ -479,8 +558,7 @@ def _python_dockerfile(root: Path, framework: str) -> str:
         return _django_dockerfile(root)
     entry = python_entry(root, framework)
     if entry is None:
-        example = "app = FastAPI()" if framework == "fastapi" else "app = Flask(__name__)"
-        raise SandboxError(f"could not find a {PY_FRAMEWORK_NAMES[framework]} app instance (for example `{example}`) in this repo to start")
+        raise _no_python_app(root, framework)
     app_dir = python_app_dir(root)  # import base -> WORKDIR
     dep_dir = _manifest_app_dir(root) or app_dir  # where requirements.txt / pyproject.toml live
     rel = app_dir.relative_to(root).as_posix()
