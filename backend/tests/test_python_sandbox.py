@@ -69,6 +69,364 @@ def test_python_spec_without_an_entry_point_says_so(tmp_path):
         detect_spec(tmp_path, lang="python")
 
 
+def test_factory_only_flask_app_is_not_started(tmp_path):
+    # routes inside an app factory are mapped, but the sandbox starts a module-level instance
+    (tmp_path / "requirements.txt").write_text("flask\n")
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask, request\n\n"
+        "def create_app():\n"
+        "    app = Flask(__name__)\n"
+        "    @app.route('/login')\n"
+        "    def login():\n"
+        "        return request.args.get('q')\n"
+        "    return app\n")
+    assert python_entry(tmp_path, "flask") is None
+    with pytest.raises(SandboxError, match="could not find a Flask app instance") as exc:
+        detect_spec(tmp_path, lang="python")
+    assert "app factory" in str(exc.value)
+
+
+def test_factory_only_fastapi_app_is_not_started(tmp_path):
+    (tmp_path / "requirements.txt").write_text("fastapi\n")
+    (tmp_path / "main.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def create_app():\n"
+        "    app = FastAPI()\n"
+        "    return app\n")
+    assert python_entry(tmp_path, "fastapi") is None
+    with pytest.raises(SandboxError, match="could not find a FastAPI app instance"):
+        detect_spec(tmp_path, lang="python")
+
+
+def test_module_level_app_inside_a_top_level_block_still_starts(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\n"
+        "if True:\n"
+        "    app = Flask(__name__)\n")
+    assert python_entry(tmp_path, "flask") == ("app", "app")
+
+
+def test_annotated_module_level_app_still_starts(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "from fastapi import FastAPI\n"
+        "app: FastAPI = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+
+
+def test_deeply_nested_expression_in_an_unrelated_file_does_not_abort_discovery(tmp_path):
+    (tmp_path / "main.py").write_text(FASTAPI_MAIN)
+    (tmp_path / "helpers.py").write_text("value = " + "+".join(["1"] * 20000) + "\n")
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+
+
+def test_pep695_type_statement_does_not_hide_the_app(tmp_path):
+    # parsed by tree-sitter, so the host Python grammar (3.11 worker, 3.12+ syntax) does not matter
+    (tmp_path / "main.py").write_text("type Route = str\n" + FASTAPI_MAIN)
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+
+
+def test_other_library_flask_call_is_not_an_entry(tmp_path):
+    (tmp_path / "requirements.txt").write_text("flask\n")
+    (tmp_path / "app.py").write_text("import other_lib\napp = other_lib.Flask(__name__)\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("from flask import Flask\napp = Flask(__name__)\n")
+    assert python_entry(tmp_path, "flask") == ("src.main", "app")
+
+
+def test_module_level_app_inside_a_loop_still_starts(tmp_path):
+    (tmp_path / "app.py").write_text("from fastapi import FastAPI\nfor _ in (0,): app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_module_level_app_inside_a_match_case_still_starts(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "match 1:\n"
+        "    case 1:\n"
+        "        app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_main_guard_binding_is_not_started(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if __name__ == '__main__':\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") is None
+
+
+def test_if_false_binding_is_skipped_but_its_else_is_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if False:\n"
+        "    app = FastAPI()\n"
+        "else:\n"
+        "    server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_try_handlers_are_scanned_before_else(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "try:\n"
+        "    import optional_extension\n"
+        "except ImportError:\n"
+        "    app = FastAPI()\n"
+        "else:\n"
+        "    alternate = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("main", "app")
+
+
+def test_chained_assignment_to_the_app_is_found(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\n"
+        "application = \\\n"
+        "app = Flask(__name__)\n")
+    assert python_entry(tmp_path, "flask") == ("app", "app")
+
+
+def test_main_guard_with_an_identifier_named_main_is_not_skipped(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "__main__ = __name__\n"
+        "if __name__ == __main__:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_elif_false_body_is_skipped_but_later_alternatives_are_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if False:\n"
+        "    app = FastAPI()\n"
+        "elif False:\n"
+        "    other = FastAPI()\n"
+        "else:\n"
+        "    server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_module_level_app_from_a_factory_call_is_started(tmp_path):
+    # the classic Flask pattern: create_app() defines the app, `app = create_app()` exposes it at import
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask, request\n\n"
+        "def create_app():\n"
+        "    app = Flask(__name__)\n"
+        "    @app.route('/login')\n"
+        "    def login():\n"
+        "        return request.args.get('q')\n"
+        "    return app\n\n"
+        "app = create_app()\n")
+    assert python_entry(tmp_path, "flask") == ("app", "app")
+
+
+def test_module_level_call_to_a_helper_that_does_not_return_the_app_is_not_an_entry(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\n\n"
+        "def create_app():\n"
+        "    app = Flask(__name__)\n"
+        "    return app\n\n"
+        "def other():\n"
+        "    return None\n\n"
+        "app = other()\n")
+    assert python_entry(tmp_path, "flask") is None
+
+
+def test_parenthesized_main_guard_binding_is_not_started(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if (__name__ == '__main__'):\n"
+        "    app = FastAPI()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+@pytest.mark.parametrize("cond", ["''", '""', "0.0"])
+def test_constant_falsy_condition_bindings_are_not_started(tmp_path, cond):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        f"if {cond}:\n"
+        "    app = FastAPI()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_interpolated_string_condition_is_not_treated_as_falsy(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if f'{1}':\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_factory_with_a_non_app_return_path_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def create_app(enabled=False):\n"
+        "    if enabled:\n"
+        "        return FastAPI()\n"
+        "    return None\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_async_factory_call_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "async def create_app():\n"
+        "    return FastAPI()\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_else_after_a_constant_truthy_if_is_not_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if True:\n"
+        "    pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") is None
+
+
+def test_alternatives_after_a_constant_truthy_elif_are_not_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if unknown:\n"
+        "    pass\n"
+        "elif True:\n"
+        "    pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") is None
+
+
+def test_while_false_body_is_not_scanned(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "while False:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") is None
+
+
+def test_for_over_empty_list_body_is_not_scanned_but_its_else_is(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "for _ in []:\n"
+        "    app = FastAPI()\n"
+        "else:\n"
+        "    server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+@pytest.mark.parametrize("cond", ["0x0", "0b0", "0o0", "0_0", "00"])
+def test_non_decimal_zero_conditions_are_falsy(tmp_path, cond):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        f"if {cond}:\n"
+        "    app = FastAPI()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+@pytest.mark.parametrize("cond", ["[*[]]", "{**{}}"])
+def test_unpacking_conditions_are_not_assumed_truthy(tmp_path, cond):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        f"if {cond}:\n"
+        "    pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_comment_only_container_condition_is_falsy(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if [  # nothing here\n"
+        "]:\n"
+        "    pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_factory_with_a_trailing_comment_is_still_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def create_app():\n"
+        "    return FastAPI()  # configured app\n\n"
+        "app = create_app()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_factory_returning_a_reassigned_non_app_name_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\n\n"
+        "def create_app():\n"
+        "    app = Flask(__name__)\n"
+        "    app = None\n"
+        "    return app\n\n"
+        "app = create_app()\n"
+        "server = Flask(__name__)\n")
+    assert python_entry(tmp_path, "flask") == ("app", "server")
+
+
+def test_decorated_factory_is_not_trusted(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def noop(f):\n"
+        "    return lambda: None\n\n"
+        "@noop\n"
+        "def create_app():\n"
+        "    return FastAPI()\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_factory_definition_in_a_skipped_branch_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "if False:\n"
+        "    def create_app():\n"
+        "        return FastAPI()\n"
+        "else:\n"
+        "    def create_app():\n"
+        "        return None\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_factory_redefined_by_a_non_factory_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def create_app():\n"
+        "    return FastAPI()\n\n"
+        "def create_app():\n"
+        "    return None\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_truthy_inner_elif_keeps_an_enclosing_else(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "flag = False\n"
+        "if flag:\n"
+        "    if False:\n"
+        "        pass\n"
+        "    elif True:\n"
+        "        pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
 def test_detect_spec_js_default_is_unchanged(tmp_path):
     (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
     (tmp_path / "server.js").write_text("app.listen(3100)")
