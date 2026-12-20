@@ -1,6 +1,6 @@
 # proofpatch
 
-**Paste a GitHub repo. Agents read the code, find a real exploit path, prove it in a Docker sandbox, write a patch, and prove the patch works by firing the same exploit again.**
+**A security review small teams can afford. Paste a GitHub repo: agents find a real flaw, prove it with an exploit in a Docker sandbox, write a patch, and fire the same exploit again to prove the fix. A full run costs cents.**
 
 Entry for the Fireworks Ultra-fast Buildathon, Indie track, Nexus Auto (open and closed models) option.
 
@@ -8,7 +8,24 @@ Entry for the Fireworks Ultra-fast Buildathon, Indie track, Nexus Auto (open and
 
 ## Why
 
-Small teams ship with no security review, and scanners bury them in warnings nobody can tell are real. proofpatch only reports what it has exploited, and only calls a fix good if the same exploit then fails.
+Small teams ship code with little or no security review. A two-person team about to launch has no security team and no budget for commercial security tools or a penetration test, and a free scanner hands them a wall of warnings they can't tell are real.
+
+proofpatch is a security auditor they can afford. It only reports a flaw it has exploited, and only calls a fix good when the same exploit then fails. Every reasoning step is its own call to Fireworks Nexus Auto, which picks the model for that step, so a full find, prove and fix run costs cents instead of a subscription.
+
+## What a run costs
+
+Model spend for the saved runs in `gallery/`, summed from the per-call `usage.cost` that Nexus returns (recorded in each run's `routing.jsonl`). Docker and hosting are not included.
+
+| Run | Result | Model calls | Cost (US$) |
+|---|---|---|---|
+| Demo Express app | SQL injection on `POST /login` proven and fixed | 4 | 0.0075 |
+| NestJS app | SQL injection on `POST /login` proven and fixed | 5 | 0.0046 |
+| FastAPI app | SQL injection on `POST /login` proven and fixed | 4 | 0.0052 |
+| Flask app | SQL injection on `POST /login` proven and fixed | 4 | 0.0051 |
+| OWASP NodeGoat | `eval` injection on `POST /contributions` proven and fixed | 15 | 0.065 |
+| OWASP NodeGoat, every finding tried | 2 of 2 in-scope flaws proven (`eval` and MongoDB `$where`), `eval` fixed | 28 | 0.15 |
+
+A small app is audited, exploited and patched for under one US cent. The full NodeGoat benchmark run costs about 15 cents.
 
 ## The demo flow
 
@@ -175,12 +192,12 @@ The day-by-day log of what was built and how it was tested is in [BUILD_LOG.md](
 ## Prior work and AI disclosure
 
 - **Prior work:** ideas (pipeline design, using Tree-sitter for code mapping, Docker-based exploit checking) carry over from the author's earlier AIZEN capstone. **No code was copied**; everything here was written fresh after the buildathon began.
-- **AI assistance:** the code was written with an AI coding agent (Claude Code). <!-- TODO: before submitting, state exactly which agent and that it ran through Fireworks Nexus, as the waiver asks. -->
+- **AI assistance:** the code was written with Claude Code running through Fireworks Nexus, on the Nexus Auto (open and closed models) option.
 
 ## Credits
 
 Libraries: FastAPI, Uvicorn, sse-starlette, httpx, docker (Python SDK), tree-sitter, tree-sitter-javascript, tree-sitter-typescript, tree-sitter-python, tree-sitter-php, python-dotenv, pydantic, Next.js, React, Tailwind CSS, shadcn/ui, Satori and resvg (brand files and share cards), Express, better-sqlite3. Fonts: Geist and IBM Plex Mono (SIL OFL).
-Models: served via Fireworks Nexus Auto (the actual model names seen in traces will be listed here after kickoff).
+Models: served via Fireworks Nexus Auto. The saved runs' traces show it routing to `deepseek-v4p1-flash` (ultrafast builds), `glm-5p3` and `glm-5p3-flash`.
 Infrastructure: Docker, Node.js, Python, uv, MongoDB.
 Benchmark target: [OWASP NodeGoat](https://github.com/OWASP/NodeGoat) (Apache-2.0), cloned at run time, not included in this repo.
 
