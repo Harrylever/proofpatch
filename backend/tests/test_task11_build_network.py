@@ -383,3 +383,15 @@ def test_an_external_copy_over_a_package_manager_is_not_allowed_in_the_network_s
         assert split_dockerfile_for_deps(df, "d") is None
     ok = "FROM node:22-slim\nCOPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n" + base
     assert split_dockerfile_for_deps(ok, "d") is not None  # only the copy the harness generates itself
+
+
+def test_copy_flags_are_parsed_only_at_the_front_of_the_instruction():
+    base = "WORKDIR /app\nCOPY package.json ./\nRUN npm install\nCOPY . .\n"
+    operand_shaped = ("FROM node:22-slim\n"
+                      "COPY /usr/bin/composer --from=composer:2 /usr/local/bin/composer --payload/\n" + base)
+    assert split_dockerfile_for_deps(operand_shaped, "d") is None
+    extra_flag = ("FROM node:22-slim\nCOPY --chown=0:0 --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n"
+                  + base)
+    assert split_dockerfile_for_deps(extra_flag, "d") is None
+    legit = ("FROM node:22-slim\nCOPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n" + base)
+    assert split_dockerfile_for_deps(legit, "d") is not None

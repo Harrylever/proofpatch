@@ -778,6 +778,22 @@ NODE_OFFLINE_HOOKS = (f"RUN if [ -f {NODE_KEEP} ]; then mv {NODE_KEEP} package.j
                       "&& npm run --if-present postinstall && npm run --if-present prepare")
 
 
+# the one external-image copy the splitter accepts in the network dependency stage
+COMPOSER_COPY_FLAG = "--from=composer:2"
+COMPOSER_COPY_OPERANDS = ["/usr/bin/composer", "/usr/local/bin/composer"]
+
+
+def _copy_flags_operands(parts: list[str]) -> tuple[list[str], list[str]]:
+    """(leading flags, operands) of a COPY/ADD instruction. Docker reads flags only at the front:
+    a `--from=...` token after the first operand is an ordinary source path, not a flag."""
+    flags: list[str] = []
+    i = 1
+    while i < len(parts) and parts[i].startswith("--"):
+        flags.append(parts[i])
+        i += 1
+    return flags, parts[i:]
+
+
 def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | None = None) -> tuple[str, str] | None:
     """Split a single-stage Dockerfile into (manifest-only dependency fetch, offline app build).
 
@@ -798,22 +814,19 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
         cmd = parts[0].upper()
         if cmd not in {"COPY", "ADD"}:
             continue
-        flags = [p for p in parts[1:] if p.startswith("--")]
+        flags, operands = _copy_flags_operands(parts)
         if any(f.startswith("--from") for f in flags):
             # single-stage (checked above): --from names an external image, never the build
             # context. Only a copy we generated ourselves is allowed in the network stage:
             # `COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer`. An arbitrary
             # external image could place an executable over npm/pip and run it with network.
-            img = next((f.split("=", 1)[1] for f in flags if f.startswith("--from=")), "")
-            toks = [t for t in parts[1:] if not t.startswith("--")]
-            if not (img == "composer:2" and toks[-2:] == ["/usr/bin/composer", "/usr/local/bin/composer"]):
+            if flags != [COMPOSER_COPY_FLAG] or operands != COMPOSER_COPY_OPERANDS:
                 return None
             # it stays in the prefix and lands in the deps image, which the app stage builds on
             continue
-        tokens = [p for p in parts[1:] if not p.startswith("--")]
-        if len(tokens) < 2:
+        if len(operands) < 2:
             continue
-        sources = tokens[:-1]
+        sources = operands[:-1]
         if any(not _is_manifest_source(s, root) for s in sources):
             source_idx = i
             break
@@ -848,7 +861,7 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
     for ins in rest:
         parts = ins.split()
         cmd = parts[0].upper()
-        if cmd in {"COPY", "ADD"} and any(p.startswith("--from") for p in parts[1:] if p.startswith("--")):
+        if cmd in {"COPY", "ADD"} and any(f.startswith("--from") for f in _copy_flags_operands(parts)[0]):
             return None
         if cmd == "RUN" and NETWORK_INSTALL_RE.search(ins):
             return None
