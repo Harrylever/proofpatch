@@ -21,13 +21,14 @@ import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/st
 import { StepRail } from "@/components/step-rail";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { TracePanel } from "@/components/trace-panel";
+import { TrustNote } from "@/components/trust";
 import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
 import { shortSource } from "@/lib/format";
 import { useRun } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { GithubIcon } from "@hugeicons/core-free-icons";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 
 const DEMO_URL = "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest";
 
@@ -178,6 +179,11 @@ export function Home() {
               <p className="text-lg text-muted-foreground">
                 Security review for small teams, for under a cent in model spend.
               </p>
+              {/* the problem, in one line, before the demo shows the answer */}
+              <p className="max-w-[54ch] text-base leading-relaxed text-muted-foreground">
+                A scanner hands you a list of maybes. proofpatch proves which findings are real, writes the fix, and
+                shows the same attack failing.
+              </p>
             </section>
 
             {/* the product itself, replayed from a real run, in place of a paragraph about it */}
@@ -196,7 +202,8 @@ export function Home() {
 
             <Reveal delay={60}>
               <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
-                <RunForm health={workerDown ? null : health} busy={!!health?.busy} onStarted={open} />
+                <RunForm health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
+                <TrustNote health={workerDown ? null : health} />
               </div>
             </Reveal>
 
@@ -210,6 +217,25 @@ export function Home() {
 
             <Reveal delay={180}>
               <Coverage />
+            </Reveal>
+
+            {/* the closing call to action: back to the run form, nothing louder than the demo */}
+            <Reveal delay={210}>
+              <section aria-labelledby="closing-title" className="mt-24 flex flex-col items-start gap-4 border-t border-border pt-10 sm:flex-row sm:items-end sm:justify-between">
+                <div className="flex flex-col gap-2">
+                  <h2 id="closing-title" className="font-heading text-3xl font-black tracking-[-0.03em] sm:text-4xl">
+                    Have a repo in mind?
+                  </h2>
+                  <p className="max-w-[54ch] text-sm leading-relaxed text-muted-foreground">
+                    Point proofpatch at a public GitHub repo, or start with one of the demo apps, and see what it can
+                    prove.
+                  </p>
+                </div>
+                <a href="#run" className={buttonVariants({ size: "lg", className: "shrink-0" })}>
+                  Run a proof
+                  <span aria-hidden className="ml-1 font-normal">↗</span>
+                </a>
+              </section>
             </Reveal>
           </>
         ) : (

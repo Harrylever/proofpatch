@@ -5,13 +5,16 @@ import { usePlayOnView } from "@/components/motion/use-play-on-view";
 import { strandPath, useStrands } from "@/components/motion/use-strands";
 import { cn } from "@/lib/utils";
 
-/** The 13 scored paths from a real full run on OWASP/NodeGoat, strongest first. */
-const PATHS: { route: string; via: string; score: number }[] = [
-  { route: "POST /contributions", via: "eval", score: 10 },
-  { route: "POST /login", via: "findOne", score: 9 },
-  { route: "GET /allocations/:userId", via: "$where", score: 9 },
-  { route: "GET /allocations/:userId", via: "find", score: 9 },
-  { route: "POST /signup", via: "findOne", score: 8 },
+/** The 13 scored paths from one full run on OWASP/NodeGoat (gallery/20261218-053059-17ba),
+ *  strongest first. The five paths triage marked exploitable were tried in the sandbox: four
+ *  returned a marker proof, one did not, and only the top one was patched and re-attacked. */
+type Outcome = "fixed" | "exploited" | "not-proven";
+const PATHS: { route: string; via: string; score: number; outcome?: Outcome }[] = [
+  { route: "POST /contributions", via: "eval", score: 10, outcome: "fixed" },
+  { route: "POST /login", via: "findOne", score: 9, outcome: "not-proven" },
+  { route: "GET /allocations/:userId", via: "$where", score: 9, outcome: "exploited" },
+  { route: "GET /allocations/:userId", via: "find", score: 9, outcome: "exploited" },
+  { route: "POST /signup", via: "findOne", score: 8, outcome: "exploited" },
   { route: "POST /contributions", via: "update", score: 2 },
   { route: "POST /signup", via: "insert", score: 1 },
   { route: "POST /profile", via: "update", score: 1 },
@@ -84,14 +87,21 @@ export function PathFunnel() {
   return (
     <section ref={root} aria-labelledby="funnel-title" className="mt-28 flex flex-col gap-7">
       <div className="flex max-w-[720px] flex-col gap-3.5">
-        <span className="font-mono text-xs uppercase tracking-[0.1em] text-primary">Sample run · OWASP/NodeGoat</span>
+        <span className="font-mono text-xs uppercase tracking-[0.1em] text-primary">
+          OWASP/NodeGoat · full run, every exploitable finding tried
+        </span>
         <h2
           id="funnel-title"
           className="font-heading text-[clamp(2rem,4vw,2.75rem)] leading-none font-black tracking-[-0.035em]"
         >
           {/* non-breaking spaces keep each count with its word: never "1 / exploited" */}
-          13{"\u00a0"}paths scored. 1{"\u00a0"}exploited. <span className="text-fixed">1{"\u00a0"}fixed.</span>
+          13{"\u00a0"}paths scored. 5{"\u00a0"}tried. 4{"\u00a0"}exploited.{" "}
+          <span className="text-fixed">1{"\u00a0"}fixed.</span>
         </h2>
+        <p className="max-w-[62ch] text-sm leading-relaxed text-muted-foreground">
+          The five paths triage marked exploitable went to the sandbox. Four returned proof; the top one was patched
+          and the same attack re-fired.
+        </p>
       </div>
 
       {/* items-start: the list rows and the curve starts share the same 36px pitch, so row i lines
@@ -127,9 +137,22 @@ export function PathFunnel() {
                   {p.route}{" "}
                   <span className={proven ? "font-normal opacity-70" : "text-muted-foreground"}>via {p.via}</span>
                 </span>
-                <span className={cn("tabular-nums", proven && "pv-heal font-bold text-fixed")} style={proven ? vars(d, d2) : undefined}>
-                  {p.score}/10
-                  {proven && <span className="sr-only">, exploited and fixed</span>}
+                <span className="flex shrink-0 items-baseline gap-2">
+                  {/* the tried paths say how far each one got; the top one's story is in the card below */}
+                  {p.outcome && !proven && (
+                    <span
+                      className={cn(
+                        "font-sans text-[10px] font-semibold uppercase tracking-[0.08em]",
+                        p.outcome === "exploited" ? "text-exploit" : "text-muted-foreground",
+                      )}
+                    >
+                      {p.outcome === "exploited" ? "exploited" : "not proven"}
+                    </span>
+                  )}
+                  <span className={cn("tabular-nums", proven && "pv-heal font-bold text-fixed")} style={proven ? vars(d, d2) : undefined}>
+                    {p.score}/10
+                    {proven && <span className="sr-only">, exploited and fixed</span>}
+                  </span>
                 </span>
               </li>
             );

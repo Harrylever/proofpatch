@@ -210,3 +210,31 @@ def test_laravel_in_a_subdirectory_installs_and_copies_there(tmp_path):
     assert "WORKDIR /app/backend" in df
     assert "COPY backend/composer.json ./" in df and "COPY . /app" in df  # not /app/backend/backend
     assert any("composer install" in line for line in df)
+
+
+def test_every_mapped_php_path_carries_a_stable_fingerprint():
+    """The evidence contract expects a fingerprint on every finding, PHP included; the Laravel
+    gallery run (20261220-200940-7374) is the regression this guards."""
+    files = {
+        "routes/web.php": b"""<?php
+use Illuminate\\Support\\Facades\\Route;
+Route::get('/search', 'App\\Http\\Controllers\\UserController@search');
+""",
+        "app/Http/Controllers/UserController.php": b"""<?php
+namespace App\\Http\\Controllers;
+use Illuminate\\Http\\Request;
+use Illuminate\\Support\\Facades\\DB;
+class UserController {
+    public function search(Request $request) {
+        $q = $request->query('q');
+        return DB::select("SELECT * FROM users WHERE name = '$q'");
+    }
+}
+""",
+    }
+    first = map_php(files)
+    assert first and all(p.fingerprint.startswith("f_") for p in first)
+    # line numbers are not part of the fingerprint: adding a blank line keeps it the same
+    shifted = {k: (v.replace(b"class UserController {", b"class UserController {\n\n") if k.endswith("UserController.php") else v)
+               for k, v in files.items()}
+    assert [p.fingerprint for p in map_php(shifted)] == [p.fingerprint for p in first]
