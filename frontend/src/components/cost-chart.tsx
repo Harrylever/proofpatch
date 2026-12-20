@@ -49,7 +49,6 @@ export function CostChart() {
           <button
             type="button"
             onClick={() => setPlaying((p) => !p)}
-            aria-pressed={stopped}
             className="cursor-pointer font-mono text-[11px] text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             {playing ? "Stop chart" : "Play chart"}
