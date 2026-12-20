@@ -321,6 +321,112 @@ def test_for_over_empty_list_body_is_not_scanned_but_its_else_is(tmp_path):
     assert python_entry(tmp_path, "fastapi") == ("app", "server")
 
 
+@pytest.mark.parametrize("cond", ["0x0", "0b0", "0o0", "0_0", "00"])
+def test_non_decimal_zero_conditions_are_falsy(tmp_path, cond):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        f"if {cond}:\n"
+        "    app = FastAPI()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+@pytest.mark.parametrize("cond", ["[*[]]", "{**{}}"])
+def test_unpacking_conditions_are_not_assumed_truthy(tmp_path, cond):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        f"if {cond}:\n"
+        "    pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_comment_only_container_condition_is_falsy(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "if [  # nothing here\n"
+        "]:\n"
+        "    pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_factory_with_a_trailing_comment_is_still_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def create_app():\n"
+        "    return FastAPI()  # configured app\n\n"
+        "app = create_app()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
+def test_factory_returning_a_reassigned_non_app_name_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\n\n"
+        "def create_app():\n"
+        "    app = Flask(__name__)\n"
+        "    app = None\n"
+        "    return app\n\n"
+        "app = create_app()\n"
+        "server = Flask(__name__)\n")
+    assert python_entry(tmp_path, "flask") == ("app", "server")
+
+
+def test_decorated_factory_is_not_trusted(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def noop(f):\n"
+        "    return lambda: None\n\n"
+        "@noop\n"
+        "def create_app():\n"
+        "    return FastAPI()\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_factory_definition_in_a_skipped_branch_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "if False:\n"
+        "    def create_app():\n"
+        "        return FastAPI()\n"
+        "else:\n"
+        "    def create_app():\n"
+        "        return None\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_factory_redefined_by_a_non_factory_is_not_used(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "def create_app():\n"
+        "    return FastAPI()\n\n"
+        "def create_app():\n"
+        "    return None\n\n"
+        "app = create_app()\n"
+        "server = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "server")
+
+
+def test_truthy_inner_elif_keeps_an_enclosing_else(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from fastapi import FastAPI\n"
+        "flag = False\n"
+        "if flag:\n"
+        "    if False:\n"
+        "        pass\n"
+        "    elif True:\n"
+        "        pass\n"
+        "else:\n"
+        "    app = FastAPI()\n")
+    assert python_entry(tmp_path, "fastapi") == ("app", "app")
+
+
 def test_detect_spec_js_default_is_unchanged(tmp_path):
     (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4"}}')
     (tmp_path / "server.js").write_text("app.listen(3100)")
