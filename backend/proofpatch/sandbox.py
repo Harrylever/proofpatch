@@ -800,9 +800,15 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
             continue
         flags = [p for p in parts[1:] if p.startswith("--")]
         if any(f.startswith("--from") for f in flags):
-            # single-stage (checked above): --from can only name an external image, never the
-            # build context, so it is not repository source (`COPY --from=composer:2 ...`); it
-            # stays in the prefix and lands in the deps image, which the app stage builds on
+            # single-stage (checked above): --from names an external image, never the build
+            # context. Only a copy we generated ourselves is allowed in the network stage:
+            # `COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer`. An arbitrary
+            # external image could place an executable over npm/pip and run it with network.
+            img = next((f.split("=", 1)[1] for f in flags if f.startswith("--from=")), "")
+            toks = [t for t in parts[1:] if not t.startswith("--")]
+            if not (img == "composer:2" and toks[-2:] == ["/usr/bin/composer", "/usr/local/bin/composer"]):
+                return None
+            # it stays in the prefix and lands in the deps image, which the app stage builds on
             continue
         tokens = [p for p in parts[1:] if not p.startswith("--")]
         if len(tokens) < 2:

@@ -135,3 +135,9 @@ def test_php_source_files_are_detected_without_a_composer_manifest(tmp_path):
     (tmp_path / "index.php").write_text("<?php\necho 1;\n")
     d = detect(tmp_path)
     assert [(a["framework"], a["language"], a["support"]) for a in d["apps"]] == [("Other PHP", "PHP", "none")]
+
+
+def test_laravel_hints_do_not_match_non_php_source(tmp_path):
+    (tmp_path / "tool.py").write_text('ROUTE_EXAMPLE = "Route::get"\n')
+    d = detect(tmp_path)
+    assert d["apps"] == []  # a Python string is not Laravel

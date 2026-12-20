@@ -266,6 +266,9 @@ def test_middleware_matcher_with_catastrophic_backtracking_is_not_evaluated():
     assert _matcher_matches("/((?!api|_next).*)", "/api/x") is False
     assert _matcher_matches("/api/:path*", "/api/users/1") is True
     assert _matcher_matches("/" + "a" * 300, "/x") is None
+    # an over-long route is unknown, never a match on a truncated sample (its /tail would be cut)
+    assert _matcher_matches("/:id", "/" + "a" * 199 + "/tail") is None
+    assert _matcher_matches("/:id", "/short") is True
 
 
 def test_mixed_language_note_says_unprovable_not_unexploitable():

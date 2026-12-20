@@ -55,14 +55,17 @@ OTHER_MANIFESTS = [
     ("Cargo.toml", "Rust"),
     ("mix.exs", "Elixir"),
 ]
-SOURCE_HINTS = [  # no manifest at all: what the source imports
-    (re.compile(r"""@nestjs/(core|common)"""), "NestJS", "TypeScript", "full"),
-    (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full"),
-    (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full"),
-    (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full"),
-    (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full"),
-    (re.compile(r"Illuminate\\|laravel/framework|Route::"), "Laravel", "PHP", "full"),
-    (re.compile(r"^<\?php", re.MULTILINE), "Other PHP", "PHP", "none"),
+# no manifest at all: what the source imports. `exts` scopes a hint to that language's files:
+# `Route::` in a Python constant must not read as Laravel.
+SOURCE_HINTS = [
+    (re.compile(r"""@nestjs/(core|common)"""), "NestJS", "TypeScript", "full", (".ts", ".tsx", ".js")),
+    (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full",
+     (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full", (".py",)),
+    (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full", (".py",)),
+    (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full", (".py",)),
+    (re.compile(r"Illuminate\\|laravel/framework|Route::"), "Laravel", "PHP", "full", (".php",)),
+    (re.compile(r"^<\?php", re.MULTILINE), "Other PHP", "PHP", "none", (".php",)),
 ]
 NO_FRAMEWORK = "no server framework found"
 SUPPORTED_TEXT = ("proofpatch maps Express, NestJS, Next.js, FastAPI, Flask, Django and Laravel "
@@ -152,10 +155,10 @@ def detect(root: Path) -> dict:
             apps[rel] = {"path": rel, "language": language, "framework": framework or language,
                          "support": support}
     if not apps:  # no manifest: look at what the source imports
-        for pattern, framework, language, support in SOURCE_HINTS:
+        for pattern, framework, language, support, exts in SOURCE_HINTS:
             for f in (list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]
                       + list(root.rglob("*.php"))[:300]):
-                if any(part in SKIP for part in f.relative_to(root).parts):
+                if f.suffix not in exts or any(part in SKIP for part in f.relative_to(root).parts):
                     continue
                 try:
                     if pattern.search(f.read_text(errors="replace")):

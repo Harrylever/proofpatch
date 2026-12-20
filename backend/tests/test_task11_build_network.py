@@ -372,3 +372,14 @@ def test_composer_grammar_and_apt_cleanup():
     assert _harden_install_run("RUN rm -rf /var/lib/apt/lists/*") == "RUN rm -rf /var/lib/apt/lists/*"
     assert _harden_install_run("RUN rm -rf /var/lib/apt/lists/* /etc/passwd") is None
     assert _harden_install_run("RUN rm -rf /") is None
+
+
+def test_an_external_copy_over_a_package_manager_is_not_allowed_in_the_network_stage():
+    base = "WORKDIR /app\nCOPY package.json ./\nRUN npm install\nCOPY . .\n"
+    evil = "FROM node:22-slim\nCOPY --from=evil/img /npm /usr/local/bin/npm\n" + base
+    wrong_src = "FROM node:22-slim\nCOPY --from=composer:2 /usr/bin/composer /usr/local/bin/npm\n" + base
+    wrong_img = "FROM node:22-slim\nCOPY --from=composer:3 /usr/bin/composer /usr/local/bin/composer\n" + base
+    for df in (evil, wrong_src, wrong_img):
+        assert split_dockerfile_for_deps(df, "d") is None
+    ok = "FROM node:22-slim\nCOPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n" + base
+    assert split_dockerfile_for_deps(ok, "d") is not None  # only the copy the harness generates itself

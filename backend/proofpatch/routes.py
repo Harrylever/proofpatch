@@ -1437,7 +1437,9 @@ def _matcher_matches(matcher: str, path: str) -> bool | None:
     if rx is None or not _regex_is_bounded(matcher):
         return None
     # a sample URL for the route: `:id` and `*slug` placeholders become one plain segment
-    sample = re.sub(r"[:*][A-Za-z_][A-Za-z0-9_]*", "x", path)[:200]
+    sample = re.sub(r"[:*][A-Za-z_][A-Za-z0-9_]*", "x", path)
+    if len(sample) > 200:
+        return None  # unknown, never a match on a truncated path
     return rx.fullmatch(sample) is not None
 
 
