@@ -14,14 +14,18 @@ export function TrustNote({ health }: { health: Health | null }) {
   const publicWorker = health === null || health.public;
   const remote = health === null || !!health.remote_sandbox;
   return (
-    <section
-      aria-labelledby="trust-title"
-      className="mt-6 flex flex-col gap-3 border-l-2 border-border pl-5 text-sm leading-relaxed text-muted-foreground"
-    >
-      <h3 id="trust-title" className="font-mono text-xs font-semibold uppercase tracking-[0.1em] text-foreground">
+    // native <details>: collapsed by default, keyboard and screen-reader accessible without JS
+    <details className="group mt-6 border-l-2 border-border pl-5">
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
         What happens to your code
-      </h3>
-      <ul className="flex list-none flex-col gap-2 p-0">
+        <span
+          aria-hidden
+          className="inline-block text-sm font-normal text-muted-foreground transition-transform group-open:rotate-45"
+        >
+          +
+        </span>
+      </summary>
+      <ul className="mt-3 flex list-none flex-col gap-2 p-0 text-sm leading-relaxed text-muted-foreground">
         <li>
           <span className="text-foreground">Pasted code is never run.</span> It is read and reasoned about, so its
           findings stay found, not yet proven.
@@ -71,6 +75,6 @@ export function TrustNote({ health }: { health: Health | null }) {
           </li>
         )}
       </ul>
-    </section>
+    </details>
   );
 }
