@@ -2,7 +2,7 @@
 
 **Paste a GitHub repo. Agents read the code, find a real exploit path, prove it in a Docker sandbox, write a patch, and prove the patch works by firing the same exploit again.**
 
-Entry for the Fireworks Ultra-fast Buildathon, Indie track, open-weight-only model option.
+Entry for the Fireworks Ultra-fast Buildathon, Indie track, Nexus Auto (open and closed models) option.
 
 > Status: all 7 steps run from the command line and through the web worker (FastAPI, streaming each step over server-sent events). The web page (Next.js) runs a full audit live and replays saved runs. See the [build log](BUILD_LOG.md).
 

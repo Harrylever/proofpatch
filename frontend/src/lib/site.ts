@@ -7,7 +7,7 @@ export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://proofpatch
 export const SITE_NAME = "proofpatch"
 export const SITE_TAGLINE = "Find a flaw, prove it, fix it, and prove the fix."
 export const SITE_DESCRIPTION =
-  "Paste a GitHub repo. proofpatch exploits a real flaw in a sandbox, patches it, and proves the same attack now fails. Open-weight models routed by Fireworks."
+  "Paste a GitHub repo. proofpatch exploits a real flaw in a sandbox, patches it, and proves the same attack now fails. Open and closed models routed by Fireworks Nexus."
 export const SITE_KEYWORDS = [
   "application security",
   "exploit verification",
@@ -18,7 +18,7 @@ export const SITE_KEYWORDS = [
   "sandbox",
   "AI security agent",
   "Fireworks AI",
-  "open-weight models",
+  "Fireworks Nexus",
 ]
 export const REPO_URL = "https://github.com/Harrylever/proofpatch"
 
