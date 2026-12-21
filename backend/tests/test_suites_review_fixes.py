@@ -186,3 +186,13 @@ def test_redaction_is_linear_on_repeated_urls():
     assert time.perf_counter() - t0 < 1.0
     assert lockfiles._redact("https://a/x " * 40000 + "git+https://user:s3cret@host/r.git") == (
         "https://a/x " * 40000 + "git+https://***@host/r.git")
+
+
+@pytest.mark.parametrize("name", ["uv.lock", "poetry.lock"])
+def test_whole_file_parse_error_is_redacted(tmp_path, name):
+    (tmp_path / name).write_text('["git+https://u:s3cret@h/x"]\n["git+https://u:s3cret@h/x"]\n')
+    parsed = lockfiles.parse_lockfile(tmp_path / name, tmp_path)
+    assert parsed.packages == []
+    assert parsed.skipped_reason and "could not parse" in parsed.skipped_reason
+    assert "s3cret" not in parsed.skipped_reason
+    assert "***@h/x" in parsed.skipped_reason

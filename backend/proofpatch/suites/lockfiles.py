@@ -356,7 +356,9 @@ def parse_lockfile(path: Path, root: Path) -> LockParse | None:
         else:
             _parse_composer_lock(text, acc)
     except Exception as exc:  # noqa: BLE001 - a bad lockfile must never abort the scan
-        return LockParse(rel, [], f"could not parse {kind}: {type(exc).__name__}: {exc}"[:300])
+        # redact before truncating: a cut could drop the closing @ and leave the credential unmatched
+        reason = _redact(f"could not parse {kind}: {type(exc).__name__}: {exc}")
+        return LockParse(rel, [], reason[:300])
     return acc.done()
 
 
