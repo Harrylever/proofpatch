@@ -114,9 +114,15 @@ Clones go to `workdir/evals/<id>`; raw run output goes to `runs/<run-id>/` as to
      "file": "src/routes/search.js", "fix_lines": [12, 14]}
   ],
   "out_of_scope": [{"title": "...", "reason": "..."}],
-  "sandbox": {"expected": "runnable | unrunnable | unknown", "notes": "..."}
+  "sandbox": {"expected": "runnable | unrunnable | unknown", "notes": "..."},
+  "identities": [{"name": "user1", "login": {"route": "POST /login", "body": {"userName": "user1", "password": "User1_123"}, "success": 302}}]
 }
 ```
+
+- `identities` (optional, from the security-suites design) declares login routes and
+  credentials recorded from the repo's own seed data or docs; authz/CSRF/session
+  findings in the sandbox tiers need them, and without them those families cap at
+  `candidate` in the eval too.
 
 - `kind` uses proofpatch's sink kinds (`sql`, `nosql`, `eval`, `shell`, `path`,
   `ssrf`, `open_redirect`, `xss`, `ssti`, `deserialization`, `prototype_pollution`).
@@ -176,9 +182,15 @@ For each in-scope flaw, the highest tier reached:
 |---|---|
 | `missed` | no reported path matches the flaw's route and kind (and file, when given) |
 | `mapped` | a matching path is reported (tainted or not; the report notes which) |
-| `flagged` | triage marked a matching finding exploitable |
-| `proven` | the sandbox confirmed the exploit for that finding (marker, nonce or harness oracle) |
+| `flagged` | triage marked a matching finding exploitable (deterministic kinds skip triage and show "—" here) |
+| `proven/confirmed` | the sandbox confirmed the exploit for that finding (marker, nonce or harness oracle), or a deterministic oracle confirmed it (advisory match, runtime config observation) |
 | `fixed` | the patch was verified for it |
+
+- The suites families (authorization, CSRF, sessions, config, dependency CVEs) score
+  on the same tiers: route-level ones match on route and kind like any path;
+  route-less ones (dep, app-level config) match on their `subject` — package and
+  pinned version for advisories, check id and app for config checks — with no
+  `flagged` tier.
 
 - Recall@tier = flaws at or above the tier ÷ in-scope flaws.
 - Reported by framework, by sink kind, and overall; sandbox tiers only count
