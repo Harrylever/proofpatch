@@ -1486,7 +1486,7 @@ def _next_params(handler: Node) -> list[str]:
 
 
 def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> list[Source]:
-    from .routes import is_next_file
+    from .routes import framework_file, is_next_file
     seen: dict[str, Source] = {}
     nest_inputs = _nest_param_inputs(handler, ri, rel)
     nest_names = {name for name, *_ in nest_inputs}
@@ -1518,6 +1518,10 @@ def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> lis
         for pname in _next_params(handler):
             if not any(s.expr.startswith(pname) for s in seen.values()):
                 seen.setdefault(pname, Source(pname, _line(handler)))
+    if framework_file(rel) in {"sveltekit", "remix"}:
+        hparams = handler.child_by_field_name("parameters")
+        if hparams is not None and re.search(r"\bparams\b", _text(hparams)):
+            seen.setdefault("params", Source("params", _line(handler)))
     return sorted(seen.values(), key=lambda s: s.line)
 
 
@@ -3607,7 +3611,7 @@ def map_repo(root: Path, files: list[str], stats: dict | None = None) -> list[Pa
     go = [f for f in files if f.endswith(".go")]
     if go:
         from .gomapper import map_go
-        out += map_go({f: (root / f).read_bytes() for f in go})
+        out += map_go({f: (root / f).read_bytes() for f in go}, stats=stats)
     return out
 
 

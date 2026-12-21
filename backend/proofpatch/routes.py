@@ -531,8 +531,9 @@ class Discovery:
                 if prop == "basePath" and inner is not None and self._new_kind(rel, inner):
                     o = self._obj(rel, inner, "app")
                     args = n.child_by_field_name("arguments")
-                    if args and args.named_children and _path_of(args.named_children[0]) is not None:
-                        o.prefix = _join(o.prefix, _path_of(args.named_children[0]) or "")
+                    if not o.prefix and args and args.named_children \
+                            and _path_of(args.named_children[0]) is not None:
+                        o.prefix = _path_of(args.named_children[0]) or ""
                     return o
             kind = self._ctor_kind(rel, n)
             if kind:
@@ -1108,9 +1109,11 @@ class Discovery:
                 # Fastify: fastify.route({ method: 'GET', url: '/x', handler })
                 self._route_object(rel, n, recv, args[0])
                 return
-            if prop == "on" and recv is not None and len(args) >= 3 and args[0].type == "array":
-                # Hono: app.on(['GET', 'POST'], '/x', handler)
-                for item in args[0].named_children:
+            if prop == "on" and recv is not None and len(args) >= 3 \
+                    and args[0].type in {"array", "string"}:
+                # Hono: app.on(['GET', 'POST'], '/x', handler) or app.on('GET', '/x', handler)
+                items = args[0].named_children if args[0].type == "array" else [args[0]]
+                for item in items:
                     if item.type == "string":
                         self._route(rel, n, _strval(item).lower(), recv, args[1:])
                 return
@@ -1177,7 +1180,7 @@ class Discovery:
                 if k is not None and v is not None:
                     fields[_strval(k) if k.type in {"string", "property_identifier", "identifier"} else _text(k)] = v
             elif c.type == "shorthand_property_identifier":
-                fields[_text(c)] = c
+                fields[_text(c)] = self.syms[rel].funcs.get(_text(c), c)  # resolve `handler` to its function
         url_n, handler = fields.get("url") or fields.get("path"), fields.get("handler")
         if url_n is None or handler is None:
             return

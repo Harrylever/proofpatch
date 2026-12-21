@@ -319,31 +319,54 @@ def _parse_composer_lock(text: str, acc: _Acc) -> None:
 # ---------------------------------------------------------------- Go modules
 def _go_version(v: str) -> str:
     v = v.strip()
-    return v if re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+incompatible)?", v) else ""
+    return v if re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+incompatible)?", v) else ""
 
 
 def _parse_go_mod(text: str, acc: _Acc) -> None:
-    """`require` lines (single or in a block); `// indirect` marks a transitive dependency."""
-    in_block = False
+    """`require` lines (single or in a block, `// indirect` marks a transitive dependency), with
+    `replace` directives applied first: a versioned replacement is recorded under its replacement
+    module and version, a local-directory replacement is skipped as a non-registry dependency."""
+    requires: list[tuple[str, str, bool]] = []
+    replaces: dict[str, tuple[str | None, str | None]] = {}
+    section = ""
     for raw in text.splitlines():
-        line = raw.split("//", 1)[0].strip()
+        code = raw.split("//", 1)[0].strip()
         indirect = "// indirect" in raw
-        if not line:
+        if not code:
             continue
-        if in_block:
-            if line == ")":
-                in_block = False
-                continue
-            parts = line.split()
+        head = code.split()[0]
+        if code.endswith("(") and head in {"require", "replace", "exclude", "retract"}:
+            section = head
+            continue
+        if code == ")":
+            section = ""
+            continue
+        if section == "require" or head == "require":
+            parts = code.split()[1:] if head == "require" else code.split()
             if len(parts) >= 2 and (v := _go_version(parts[1])):
-                acc.add(parts[0], v, not indirect)
-            continue
-        if line.startswith("require ("):
-            in_block = True
-        elif line.startswith("require "):
-            parts = line.split()
-            if len(parts) >= 3 and (v := _go_version(parts[2])):
-                acc.add(parts[1], v, not indirect)
+                requires.append((parts[0], v, not indirect))
+        elif section == "replace" or head == "replace":
+            line = code[len("replace"):].strip() if head == "replace" else code
+            if "=>" not in line:
+                continue
+            left, right = line.split("=>", 1)
+            old = left.split()[0]
+            rparts = right.split()
+            if not rparts:
+                continue
+            if rparts[0].startswith((".", "/")):
+                replaces[old] = (None, None)  # local directory: repository code, not a registry module
+            elif len(rparts) >= 2 and (v := _go_version(rparts[1])):
+                replaces[old] = (rparts[0], v)
+    for mod, ver, direct in requires:
+        if mod in replaces:
+            new, rver = replaces[mod]
+            if new is None:
+                acc.skip(f"{mod}: replaced by a local directory (not a registry module)")
+                continue
+            acc.add(new, rver, direct)
+        else:
+            acc.add(mod, ver, direct)
 
 
 def _parse_go_sum(text: str, acc: _Acc) -> None:

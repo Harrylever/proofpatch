@@ -201,3 +201,165 @@ def test_go_sandbox_spec_and_generated_dockerfile(tmp_path):
     spec = detect_spec(tmp_path, lang="go")
     assert spec.lang == "go" and spec.port == 9090 and spec.env["PORT"] == "9090"
     assert go_spec(tmp_path).label == "app"
+
+
+# --- CodeRabbit follow-ups -------------------------------------------------------------------
+
+def test_go_aliased_imports_resolve_handler_types():
+    src = {"main.go": b'''package main
+import web "net/http"
+func handler(w web.ResponseWriter, r *web.Request) {
+    name := r.FormValue("name")
+    db.Query("SELECT * FROM t WHERE n = '" + name + "'")
+}
+func main() {
+    mux := web.NewServeMux()
+    mux.HandleFunc("GET /view", handler)
+}
+'''}
+    rs = go_routes(GoRepo(src))
+    assert {(r.method, r.full_path) for r in rs} == {("GET", "/view")}
+    p = sink_for(map_go(src), "/view", "sql")
+    assert p.sink.tainted
+
+
+def test_go_group_bindings_are_lexically_scoped():
+    src = {"main.go": b'''package main
+import "github.com/gin-gonic/gin"
+func setup(r *gin.Engine) {
+    {
+        api := r.Group("/v1")
+        api.GET("/users", h1)
+    }
+    {
+        api := r.Group("/v2")
+        api.GET("/users", h2)
+    }
+}
+'''}
+    assert {(r.method, r.full_path) for r in go_routes(GoRepo(src))} == {
+        ("GET", "/v1/users"), ("GET", "/v2/users")}
+
+
+def test_go_chi_route_callback_param_and_mount_no_recursion():
+    src = {"main.go": b'''package main
+import "github.com/go-chi/chi/v5"
+func main() {
+    r := chi.NewRouter()
+    r.Route("/api", func(sub chi.Router) {
+        sub.Get("/users", h1)
+    })
+    sub := chi.NewRouter()
+    sub.Get("/items", h2)
+    r.Mount("/m", sub)
+}
+'''}
+    assert {(r.method, r.full_path) for r in go_routes(GoRepo(src))} == {
+        ("GET", "/api/users"), ("GET", "/m/items")}
+
+
+def test_go_servefile_newrequest_fprintf_context_sql_and_client_post():
+    src = {"main.go": b'''package main
+import (
+    "fmt"
+    "net/http"
+)
+func handler(w http.ResponseWriter, r *http.Request) {
+    f := r.FormValue("f")
+    http.ServeFile(w, r, "/srv/"+f)
+    req, _ := http.NewRequestWithContext(r.Context(), "GET", "http://x/"+f, nil)
+    _ = req
+    fmt.Fprintf(w, "<p>%s</p>", r.FormValue("html"))
+    db.QueryContext(r.Context(), "SELECT * FROM t WHERE id = "+f)
+    client.Post(r.FormValue("url"), "application/json", nil)
+}
+func main() { http.HandleFunc("/x", handler) }
+'''}
+    paths = map_go(src)
+    for kind in ("path", "ssrf", "xss" if False else "xss", "sql"):
+        assert sink_for(paths, "/x", kind).sink.tainted, kind
+    assert len([p for p in paths if p.sink.kind == "ssrf"]) == 2
+
+
+def test_go_helper_sink_keeps_helper_filename():
+    src = {
+        "main.go": b'''package main
+import "net/http"
+func handler(w http.ResponseWriter, r *http.Request) {
+    run(r.FormValue("cmd"))
+}
+func main() { http.HandleFunc("/run", handler) }
+''',
+        "store.go": b'''package main
+import "os/exec"
+func run(cmd string) {
+    exec.Command("sh", "-c", cmd).Run()
+}
+''',
+    }
+    p = sink_for(map_go(src), "/run", "shell")
+    assert p.file == "main.go" and p.sink.file == "store.go"
+
+
+def test_go_metrics_are_recorded():
+    stats: dict = {}
+    map_go(NETHTTP, stats=stats)
+    assert stats["routes"] == 2 and stats["handlers_analysed"] == 2 and stats["analysis_nodes"] > 0
+
+
+def test_go_port_prefers_listener_and_builds_cmd_main_package(tmp_path):
+    from proofpatch.sandbox import _go_dockerfile, _go_port, _go_main_package
+    (tmp_path / "go.mod").write_text("module example.com/app\n\ngo 1.22\n")
+    (tmp_path / "main.go").write_text('package main\nconst database = "localhost:5432"\n'
+                                      'func main() { http.ListenAndServe(":9090", nil) }\n')
+    assert _go_port(tmp_path) == 9090
+    (tmp_path / "main.go").unlink()
+    cmd = tmp_path / "cmd" / "server"
+    cmd.mkdir(parents=True)
+    (cmd / "main.go").write_text('package main\nfunc main() { http.ListenAndServe(":8080", nil) }\n')
+    assert _go_main_package(tmp_path) == "./cmd/server"
+    assert "go build -o /app/server ./cmd/server" in _go_dockerfile(tmp_path)
+
+
+def test_go_dependency_stage_rejects_executable_replacement(tmp_path):
+    from proofpatch.sandbox import split_dockerfile_for_deps
+    (tmp_path / "go.mod").write_text("module example.com/app\n")
+    (tmp_path / "go.sum").write_text("")
+    bad = "FROM golang:1.22-bookworm\nWORKDIR /app\nCOPY --chmod=755 go.sum /usr/local/go/bin/go\nRUN go mod download\nCOPY . /app\n"
+    assert split_dockerfile_for_deps(bad, "deps", tmp_path) is None
+    good = "FROM golang:1.22-bookworm\nWORKDIR /app\nCOPY go.mod go.sum ./\nRUN go mod download\nCOPY . /app\n"
+    assert split_dockerfile_for_deps(good, "deps", tmp_path) is not None
+
+
+def test_go_pseudo_versions_and_replace_directives(tmp_path):
+    from proofpatch.suites import osv
+    assert lockfiles._go_version("v0.0.0-20180306012644-bacd9c7ef1dd")
+    assert osv.valid_version("Go", "v0.0.0-20180306012644-bacd9c7ef1dd")
+    (tmp_path / "go.mod").write_text(
+        "module example.com/app\n\nrequire example.com/dep v1.0.0\n"
+        "require (\n\texample.com/other v0.1.0\n\texample.com/local v1.0.0\n)\n\n"
+        "replace example.com/dep => example.com/dep v1.2.0\n"
+        "replace example.com/local => ./vendor/local\n")
+    pr = lockfiles.parse_lockfile(tmp_path / "go.mod", tmp_path)
+    pkgs = {(p.name, p.version) for p in pr.packages}
+    assert ("example.com/dep", "v1.2.0") in pkgs
+    assert ("example.com/other", "v0.1.0") in pkgs
+    assert not any(n == "example.com/local" for n, _ in pkgs)
+    assert any("example.com/local" in s for s in pr.skipped_entries)
+
+
+def test_go_reachability_matches_imports_only(tmp_path):
+    from proofpatch.suites.deps import _patterns
+    pat = _patterns("github.com/gin-gonic/gin", "Go")[0]
+    assert pat.search('import "github.com/gin-gonic/gin"\n')
+    assert pat.search('import (\n\t"github.com/gin-gonic/gin"\n)\n')
+    assert not pat.search('// import "github.com/gin-gonic/gin"\n')
+    assert not pat.search('var s = "github.com/gin-gonic/gin"\n')
+
+
+def test_go_targets_are_ready_when_image_exists(monkeypatch):
+    from proofpatch import targets
+    monkeypatch.setattr(targets, "image_ready", lambda t: True)
+    for t in targets.ALLOWED:
+        if t.key.startswith("vuln-go-"):
+            assert targets.ready(t)

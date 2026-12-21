@@ -84,3 +84,35 @@ def test_remix_sveltekit_nuxt_are_fully_supported(tmp_path):
         (d / "package.json").write_text(json.dumps({"dependencies": deps}))
         det = detect(d)
         assert det["supported"] and [(a["framework"], a["support"]) for a in det["apps"]] == [(name, "full")]
+
+
+def test_remix_destructured_params_are_a_source():
+    srcs = {"app/routes/api.run.ts": b"""import { exec } from 'child_process';
+export async function loader({ params }) {
+  const { id } = params;
+  return new Response(exec('echo ' + id).toString());
+}
+"""}
+    p = sink_for(map_sources(srcs), "/api/run", "shell")
+    assert p.sink.tainted and "params" in [s.expr for s in p.sources]
+
+
+def test_osv_alias_duplicates_are_collapsed():
+    from proofpatch.suites import osv
+    pkg = osv.LockedPackage("golang.org/x/net", "v0.25.0", "Go", False, "go.mod")
+    a = {"id": "GHSA-qxp5-gwg8-xv66", "aliases": ["GO-2025-3503"], "summary": "x"}
+    b = {"id": "GO-2025-3503", "aliases": ["GHSA-qxp5-gwg8-xv66"], "summary": "x"}
+    seen: set[str] = set()
+    rows = []
+    for rec in (a, b):
+        adv = osv._to_advisory(rec, pkg)
+        names = {adv["id"], *adv["aliases"]}
+        if names & seen:
+            for row in rows:
+                if names & {row["id"], *row["aliases"]}:
+                    row["aliases"] = sorted(({*row["aliases"], *names}) - {row["id"]})
+                    break
+            continue
+        seen |= names
+        rows.append(adv)
+    assert [r["id"] for r in rows] == ["GHSA-qxp5-gwg8-xv66"] and "GO-2025-3503" in rows[0]["aliases"]

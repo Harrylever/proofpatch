@@ -40,7 +40,7 @@ _VERSION_RE = {
                        r"(?:[-_.]?(?:post|rev|r)[-_.]?\d*|-\d+)?(?:[-_.]?dev[-_.]?\d*)?"
                        r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$", re.IGNORECASE),
     "Packagist": re.compile(r"^\d+(?:\.\d+){0,3}(?:-?(?:alpha|beta|rc|patch|pl|p)[.-]?\d*)?$", re.IGNORECASE),
-    "Go": re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+incompatible)?$"),
+    "Go": re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+incompatible)?$"),
 }
 
 
@@ -286,8 +286,26 @@ def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]
         for vid, rec in recs.items():
             if not isinstance(rec, dict):
                 raise OsvError(f"OSV returned no record for {vid}")
-        # mapping is inside the try: a malformed record is an OSV failure (packages stay unchecked)
-        return {k: [_to_advisory(recs[v], uniq[k]) for v in vs] for k, vs in hits.items()}
+        # mapping is inside the try: a malformed record is an OSV failure (packages stay unchecked).
+        # Records that share an alias (GHSA-… and GO-… for one flaw) collapse into the first record,
+        # which keeps the other database ids in its aliases list.
+        out: dict[str, list[dict]] = {}
+        for k, vs in hits.items():
+            seen_ids: set[str] = set()
+            rows: list[dict] = []
+            for v in vs:
+                adv = _to_advisory(recs[v], uniq[k])
+                names = {adv["id"], *adv["aliases"]}
+                if names & seen_ids:
+                    for row in rows:
+                        if names & {row["id"], *row["aliases"]}:
+                            row["aliases"] = sorted(({*row["aliases"], *names}) - {row["id"]})
+                            break
+                    continue
+                seen_ids |= names
+                rows.append(adv)
+            out[k] = rows
+        return out
     except OsvError:
         raise
     except Exception as exc:  # network, HTTP, JSON, malformed records

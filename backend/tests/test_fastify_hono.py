@@ -90,3 +90,36 @@ def test_fastify_and_hono_imports_without_a_manifest(tmp_path):
     h.mkdir()
     (h / "index.ts").write_text("import { Hono } from 'hono';\n")
     assert [(a["framework"], a["support"]) for a in detect(h)["apps"]] == [("Hono", "full")]
+
+
+def test_hono_basepath_is_not_reapplied_per_route():
+    from proofpatch.mapper import RepoIndex
+    from proofpatch.routes import discover
+    srcs = {"index.ts": b"""import { Hono } from 'hono';
+const app = new Hono().basePath('/api');
+app.get('/a', (c) => c.text('a'));
+app.get('/b', (c) => c.text('b'));
+"""}
+    assert {(r.method, r.full_path) for r in discover(RepoIndex(srcs))} == {("GET", "/api/a"), ("GET", "/api/b")}
+
+
+def test_hono_on_accepts_a_string_method():
+    from proofpatch.mapper import RepoIndex
+    from proofpatch.routes import discover
+    srcs = {"index.ts": b"""import { Hono } from 'hono';
+const app = new Hono();
+app.on('GET', '/run', (c) => c.text('ok'));
+"""}
+    assert {(r.method, r.full_path) for r in discover(RepoIndex(srcs))} == {("GET", "/run")}
+
+
+def test_fastify_route_object_shorthand_handler_is_resolved():
+    srcs = {"server.js": b"""const fastify = require('fastify')();
+function handler(request, reply) {
+  const q = request.query.q;
+  return db.prepare("SELECT * FROM t WHERE q = '" + q + "'").all();
+}
+fastify.route({ method: 'GET', url: '/run', handler });
+"""}
+    paths = map_sources(srcs)
+    assert sink_for(paths, "/run", "sql").sink.tainted

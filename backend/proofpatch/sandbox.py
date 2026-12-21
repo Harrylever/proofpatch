@@ -926,18 +926,50 @@ def _go_module(root: Path) -> str | None:
 
 
 def _go_port(root: Path) -> int:
-    pat = re.compile(r'"(?::|0\.0\.0\.0:|localhost:)(\d{4,5})"|Addr:\s*"(?::|0\.0\.0\.0:)(\d{4,5})"'
-                     r'|PORT["\s:=)]+["]?(\d{4,5})')
-    for f in sorted(root.rglob("*.go"))[:80]:
-        if any(part in {"vendor", "testdata"} for part in f.parts):
-            continue
+    """The HTTP listener port: explicit listener calls or server address fields first, so an
+    unrelated `"localhost:5432"` database address earlier in a file cannot win by position."""
+    files = [f for f in sorted(root.rglob("*.go"))[:80]
+             if not any(part in {"vendor", "testdata"} for part in f.parts)]
+    strong = re.compile(
+        r'(?:ListenAndServe|ListenAndServeTLS|Run|Listen|ListenAndServeTLS)\s*\(\s*"[^"]*:(\d{4,5})"'
+        r'|Addr\s*:\s*"[^"]*:(\d{4,5})"')
+    weak = re.compile(r'"localhost:(\d{4,5})"|"(?::|0\.0\.0\.0:)(\d{4,5})"'
+                      r'|PORT["\s:=)]+["]?(\d{4,5})')
+    texts = []
+    for f in files:
         try:
-            m = pat.search(f.read_text(errors="replace"))
+            texts.append(f.read_text(errors="replace"))
         except OSError:
             continue
-        if m:
-            return int(next(g for g in m.groups() if g))
+    for pat in (strong, weak):
+        for text in texts:
+            m = pat.search(text)
+            if m:
+                return int(next(g for g in m.groups() if g))
     return 8080
+
+
+def _go_main_package(root: Path) -> str:
+    """The package holding `func main`: `.` at the module root, else the main package directory
+    (e.g. `./cmd/server`) so services in the standard cmd/ layout build."""
+    candidates: list[Path] = []
+    for f in sorted(root.rglob("*.go"))[:400]:
+        if any(part in {"vendor", "testdata", "node_modules"} for part in f.parts):
+            continue
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        if re.search(r"^package\s+main\b", text, re.M) and re.search(r"^func\s+main\s*\(", text, re.M):
+            candidates.append(f.parent)
+    if not candidates:
+        return "."
+    if root in candidates:
+        return "."
+    # prefer cmd/<name>, then the shallowest main package
+    candidates.sort(key=lambda d: (0 if "cmd" in d.relative_to(root).parts else 1, len(d.parts), str(d)))
+    rel = candidates[0].relative_to(root).as_posix()
+    return "." if rel in ("", ".") else f"./{rel}"
 
 
 def _go_label(root: Path) -> str | None:
@@ -967,7 +999,7 @@ def _go_dockerfile(root: Path) -> str:
              f"COPY go.mod{sums} ./",
              "RUN go mod download",
              "COPY . /app",
-             "RUN go build -o /app/server .",
+             f"RUN go build -o /app/server {_go_main_package(root)}",
              "USER 65534:65534",
              f"EXPOSE {port}",
              'CMD ["/app/server"]']
@@ -1222,6 +1254,7 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
         return None
     prefix, rest = instructions[:source_idx], instructions[source_idx:]
     deps_lines: list[str] = []
+    workdir = "/"
     keep_meta: list[str] = []  # CMD/ENTRYPOINT/EXPOSE before the split: still the image's config
     args_lines: list[str] = []  # ARGs are per-stage: re-declare them for the app stage
     managers: set[str] = set()
@@ -1238,7 +1271,22 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
         elif cmd == "ARG":
             deps_lines.append(ins)
             args_lines.append(ins)
-        elif cmd in {"FROM", "ENV", "WORKDIR", "COPY", "ADD", "LABEL"}:
+        elif cmd == "WORKDIR":
+            workdir = ins.split(None, 1)[1].strip() if len(ins.split(None, 1)) > 1 else workdir
+            deps_lines.append(ins)
+        elif cmd in {"COPY", "ADD"}:
+            # a manifest may only land in the workdir: `COPY --chmod=755 go.sum /usr/local/go/bin/go`
+            # would otherwise replace a trusted executable that runs with network next
+            flags, operands = _copy_flags_operands(ins.split())
+            if flags == [COMPOSER_COPY_FLAG] and operands == COMPOSER_COPY_OPERANDS:
+                deps_lines.append(ins)  # the harness's own composer binary copy
+                continue
+            dest = operands[-1] if operands else ""
+            if any(f.startswith("--chmod") for f in flags) or (dest.startswith("/") and
+                                                               dest.rstrip("/") != workdir.rstrip("/")):
+                return None
+            deps_lines.append(ins)
+        elif cmd in {"FROM", "ENV", "LABEL"}:
             deps_lines.append(ins)
         elif cmd in {"CMD", "ENTRYPOINT", "EXPOSE"}:
             keep_meta.append(ins)

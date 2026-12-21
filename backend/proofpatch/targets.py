@@ -152,5 +152,6 @@ def image_ready(t: AllowedTarget) -> bool:
 def ready(t: AllowedTarget) -> bool:
     """Prepared on this server: the source is there and its image is built."""
     manifest = any((t.path / name).is_file()
-                   for name in ("package.json", "requirements.txt", "pyproject.toml", "composer.json"))
+                   for name in ("package.json", "requirements.txt", "pyproject.toml", "composer.json",
+                                "go.mod"))
     return manifest and image_ready(t)

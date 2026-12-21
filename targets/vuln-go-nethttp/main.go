@@ -20,6 +20,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	db.SetMaxOpenConns(1) // one connection: each :memory: connection is a separate database
 	_, err = db.Exec(`
 		CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password TEXT, role TEXT);
 		INSERT INTO users (username, password, role) VALUES
