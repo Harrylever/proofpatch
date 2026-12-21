@@ -163,3 +163,20 @@ def test_requirements_pathological_line_is_fast(tmp_path):
     parsed = parse_lockfile(tmp_path / "requirements.txt", tmp_path)
     assert time.perf_counter() - t < 1.0
     assert [(p.name, p.version) for p in parsed.packages] == [("ok", "1.0.0")]
+
+
+def test_requirements_star_txt_variants_are_found_and_parsed(tmp_path):
+    (tmp_path / "requirements-prod.txt").write_text("flask==2.0.1\n")
+    (tmp_path / "requirements-dev.txt").write_text("pytest==7.0.0\n")
+    (tmp_path / "requirements_test.txt").write_text("tox==4.0.0\n")
+    (tmp_path / "requirements.txt").write_text("requests==2.31.0\n")
+    (tmp_path / "notrequirements.txt").write_text("x==1.0.0\n")
+    (tmp_path / "requirements.in").write_text("y==1.0.0\n")
+    found = [p.name for p in find_lockfiles(tmp_path)]
+    assert sorted(found) == ["requirements-dev.txt", "requirements-prod.txt", "requirements.txt",
+                             "requirements_test.txt"]
+    assert len(found) == len(set(found))
+    pkgs, _ = resolve_packages(tmp_path)
+    assert sorted(p.name for p in pkgs) == ["flask", "pytest", "requests", "tox"]
+    assert {p.lockfile for p in pkgs} == {"requirements-prod.txt", "requirements-dev.txt",
+                                          "requirements_test.txt", "requirements.txt"}

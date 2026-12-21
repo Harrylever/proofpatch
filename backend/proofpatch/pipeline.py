@@ -167,8 +167,14 @@ def _scan(ing: IngestResult, paths: list, stack: dict, emit, metrics: dict, *, p
         return [], {}
     emit("step", step="scan", status="start")
     t0 = time.perf_counter()
-    found = suites.run_static(ing.root, ing.files, paths, stack)
-    summary = suites_deps.last_summary()
+    try:
+        found = suites.run_static(ing.root, ing.files, paths, stack)
+        summary = suites_deps.last_summary()
+    except Exception as exc:  # noqa: BLE001 - a scan failure must never abort the audit
+        metrics["phases_ms"]["scan"] = round((time.perf_counter() - t0) * 1000, 2)
+        reason = f"scan failed: {type(exc).__name__}: {exc}"[:300]
+        emit("step", step="scan", status="skipped", reason=reason)
+        return [], {"deps": {**suites_deps.last_summary(), "error": reason}}
     metrics["phases_ms"]["scan"] = round((time.perf_counter() - t0) * 1000, 2)
     emit("step", step="scan", status="done", findings=[suites.card(f) for f in found], summary=summary)
     return found, {"deps": summary}

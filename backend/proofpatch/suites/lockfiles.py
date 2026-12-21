@@ -18,6 +18,7 @@ LOCKFILE_NAMES = {
     "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "requirements.txt",
     "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock",
 }
+_REQUIREMENTS_NAME = re.compile(r"^requirements[\w.-]*\.txt$")  # requirements*.txt (-prod, -dev, ...)
 BUN_LOCKB_REASON = ("binary bun.lockb cannot be read without the bun toolchain; "
                     "commit bun.lock")
 
@@ -271,7 +272,7 @@ def _kind(path: Path) -> str | None:
     n = path.name
     if n in LOCKFILE_NAMES:
         return n
-    if n.endswith(".txt") and path.parent.name == "requirements":
+    if n.endswith(".txt") and (path.parent.name == "requirements" or _REQUIREMENTS_NAME.match(n)):
         return "requirements.txt"
     return None
 
@@ -312,6 +313,8 @@ def parse_lockfile(path: Path, root: Path) -> LockParse | None:
 
 def _candidates(d: Path) -> list[Path]:
     out = [d / n for n in sorted(LOCKFILE_NAMES) if (d / n).is_file()]
+    out += sorted(p for p in d.glob("requirements*.txt")
+                  if p.name != "requirements.txt" and _REQUIREMENTS_NAME.match(p.name) and p.is_file())
     req = d / "requirements"
     if req.is_dir():
         out += sorted(p for p in req.glob("*.txt") if p.is_file())

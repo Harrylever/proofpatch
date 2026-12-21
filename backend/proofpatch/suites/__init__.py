@@ -48,6 +48,16 @@ class Suite:
 
 
 SUITES: list[Suite] = []
+SEVERITY_BANDS = ("critical", "high", "medium", "low", "unknown")
+
+
+def rank_key(f: dict) -> tuple:
+    """Within a family: severity band, then CVSS descending (package advisories), then id."""
+    sev = f.get("severity")
+    cvss = (f.get("subject") or {}).get("cvss")
+    score = float(cvss) if isinstance(cvss, (int, float)) and not isinstance(cvss, bool) else -1.0
+    band = SEVERITY_BANDS.index(sev) if sev in SEVERITY_BANDS else len(SEVERITY_BANDS)
+    return (f.get("family", ""), band, -score, f.get("id", ""))
 
 
 def run_static(root: Path, files: list[str], paths: list, stack: dict) -> list[dict]:
@@ -55,7 +65,7 @@ def run_static(root: Path, files: list[str], paths: list, stack: dict) -> list[d
     for suite in SUITES:
         for f in suite.detect(root, files, paths, stack):
             seen.setdefault(f["id"], f)
-    return sorted(seen.values(), key=lambda f: (f["family"], f["id"]))
+    return sorted(seen.values(), key=rank_key)
 
 
 def card(f: dict) -> dict:

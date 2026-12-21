@@ -1,38 +1,69 @@
-"""Dependency CVE suite: lockfile pins matched against an OSV snapshot, plus import reachability.
+"""Dependency CVE suite: lockfile pins matched against OSV advisories, plus import reachability.
 
-Static only: reads lockfiles and source text, never runs repo code. An advisory match is a
-deterministic observation, so findings are ``confirmed`` (never ``proven``).
+Static only: reads lockfiles and source text, never runs repo code. Advisory data comes from the
+bundled snapshot plus a live OSV lookup for packages it does not cover (``osv.lookup``). An advisory
+match is a deterministic observation, so findings are ``confirmed`` (never ``proven``). The summary
+counts every package as checked or unchecked, so "no advisory" is never confused with "not looked up".
 """
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from . import lockfiles, make_finding
-from .osv import advisories_for, load_snapshot
+from . import lockfiles, make_finding, osv
+from .osv import load_snapshot
 
 MAX_SITES = 5
 _summary: dict = {}
 
 
 def _blank() -> dict:
-    return {"lockfiles": [], "packages": 0, "advisories": 0, "truncated": False, "skipped": {}}
+    return {"lockfiles": [], "packages": 0, "advisories": 0, "truncated": False, "skipped": {},
+            "checked": 0, "unchecked": 0, "snapshot_generated_at": "", "live_checked": 0,
+            "live_error": "", "unchecked_reason": ""}
 
 
 def last_summary() -> dict:
     return dict(_summary) if _summary else _blank()
 
 
-def _severity(cvss) -> str:
-    if not isinstance(cvss, (int, float)):
-        return "unknown"
-    if cvss >= 9:
-        return "critical"
-    if cvss >= 7:
-        return "high"
-    if cvss >= 4:
-        return "medium"
-    return "low"
+def _severity(adv: dict) -> str:
+    """CVSS band, falling back to the advisory's own label (CRITICAL/HIGH/MEDIUM/LOW)."""
+    return osv.band(adv)
+
+
+def _unchecked_reason(info: dict) -> str:
+    parts = []
+    if info.get("offline"):
+        parts.append("live OSV lookup is off: OSV_OFFLINE=1")
+    if info.get("live_error"):
+        parts.append(f"live OSV lookup failed: {info['live_error']}")
+    if info.get("invalid_versions"):
+        parts.append(f"{info['invalid_versions']} version(s) are not plain release numbers")
+    return "; ".join(parts)
+
+
+def coverage_line(summary: dict | None) -> str | None:
+    """One line saying what the dependency scan covered; None when no lockfile was found."""
+    s = summary or {}
+    if not s.get("lockfiles"):
+        return None
+    files = ", ".join(s["lockfiles"])
+    line = (f"{s.get('packages', 0):,} packages from {files}; "
+            f"{s.get('unchecked', 0):,} without advisory data (not checked)")
+    if s.get("live_checked"):
+        line += f"; {s['live_checked']:,} looked up live on OSV"
+    gen = str(s.get("snapshot_generated_at") or "")[:10]
+    line += f"; snapshot {gen or 'missing'}"
+    if s.get("unchecked") and s.get("unchecked_reason"):
+        line += f" ({s['unchecked_reason']})"
+    if s.get("truncated"):
+        line += "; package cap reached, later packages not scanned"
+    return line
+
+
+def skipped_lines(summary: dict | None) -> list[str]:
+    return [f"skipped {lf}: {why}" for lf, why in ((summary or {}).get("skipped") or {}).items()]
 
 
 def _patterns(name: str, ecosystem: str) -> list[re.Pattern]:
@@ -76,12 +107,13 @@ def reachability_for(name: str, ecosystem: str, root: Path, files: list[str]) ->
 
 
 def detect(root: Path, files: list[str], paths: list, stack: dict,
-           snapshot: dict | None = None) -> list[dict]:
+           snapshot: dict | None = None, fetch=None) -> list[dict]:
     global _summary
     _summary = _blank()
     pkgs, parses = lockfiles.resolve_packages(root)
     if snapshot is None:
         snapshot = load_snapshot()
+    _summary["snapshot_generated_at"] = str(snapshot.get("generated_at") or "")
     for parse in parses:
         if parse.skipped_reason.startswith("package cap"):
             _summary["truncated"] = True
@@ -90,10 +122,15 @@ def detect(root: Path, files: list[str], paths: list, stack: dict,
         if parse.lockfile:
             _summary["lockfiles"].append(parse.lockfile)
     _summary["packages"] = len(pkgs)
+    entries, info = osv.lookup(pkgs, snapshot, fetch=fetch) if pkgs else ({}, {})
+    checked = sum(1 for p in pkgs if osv.key(p.ecosystem, p.name, p.version) in entries)
+    _summary.update(checked=checked, unchecked=len(pkgs) - checked,
+                    live_checked=info.get("live_checked", 0), live_error=info.get("live_error", ""),
+                    unchecked_reason=_unchecked_reason(info) if checked < len(pkgs) else "")
     out: list[dict] = []
     for pkg in pkgs:
         reach = None
-        for adv in advisories_for(pkg, snapshot):
+        for adv in osv.active(entries.get(osv.key(pkg.ecosystem, pkg.name, pkg.version), [])):
             if reach is None:
                 reach = reachability_for(pkg.name, pkg.ecosystem, root, files)
             fixed = adv.get("fixed")
@@ -101,7 +138,8 @@ def detect(root: Path, files: list[str], paths: list, stack: dict,
                 type="package-advisory", family="dep_cve",
                 subject={"package": pkg.name, "version": pkg.version,
                          "ecosystem": pkg.ecosystem, "advisories": [adv["id"]],
-                         "fixed": [fixed] if fixed else [], "lockfile": pkg.lockfile},
+                         "fixed": [fixed] if fixed else [], "lockfile": pkg.lockfile,
+                         "cvss": adv.get("cvss")},
                 title=f"Vulnerable dependency: {pkg.name}@{pkg.version}",
                 detail=adv.get("summary") or adv["id"],
                 evidence_state="confirmed",
@@ -110,7 +148,7 @@ def detect(root: Path, files: list[str], paths: list, stack: dict,
                 remediation=(f"Upgrade {pkg.name} to {fixed} or later (recommended; not applied)"
                              if fixed else f"No fixed version published for {pkg.name}; "
                              "review the advisory (recommended; not applied)"),
-                severity=_severity(adv.get("cvss")),
+                severity=_severity(adv),
                 reachability=dict(reach),
             )
             # one finding per (package, advisory): keep ids distinct for run_static dedupe

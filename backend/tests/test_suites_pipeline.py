@@ -66,3 +66,28 @@ def test_pasted_code_skips_scan(tmp_path, monkeypatch):
     scan = [e for e in events if e.get("step") == "scan"]
     assert scan == [{"step": "scan", "status": "skipped", "reason": "pasted code has no lockfiles"}]
     assert res["suite_findings"] == []
+
+
+def test_scan_summary_carries_coverage(tmp_path, monkeypatch):
+    res, events = _run(tmp_path, monkeypatch, _repo(tmp_path, express=True))
+    s = res["suites"]["deps"]
+    # lodash is in the fixture snapshot; express is not and OSV_OFFLINE=1 keeps it unchecked
+    assert (s["packages"], s["checked"], s["unchecked"]) == (2, 1, 1)
+    assert s["snapshot_generated_at"] == "2026-12-21T00:00:00+00:00"
+    md = Path(res["report"]["path"]).read_text()
+    assert ("Dependency scan: 2 packages from package-lock.json; 1 without advisory data (not checked); "
+            "snapshot 2026-12-21") in md
+
+
+def test_scan_failure_never_aborts_the_audit(tmp_path, monkeypatch):
+    from proofpatch import suites
+
+    def boom(*a, **k):
+        raise RuntimeError("suite exploded")
+    monkeypatch.setattr(suites, "run_static", boom)
+    res, events = _run(tmp_path, monkeypatch, _repo(tmp_path, express=True))
+    scan = [e for e in events if e.get("step") == "scan"]
+    assert scan[-1]["status"] == "skipped" and "suite exploded" in scan[-1]["reason"]
+    assert res["suite_findings"] == [] and "suite exploded" in res["suites"]["deps"]["error"]
+    assert any(e.get("step") == "triage" and e.get("status") == "done" for e in events)
+    assert "scan" in res["metrics"]["phases_ms"] and Path(res["report"]["path"]).exists()
