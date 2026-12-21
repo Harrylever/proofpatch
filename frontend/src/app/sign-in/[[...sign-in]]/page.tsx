@@ -1,12 +1,13 @@
 import { SignIn } from "@clerk/nextjs";
 import { Suspense } from "react";
+import { AuthShell } from "@/components/auth-shell";
 
 export default function SignInPage() {
   return (
-    <div className="flex min-h-screen items-center justify-center">
+    <AuthShell title="Sign in to proofpatch">
       <Suspense>
         <SignIn />
       </Suspense>
-    </div>
+    </AuthShell>
   );
 }

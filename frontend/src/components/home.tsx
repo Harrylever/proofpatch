@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
-import { OrganizationSwitcher, Show, SignInButton, UserButton } from "@clerk/nextjs";
+import { OrganizationSwitcher, Show, UserButton } from "@clerk/nextjs";
+import Link from "next/link";
 import { ClosingCta } from "@/components/closing";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
@@ -146,14 +147,12 @@ export function Home() {
             </nav>
             <div className="flex items-center gap-4">
               <Show when="signed-out">
-                <SignInButton mode="modal">
-                  <button
-                    type="button"
-                    className="hidden text-[15px] text-[#fbfaf9]/75 transition-colors hover:text-[#fbfaf9] sm:inline"
-                  >
-                    Sign in
-                  </button>
-                </SignInButton>
+                <Link
+                  href="/sign-in"
+                  className="hidden text-[15px] text-[#fbfaf9]/75 transition-colors hover:text-[#fbfaf9] sm:inline"
+                >
+                  Sign in
+                </Link>
               </Show>
               <Show when="signed-in">
                 <OrganizationSwitcher hidePersonal />
