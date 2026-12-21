@@ -147,7 +147,7 @@ def test_redaction_is_linear_on_pathological_input():
     ('https://user:p"ss@host/pkg', "https://***@host/pkg"),
     ("https://user:p%40ss@host/pkg", "https://***@host/pkg"),
     ("https://user:pass@host/pkg", "https://***@host/pkg"),
-    ("https://user:pw@host.example?x=a@b", "https://***@host.example?x=a@b"),
+    ("https://user:pw@host.example?x=a@b", "https://***@b"),  # fail-safe: host-like text after @ is not trusted
     ("https://user:p?ss@host/x", "https://***@host/x"),
     ("https://user:p#ss@host/x", "https://***@host/x"),
     ("https://host.example?x=a@b", "https://host.example?x=a@b"),
@@ -158,13 +158,24 @@ def test_redaction_is_linear_on_pathological_input():
     ("https://user:p@ss?word@host/x", "https://***@host/x"),
     ("https://user:p@ss#word@host/x", "https://***@host/x"),
     ("https://user:p@ss?word@host.example/x", "https://***@host.example/x"),
-    ("https://user:pw@host.example:8080?x=a@b", "https://***@host.example:8080?x=a@b"),
+    ("https://user:pw@host.example:8080?x=a@b", "https://***@b"),
+    ("https://user:p@ss.example?word@host/x", "https://***@host/x"),  # dotted password fragment
+    ("https://user:p@ss.example#word@host/x", "https://***@host/x"),
     ("https://user:" + "a" * 2100 + "?b@host/x", "https://***@host/x"),
     ("https://user:" + "a" * 2100 + "#b@host/x", "https://***@host/x"),
     ("see http://plain/y?x=a@b ok", "see http://plain/y?x=a@b ok"),
 ])
 def test_redaction_consumes_complete_userinfo(url, expected):
     assert lockfiles._redact(url) == expected
+
+
+def test_redaction_has_no_backtracking_on_dotted_authority():
+    import time
+    for n in (24, 2000):
+        url = "git+https://u:p@" + "a." * n + "a:bad?x=@h/x"
+        t0 = time.perf_counter()
+        assert lockfiles._redact(url) == "git+https://***@h/x"
+        assert time.perf_counter() - t0 < 1.0
 
 
 def test_redaction_is_linear_on_repeated_urls():

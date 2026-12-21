@@ -68,19 +68,18 @@ class _Acc:
 _SCHEME = re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://")
 _AUTH = re.compile(r"[^/\s?#]*")  # authority up to the first path, query, fragment or space
 _STOP = re.compile(r"[/\s]")  # userinfo never extends past the path or the token
-_HOST = re.compile(r"(?:(?:[^@\s/?#:]+\.)+[^@\s/?#:]+|localhost|\[[0-9a-fA-F:]+\])(?::\d+)?")
 
 
 def _redact(text: str) -> str:
     """Strip URL credentials (user:pass@) from a diagnostic before it is stored or printed.
 
-    Userinfo runs through the last @ before the path (/) or whitespace. When the authority
-    before a raw ? or # already holds an @, the query is only a real query if the part after
-    that @ looks like a host (host.example, localhost, [v6], optional :port); otherwise the
-    ?/# was inside the password and userinfo continues to the later @. With no @ in the
-    authority, a ?/# before the @ is a password delimiter only when a user:password colon
-    precedes it, so host?x=a@b stays a credential-free query. Matching is position-based and
-    reads only up to the next / or whitespace: no suffix copy, no length cap, no backtracking."""
+    Fail-safe: userinfo runs through the last @ before the path (/) or whitespace. A host-like
+    part after an earlier @ is not trusted, because a password may itself hold a raw ?/#, an @
+    and a dot, so a credential URL with an @ in its query loses its host and query here rather
+    than risk leaking password text. With no @ in the authority, a ?/# before the @ is a
+    password delimiter only when a user:password colon precedes it, so host?x=a@b stays a
+    credential-free query. Matching is position-based and reads only up to the next / or
+    whitespace: no suffix copy, no length cap, no regex backtracking."""
     out: list[str] = []
     pos = 0
     for m in _SCHEME.finditer(text):
@@ -95,11 +94,7 @@ def _redact(text: str) -> str:
             pos = start
             continue
         auth_end = _AUTH.match(text, start).end()
-        at_auth = text.rfind("@", start, auth_end)
-        if at_auth != -1 and at > at_auth:
-            if _HOST.fullmatch(text[at_auth + 1:auth_end]):
-                at = at_auth
-        elif at_auth == -1 and ":" not in text[start:auth_end]:
+        if text.find("@", start, auth_end) == -1 and ":" not in text[start:auth_end]:
             pos = start
             continue
         out.append("***@")
