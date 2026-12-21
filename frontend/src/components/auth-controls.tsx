@@ -1,12 +1,19 @@
 "use client";
 
-import { OrganizationSwitcher, UserButton, useClerk } from "@clerk/nextjs";
+import { OrganizationSwitcher, UserButton, useClerk, useOrganization, useUser } from "@clerk/nextjs";
 
-/** Signed-in header controls: organization switcher, account avatar, and an explicit Sign out. */
+/** Signed-in header controls: organization switcher, account label, avatar, and an explicit Sign out. */
 export function SignedInControls() {
   const { signOut } = useClerk();
+  const { user } = useUser();
+  const { organization } = useOrganization();
+  const label = organization?.name ?? user?.primaryEmailAddress?.emailAddress ?? user?.fullName ?? "Signed in";
+
   return (
     <div className="flex items-center gap-3">
+      <span className="hidden max-w-[160px] truncate text-[15px] text-[#fbfaf9]/75 xl:inline" title={label}>
+        {label}
+      </span>
       <OrganizationSwitcher
         hidePersonal
         appearance={{
