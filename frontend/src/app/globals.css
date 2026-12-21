@@ -545,22 +545,3 @@
 }
 
 
-/* ── Footer skyline: windows and beacons ─────────────────── */
-
-@media (prefers-reduced-motion: no-preference) {
-  .footer-window {
-    animation: footer-window 6s ease-in-out infinite;
-  }
-  .footer-beacon {
-    animation: footer-beacon 2.4s ease-in-out infinite;
-  }
-}
-@keyframes footer-window {
-  0%, 100% { opacity: 0.2; }
-  45%, 55% { opacity: 1; }
-  70% { opacity: 0.35; }
-}
-@keyframes footer-beacon {
-  0%, 100% { opacity: 0.15; }
-  50% { opacity: 1; }
-}
