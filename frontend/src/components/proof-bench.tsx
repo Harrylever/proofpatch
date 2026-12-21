@@ -125,6 +125,9 @@ export function ProofBench({
   const after = fix?.exploitAfter[hitIndex];
   const normal = fix ? (fix.checkAfter.find((r) => r.marker_excerpt) ?? fix.checkAfter.at(-1)) : undefined;
   const title = finding?.tags?.title ?? finding?.vuln_type ?? "Flaw";
+  // a marker can be confirmed without being in this response (blind SSRF: the sandbox canary saw it)
+  const markerInResponse =
+    !!proof.plan.marker && visibleText(before?.marker_excerpt ?? before?.body ?? "").includes(proof.plan.marker);
 
   return (
     <section aria-labelledby="proof-title" className="flex flex-col gap-6">
@@ -164,10 +167,18 @@ export function ProofBench({
             {before && <Response r={before} marker={proof.plan.marker} tone="exploit" />}
             <p className="font-sans text-sm leading-normal text-muted-foreground">
               {proof.proof === "marker" ? (
-                <>
-                  The response contains <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which
-                  is not in the request. It only appears if the payload ran.
-                </>
+                markerInResponse ? (
+                  <>
+                    The response contains <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which
+                    is not in the request. It only appears if the payload ran.
+                  </>
+                ) : (
+                  <>
+                    The sandbox canary received the request carrying{" "}
+                    <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which is not in the
+                    request. It only arrives if the payload ran.
+                  </>
+                )
               ) : (
                 <>No marker appeared; a model judged the evidence: {proof.judge}</>
               )}

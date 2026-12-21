@@ -257,10 +257,14 @@ export function RunReceipt({
   const adds = diffLines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
   const dels = diffLines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
   const marker = proof?.plan.marker ?? "";
-  // only a marker proof put the marker in the response; a judged proof was confirmed by the model
+  // only claim a leak when the marker is actually in the response: a blind SSRF proof is confirmed
+  // by the sandbox canary seeing the request, and a judged proof by the model, not by the body
+  const beforeBody = visibleText(before?.marker_excerpt ?? before?.body ?? "");
+  const markerInResponse = !!marker && beforeBody.includes(marker);
   const beforeLabel = (() => {
     if (before?.status == null) return "—";
-    if (proof?.proof === "marker" && marker) return `HTTP ${before.status} · ${marker} leaked`;
+    if (proof?.proof === "marker" && markerInResponse) return `HTTP ${before.status} · ${marker} leaked`;
+    if (proof?.proof === "marker" && marker) return `HTTP ${before.status} · marker seen by canary`;
     if (proof?.proof === "judged") return `HTTP ${before.status} · model-judged`;
     return `HTTP ${before.status}`;
   })();
@@ -368,12 +372,14 @@ export function AlsoTried({
 }) {
   // membership and outcome come from the recorded attempts, not from what was merely ranked
   const attempted = new Set<string>();
-  const confirmed = new Set<string>();
+  const proven = new Set<string>();  // confirmed by a marker in the response
+  const judged = new Set<string>();  // confirmed by the model's judgement only, not deterministic proof
   for (const a of attempts) {
     if (a.stage === "exploit" && a.plan) attempted.add(a.finding_id);
     else if (a.stage === "verify") {
       attempted.add(a.finding_id);
-      if (a.confirmed) confirmed.add(a.finding_id);
+      if (a.confirmed && a.proof === "marker") proven.add(a.finding_id);
+      else if (a.confirmed && a.proof === "judged") judged.add(a.finding_id);
     }
   }
   const rest = findings.filter((f) => f.id !== primaryId && attempted.has(f.id));
@@ -383,12 +389,12 @@ export function AlsoTried({
       <h2 className="m-0 text-[15px] font-semibold">Also tried on this run</h2>
       <ul className="m-0 mt-3 list-none p-0 font-mono text-[13px] leading-[2]">
         {rest.slice(0, 8).map((f) => {
-          const proven = confirmed.has(f.id);
+          const state = proven.has(f.id) ? "proven" : judged.has(f.id) ? "model-judged" : "not proven";
           return (
             <li key={f.id} className="flex justify-between gap-4">
               <span className="truncate">{f.route}</span>
-              <span className={cn("shrink-0", proven ? "text-pass-ink" : "text-quiet")}>
-                {proven ? "proven" : "not proven"} · {f.score}/10
+              <span className={cn("shrink-0", state === "proven" ? "text-pass-ink" : "text-quiet")}>
+                {state} · {f.score}/10
               </span>
             </li>
           );

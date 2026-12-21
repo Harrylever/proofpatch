@@ -59,6 +59,7 @@ A visitor's repo would run its own build steps (`npm install` scripts, its Docke
    ```bash
    NEXT_PUBLIC_WORKER_URL=https://worker.example.com NEXT_PUBLIC_SITE_URL=https://proofpatch.example.com bun run build
    ```
+   The page also needs Clerk's keys (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` from the Clerk dashboard, never committed) in the build and runtime environment: `ClerkProvider` and `clerkMiddleware()` wrap every route, so the landing page and shared replays need them as much as `/sign-in` does. CI's build runs without them; a deployed page does not.
 
 ## Alternative: a Railway Sandbox instead of a VM
 
