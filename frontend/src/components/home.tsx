@@ -1,9 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
-import { Show } from "@clerk/nextjs";
-import { SignedInControls } from "@/components/auth-controls";
-import Link from "next/link";
 import { ClosingCta } from "@/components/closing";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
@@ -41,7 +38,7 @@ function subscribeUrl(onChange: () => void) {
 const readRunParam = () => new URLSearchParams(window.location.search).get("run");
 const noRunOnServer = () => null;
 
-export function Home() {
+export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
   const runId = useSyncExternalStore(subscribeUrl, readRunParam, noRunOnServer);
   const [health, setHealth] = useState<Health | null>(null);
   const [workerDown, setWorkerDown] = useState(false);
@@ -163,17 +160,7 @@ export function Home() {
                 <span className="sr-only">{status.full}</span>
                 <span aria-hidden>{status.short.split(" · ")[0]}</span>
               </p>
-              <Show when="signed-out">
-                <Link
-                  href="/sign-in"
-                  className="hidden h-10 items-center border border-[#fbfaf9]/35 px-5 text-[15px] text-[#fbfaf9] transition-colors hover:border-[#fbfaf9] hover:bg-[#fbfaf9] hover:text-ink sm:inline-flex"
-                >
-                  Sign in
-                </Link>
-              </Show>
-              <Show when="signed-in">
-                <SignedInControls />
-              </Show>
+              {headerAuth}
             </div>
           </header>
 
