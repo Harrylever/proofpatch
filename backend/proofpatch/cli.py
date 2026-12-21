@@ -118,6 +118,17 @@ def render(res: dict) -> str:
             f"{p['method']} {p['route']}  {p['sink']['file'] or p['file']}:{where} "
             f"({p['sink']['kind']} via {p['sink']['call']}"
             f"{', through ' + p['via'] if p['via'] else ''})\n   {f['reason']}")
+    deps = [f for f in res.get("suite_findings") or [] if f["family"] == "dep_cve"]
+    if deps:
+        out.append(f"Vulnerable dependencies: {len(deps)} confirmed (advisory match)")
+        for f in deps:
+            sub = f["subject"]
+            fixed = ", ".join(sub.get("fixed") or []) or "none published"
+            reach = f["reachability"] or {}
+            where = (f"imported at {', '.join(reach.get('import_sites') or [])}" if reach.get("imported")
+                     else "not imported in scanned source")
+            out.append(f"  {sub['package']}@{sub['version']} {', '.join(sub.get('advisories') or [])} "
+                       f"fixed-in {fixed} {where}")
     if "exploit" in res:
         out += render_exploit(res["exploit"])
     if bm := res.get("benchmark"):
