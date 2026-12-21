@@ -24,6 +24,8 @@ for img in node:22-slim node:12-alpine mongo:4.4 python:3.12-slim php:8.3-cli co
 echo "== target images (each built once, with network)"
 docker build -q -t proofpatch/cache:vuln-express targets/vuln-express >/dev/null
 docker build -q -t proofpatch/cache:vuln-nest targets/vuln-nest >/dev/null
+docker build -q -t proofpatch/cache:vuln-fastify targets/vuln-fastify >/dev/null
+docker build -q -t proofpatch/cache:vuln-hono targets/vuln-hono >/dev/null
 docker build -q -t proofpatch/cache:nodegoat workdir/nodegoat >/dev/null
 docker build -q -t proofpatch/cache:vuln-fastapi targets/vuln-fastapi >/dev/null
 docker build -q -t proofpatch/cache:vuln-flask targets/vuln-flask >/dev/null
@@ -42,6 +44,8 @@ check() {  # key, source dir, work dir, owner: build exactly like the public wor
 echo "== offline build check"
 check vuln-express targets/vuln-express /app node:node
 check vuln-nest targets/vuln-nest /app node:node
+check vuln-fastify targets/vuln-fastify /app node:node
+check vuln-hono targets/vuln-hono /app node:node
 check nodegoat workdir/nodegoat /home/node/app node:node
 check vuln-fastapi targets/vuln-fastapi /app 65534:65534
 check vuln-flask targets/vuln-flask /app 65534:65534

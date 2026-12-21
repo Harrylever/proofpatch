@@ -52,6 +52,16 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         path=REPO_ROOT / "targets" / "vuln-nest", workdir="/app",
     ),
     AllowedTarget(
+        key="vuln-fastify", label="Fastify app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-fastify",),
+        path=REPO_ROOT / "targets" / "vuln-fastify", workdir="/app",
+    ),
+    AllowedTarget(
+        key="vuln-hono", label="Hono app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-hono",),
+        path=REPO_ROOT / "targets" / "vuln-hono", workdir="/app",
+    ),
+    AllowedTarget(
         key="vuln-fastapi", label="FastAPI app",
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-fastapi",),
         path=REPO_ROOT / "targets" / "vuln-fastapi", workdir="/app",

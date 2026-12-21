@@ -4,7 +4,7 @@ cannot map is told so plainly instead of ending in a misleading "nothing to prov
 No model calls: package.json dependencies, Python requirement files, and the manifests of other
 ecosystems (go.mod, pom.xml, Gemfile, ...). A folder without a manifest falls back to the imports
 in its source files. Each app found (a monorepo has several) gets a support level:
-  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS, Next.js, FastAPI, Flask, Django, Laravel)
+  full: mapped, triaged, proven in the sandbox and fixed (Express, Fastify, Hono, NestJS, Next.js, FastAPI, Flask, Django, Laravel)
   map:  mapped and triaged; findings stay "found, not yet proven"
   none: not supported yet
 """
@@ -20,7 +20,7 @@ SKIP = {"node_modules", ".git", "dist", "build", ".venv", "venv", "__pycache__",
 JS_FRAMEWORKS = [
     ("@nestjs/core", "NestJS", "full"),
     ("express", "Express", "full"),
-    ("fastify", "Fastify", "none"),
+    ("fastify", "Fastify", "full"),
     ("koa", "Koa", "none"),
     ("@hapi/hapi", "Hapi", "none"),
     ("hapi", "Hapi", "none"),
@@ -31,7 +31,7 @@ JS_FRAMEWORKS = [
     ("nuxt", "Nuxt", "none"),
     ("@sveltejs/kit", "SvelteKit", "none"),
     ("@remix-run/node", "Remix", "none"),
-    ("hono", "Hono", "none"),
+    ("hono", "Hono", "full"),
 ]
 FRONTEND_DEPS = {"react", "vue", "svelte", "@angular/core", "solid-js", "preact", "vite"}
 PY_FRAMEWORKS = [
@@ -61,6 +61,9 @@ SOURCE_HINTS = [
     (re.compile(r"""@nestjs/(core|common)"""), "NestJS", "TypeScript", "full", (".ts", ".tsx", ".js")),
     (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full",
      (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"""require\(['"]fastify['"]\)|from ['"]fastify['"]"""), "Fastify", "JavaScript", "full",
+     (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"""from ['"]hono['"]"""), "Hono", "TypeScript", "full", (".js", ".ts", ".mjs", ".cjs")),
     (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full", (".py",)),
     (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full", (".py",)),
     (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full", (".py",)),
@@ -68,7 +71,7 @@ SOURCE_HINTS = [
     (re.compile(r"^<\?php", re.MULTILINE), "Other PHP", "PHP", "none", (".php",)),
 ]
 NO_FRAMEWORK = "no server framework found"
-SUPPORTED_TEXT = ("proofpatch maps Express, NestJS, Next.js, FastAPI, Flask, Django and Laravel "
+SUPPORTED_TEXT = ("proofpatch maps Express, Fastify, Hono, NestJS, Next.js, FastAPI, Flask, Django and Laravel "
                   "(all proven and fixed in a sandbox)")
 
 

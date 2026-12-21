@@ -9,6 +9,8 @@ docker pull php:8.3-cli
 docker pull composer:2
 docker build -t proofpatch/vuln-express:latest targets/vuln-express
 docker build -t proofpatch/vuln-nest:latest targets/vuln-nest
+docker build -t proofpatch/vuln-fastify:latest targets/vuln-fastify
+docker build -t proofpatch/vuln-hono:latest targets/vuln-hono
 docker build -t proofpatch/vuln-fastapi:latest targets/vuln-fastapi
 docker build -t proofpatch/vuln-flask:latest targets/vuln-flask
 docker build -t proofpatch/vuln-next:latest targets/vuln-next

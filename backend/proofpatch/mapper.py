@@ -42,9 +42,21 @@ def _parser_for(rel: str) -> Parser:
 
 HTTP_METHODS = {"get", "post", "put", "delete", "patch", "all"}
 INPUT_PREFIXES = ("req.body", "req.query", "req.params", "req.headers", "req.cookies",
-                  "req.nextUrl", "request.nextUrl")  # last two: Next.js App Router request objects
+                  "req.nextUrl", "request.nextUrl",  # last two: Next.js App Router request objects
+                  "request.body", "request.query", "request.params", "request.headers",  # Fastify
+                  "request.cookies")
 NEXT_BODY_CALLS = {"req.json", "request.json", "req.formData", "request.formData", "req.text",
                    "request.text", "req.blob", "request.blob"}
+# Hono: request input is read through method calls on `c.req` (`c.req.query('cmd')`, `await c.req.json()`)
+HONO_REQ_RE = re.compile(r"^[A-Za-z_$][\w$]*\.req\.(query|param|json|text|parseBody|formData|header|"
+                         r"queries|arrayBuffer|valid)$")
+
+
+def _is_hono_input_call(n: Node) -> bool:
+    if n.type != "call_expression":
+        return False
+    fn = n.child_by_field_name("function")
+    return fn is not None and fn.type == "member_expression" and bool(HONO_REQ_RE.match(_text(fn)))
 FUNC_TYPES = {"arrow_function", "function_expression", "function", "function_declaration",
               "generator_function", "method_definition"}
 NEST_INPUTS = {"Body", "Param", "Query", "Headers", "Req", "Ip", "Session", "UploadedFile"}
@@ -1439,11 +1451,17 @@ def _next_params(handler: Node) -> list[str]:
 def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> list[Source]:
     from .routes import is_next_file
     seen: dict[str, Source] = {}
+    nest_inputs = _nest_param_inputs(handler, ri, rel)
+    nest_names = {name for name, *_ in nest_inputs}
     for n in _body_walk(handler):
         if n.type == "member_expression":
             t = _text(n)
             for p in INPUT_PREFIXES:
                 if t == p or t.startswith(p + "."):
+                    # a NestJS @Req() parameter named `request` is described by its decorator, not
+                    # by the Fastify-style `request.*` prefix
+                    if p.startswith("request.") and _base_ident(n) in nest_names:
+                        break
                     seen.setdefault(t, Source(t, _line(n)))
                     break
             if is_next_file(rel) and _base_ident(n) in _next_params(handler):
@@ -1452,7 +1470,9 @@ def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> lis
             fn = n.child_by_field_name("function")
             if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
                 seen.setdefault(f"{_text(fn)}()", Source(f"{_text(fn)}()", _line(n)))
-    for _, label, line, _ in _nest_param_inputs(handler, ri, rel):
+        elif n.type == "call_expression" and _is_hono_input_call(n):
+            seen.setdefault(_text(n), Source(_text(n), _line(n)))
+    for _, label, line, _ in nest_inputs:
         seen.setdefault(label, Source(label, line))
     if is_next_file(rel):
         for pname in _next_params(handler):
@@ -1503,15 +1523,17 @@ def _expr_taint(n: Node | None, tainted: dict[str, str], where: str = "") -> str
         fn = n.child_by_field_name("function")
         if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
             return f"{_text(fn)}() ({at})"  # await req.json(): the request body itself
+        if _is_hono_input_call(n):
+            return f"{_text(n)} ({at})"  # Hono: c.req.query('cmd'), await c.req.json()
     if n.type == "member_expression":
         t = _text(n)
         if t in tainted:  # exact key: `dto.qty` mapped to "" means the field is known safe
             return tainted[t] or None
+        base = _base_ident(n)
+        if base is not None and base in tainted:  # @Req() request: the whole object is input
+            return tainted[base] or None
         if _input_prefix(t):
             return f"{t} ({at})"
-        base = _base_ident(n)
-        if base is not None and base in tainted:
-            return tainted[base] or None
         return _child_taint(n, tainted, where)
     if n.type == "identifier":
         return tainted.get(_text(n)) or None
@@ -2322,7 +2344,12 @@ class _JsAnalyzer:
     def _eval_member(self, n: Node, scope: _JsScope) -> Val:
         obj, prop = n.child_by_field_name("object"), n.child_by_field_name("property")
         text = _text(n)
-        if _input_prefix(text):
+        base_tainted = False
+        if obj is not None and obj.type == "identifier":
+            bsym = scope.resolve(_text(obj))
+            bval = self.state.get(bsym) if bsym is not None else None
+            base_tainted = bval is not None and bval.tainted
+        if _input_prefix(text) and not base_tainted:
             self.sources_seen.append((text, _line(n)))
             v = source_val(text, self.file, _line(n))
             self.arg_vals[n.id] = v
@@ -2416,6 +2443,13 @@ class _JsAnalyzer:
                 v = source_val(text, self.file, _line(n))
                 self.arg_vals[n.id] = v
                 return v
+        if fn is not None and fn.type == "member_expression" and HONO_REQ_RE.match(_text(fn)):
+            # Hono: c.req.query('cmd'), await c.req.json(), c.req.param('id'): request input itself
+            text = _text(n)
+            self.sources_seen.append((text, _line(n)))
+            v = source_val(text, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
         if fn is not None:
             if fn.type == "member_expression":
                 obj = fn.child_by_field_name("object")

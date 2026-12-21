@@ -116,3 +116,16 @@ def test_13_nestjs_handler_is_the_decorated_method():
     assert r.file == "src/users/users.controller.ts" and r.line == 18
     assert [h.type for h in r.handler_args] == ["method_definition"]
     assert r.handler_args[0].child_by_field_name("name").text == b"find"
+
+
+def test_20_fastify_routes_plugins_and_route_objects():
+    assert pairs("20_fastify", "high") == {
+        ("GET", "/ping"), ("POST", "/login"), ("DELETE", "/items/:id"),
+        ("GET", "/multi"), ("POST", "/multi"),
+        ("GET", "/users/list"), ("GET", "/users/admin/stats"), ("GET", "/v2/inline")}
+
+
+def test_21_hono_routes_subapps_and_on_methods():
+    assert pairs("21_hono", "high") == {
+        ("GET", "/ping"), ("POST", "/login"), ("GET", "/multi"), ("POST", "/multi"),
+        ("GET", "/users/:id"), ("GET", "/users/search"), ("GET", "/admin/stats")}
