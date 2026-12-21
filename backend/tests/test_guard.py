@@ -138,9 +138,9 @@ class MemoryStore:
                 and c["pr_number"] == pr_number and c["base_ref"] == base_ref
                 and c["base_sha"] != me.get("base_sha")]
 
-    def supersede_check(self, cid, conclusion, title, summary):
+    def supersede_check(self, cid, check_run_id, conclusion, title, summary):
         c = self.checks.get(cid)
-        if not c:
+        if not c or c["status"] != "done" or c["check_run_id"] != check_run_id:
             return None
         c.update(conclusion=conclusion, title=title, summary=summary, published=False)
         return c
@@ -1055,3 +1055,27 @@ def test_merge_trees_keeps_tracked_files_that_match_gitignore(tmp_path):
     assert merged is not None
     assert (merged / "dist" / "bundle.js").read_text() == "tracked build output\n"
     assert (merged / "feature.txt").read_text() == "new\n"
+
+
+def test_supersession_skips_an_attempt_a_rerequest_replaced():
+    store, app, g = make()
+    e = seed(store)
+    old, _ = store.enqueue_check("acme/demo", 12, "aaa111", "oldbase", "main", "feat/x")
+    store.set_check_run(old["id"], 501)
+    store.mark_queued(old["id"])
+    store.claim(old["id"])
+    g.runner.base, g.runner.head = {e["id"]: WORKS}, {e["id"]: WORKS}
+    g.run_check(dict(old, check_run_id=501))
+    # a rerequest replaces the attempt (new check run) and it is preparing again
+    store.enqueue_check("acme/demo", 12, "aaa111", "oldbase", "main", "feat/x", requeue=True)
+    store.set_check_run(old["id"], 777)
+    store.mark_queued(old["id"])
+    # a newer-base check completes while the replacement is queued: it must not touch check run 777
+    new, _ = store.enqueue_check("acme/demo", 12, "aaa111", "newbase", "main", "feat/x")
+    store.set_check_run(new["id"], 502)
+    store.mark_queued(new["id"])
+    store.claim(new["id"])
+    g.runner.base, g.runner.head = {e["id"]: BLOCKED}, {e["id"]: WORKS}
+    g.run_check(dict(new, check_run_id=502))
+    assert not any(u["id"] == 777 for u in app.updated)
+    assert store.checks[old["id"]]["status"] == "queued"

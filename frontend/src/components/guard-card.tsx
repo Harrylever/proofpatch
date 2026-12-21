@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getGuardStatus, type GuardStatus } from "@/lib/api";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { GithubIcon } from "@hugeicons/core-free-icons";
@@ -24,15 +24,23 @@ export function GuardCard({ source, proof }: { source: string | null | undefined
   const repo = repoOf(source);
   const [status, setStatus] = useState<GuardStatus | null>(null);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const latest = useRef(0); // only the newest request may update the card (focus and visibility refreshes overlap)
 
   const load = useCallback(() => {
     if (!repo || proof !== "marker") return;
+    const id = ++latest.current;
     getGuardStatus(repo)
       .then((s) => {
+        if (id !== latest.current) return; // an older response arrived late: ignore it
         setStatus(s);
         setFailed(false);
       })
-      .catch(() => setFailed(true));
+      .catch(() => {
+        if (id !== latest.current) return;
+        setFailed(true);
+        setAttempt((n) => n + 1); // re-arm the retry timer after every failure
+      });
   }, [repo, proof]);
 
   useEffect(() => {
@@ -44,6 +52,7 @@ export function GuardCard({ source, proof }: { source: string | null | undefined
     window.addEventListener("focus", load);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      latest.current += 1; // pending callbacks from this effect are now stale
       window.removeEventListener("focus", load);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -53,7 +62,7 @@ export function GuardCard({ source, proof }: { source: string | null | undefined
     if (!failed || status) return; // retry a failed first load every 5 s until the worker answers
     const id = window.setTimeout(load, 5000);
     return () => window.clearTimeout(id);
-  }, [failed, status, load]);
+  }, [failed, status, attempt, load]);
 
   if (!repo || proof !== "marker") return null;
   if (!status) {

@@ -489,9 +489,10 @@ class Guard:
             refreshed_summary = (summary + f"\n\nRefreshed after the base branch moved to "
                                  f"`{check.get('base_sha', '')[:7]}`.")
             # persist the refreshed verdict first, so a pending publication retry sends it too
-            row = self.store.supersede_check(old["id"], concl, refreshed_title, refreshed_summary)
-            if row:
-                self._publish(row, check["installation_id"])
+            row = self.store.supersede_check(old["id"], old["check_run_id"], concl, refreshed_title, refreshed_summary)
+            if row is None:  # a rerequest replaced that attempt meanwhile: leave the new one alone
+                continue
+            self._publish(row, check["installation_id"])
 
     def _publish(self, row: dict, installation_id: int | None) -> bool:
         """Send a finished check's saved conclusion to GitHub. On failure the check stays marked

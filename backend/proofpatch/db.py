@@ -234,11 +234,14 @@ class Store:
             "(SELECT base_sha FROM checks WHERE id = %s) ORDER BY id",
             (repo.lower(), head_sha, except_id, pr_number, base_ref, except_id))
 
-    def supersede_check(self, check_id: int, conclusion: str, title: str, summary: str) -> dict | None:
-        """Persist a superseding result on an older check before it is published, so a pending
-        publication retry publishes the refreshed conclusion, not the obsolete saved one."""
+    def supersede_check(self, check_id: int, check_run_id: int, conclusion: str, title: str, summary: str) -> dict | None:
+        """Persist a superseding result on the older attempt that was selected, before it is
+        published, so a pending publication retry publishes the refreshed conclusion. Only that
+        attempt is touched: if a rerequest has replaced it (new check run id) or it is no longer
+        done, nothing changes and None is returned."""
         return self._one("UPDATE checks SET conclusion = %s, title = %s, summary = %s, published = false "
-                         "WHERE id = %s RETURNING *", (conclusion, title, summary, check_id))
+                         "WHERE id = %s AND check_run_id = %s AND status = 'done' RETURNING *",
+                         (conclusion, title, summary, check_id, check_run_id))
 
     def pending_publication(self) -> list[dict]:
         """Finished checks whose conclusion did not reach GitHub yet (a failed PATCH), to retry."""
