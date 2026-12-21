@@ -79,7 +79,9 @@ export function SeamHero({
           <HeroRunForm health={health} busy={busy} offline={offline} onStarted={onStarted} />
         </div>
         <p className="hero-rise mt-5 text-sm text-lab-quiet" style={rise(700)}>
-          A public GitHub repo or a demo app. The sandbox is destroyed afterwards.
+          {health && !health.sandbox
+            ? "A public GitHub repo or a demo app. This worker reads the code and reasons about it; it never runs it."
+            : "A public GitHub repo or a demo app. When it runs in a sandbox, the sandbox is destroyed afterwards."}
         </p>
       </div>
     </section>
@@ -134,7 +136,7 @@ function HeroRunForm({
           id="hero-repo"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="github.com/owner/repo"
+          placeholder="https://github.com/owner/repo"
           autoComplete="off"
           spellCheck={false}
           className="h-14 flex-1 rounded-none border-0 bg-[#fbfaf9] px-5 font-mono text-sm text-ink shadow-none placeholder:text-quiet focus-visible:ring-2 focus-visible:ring-signal-dark"
@@ -145,7 +147,7 @@ function HeroRunForm({
           className="h-14 shrink-0 rounded-none bg-signal px-7 text-[15px] font-medium text-primary-foreground hover:bg-[#0f36b0]"
         >
           {(sending || busy) && <HugeiconsIcon icon={Loading03Icon} size={16} className="motion-safe:animate-spin" />}
-          {busy ? "Run in progress" : "Find, prove, fix"}
+          {busy ? "Run in progress" : health && mode === "reason" ? "Find and reason" : "Find, prove, fix"}
         </Button>
       </div>
       {error && (
@@ -155,6 +157,15 @@ function HeroRunForm({
       )}
       {offline && !error && (
         <p className="mt-2.5 text-sm text-lab-quiet">The worker is offline right now, so a run can’t start.</p>
+      )}
+      {health && !offline && !error && mode === "reason" && (
+        <p className="mt-2.5 text-sm text-lab-quiet">
+          {health.public
+            ? health.sandbox
+              ? "Only the example repos run in the sandbox here. Any other repo is read and reasoned about, never run."
+              : "This public version never runs code: it finds and reasons, but proves nothing."
+            : "Docker isn’t running, so this run can find and reason but not prove."}
+        </p>
       )}
     </form>
   );

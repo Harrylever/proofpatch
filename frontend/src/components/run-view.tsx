@@ -1,10 +1,11 @@
 "use client";
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { type FindingCard, type ModelCall, listRuns, type RunSummary } from "@/lib/api";
+import { type Attempt, type FindingCard, type ModelCall, listRuns, type RunSummary } from "@/lib/api";
 import { CALL_LABEL, STEP_LABEL, visibleText } from "@/lib/format";
 import { STEPS, type RunState } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
+import { shortSkipNote } from "@/components/step-rail";
 
 /*
   The run page from the redesign artifact (Proof.dc.html): a replay scrubber, an attack path,
@@ -49,7 +50,8 @@ export function RunReplay({ run }: { run: RunState }) {
   }, [run.endedAt, run.stepTimes, t0]);
 
   const [playing, setPlaying] = useState(false);
-  const [pos, setPos] = useState(0);
+  // null = the finished run (the default view); a number = the scrub position the user is at
+  const [pos, setPos] = useState<number | null>(null);
   const [reduced, setReduced] = useState(false);
   const timer = useRef<number | null>(null);
 
@@ -67,7 +69,7 @@ export function RunReplay({ run }: { run: RunState }) {
     const speed = Math.max(1, total / 18);
     timer.current = window.setInterval(() => {
       setPos((p) => {
-        const next = p + speed * 0.1;
+        const next = (p ?? 0) + speed * 0.1;
         if (next >= total) {
           setPlaying(false);
           return total;
@@ -85,11 +87,13 @@ export function RunReplay({ run }: { run: RunState }) {
     const v = run.stepTimes[step]?.[which];
     return v == null ? null : Math.max(0, v - t0);
   };
-  // paused (the default) shows the finished run; playing scrubs through it
-  const shown = playing ? Math.min(pos, total) : total;
-  const provenAt = at("verify", "done");
-  const refiredAt = at("patch", "done");
+  // the finished run until the user plays; then the scrub position, kept when they pause
+  const shown = pos === null ? total : Math.min(pos, total);
+  // markers only where the run has the matching evidence: a confirmed proof and a held patch
+  const provenAt = run.proof ? at("verify", "done") : null;
+  const refiredAt = run.fixed ? at("patch", "done") : null;
   const pct = Math.min(100, (shown / total) * 100);
+  const shownSkipNotes = new Set<string>();  // the same skip reason is not repeated down the row
 
   return (
     <section aria-label="Replay" className="bg-lab px-6 py-6 text-[#fbfaf9] sm:px-7">
@@ -100,8 +104,13 @@ export function RunReplay({ run }: { run: RunState }) {
             aria-label={playing ? "Pause replay" : "Play replay"}
             disabled={reduced}
             onClick={() => {
-              if (!playing) setPos(0);
-              setPlaying((v) => !v);
+              if (playing) {
+                setPlaying(false);
+                return;
+              }
+              // first play starts at zero, a pause resumes, a finished replay starts over
+              setPos((p) => (p === null || p >= total ? 0 : p));
+              setPlaying(true);
             }}
             className="grid size-10 place-items-center border border-white/40 text-[#fbfaf9] transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
           >
@@ -132,6 +141,7 @@ export function RunReplay({ run }: { run: RunState }) {
           const done = at(step, "done");
           const reached = start != null && shown >= start;
           const skipped = run.steps[step].status === "skipped";
+          const skipNote = skipped ? run.steps[step].note : undefined;
           const active = playing && reached && (done == null || shown < done) && run.steps[step].status === "start";
           return (
             <li
@@ -147,6 +157,12 @@ export function RunReplay({ run }: { run: RunState }) {
             >
               <span className="block font-mono text-[11px] tabular-nums">{start == null ? "--:--" : clock(start)}</span>
               {label}
+              {/* keep the worker's reason for a skipped step (e.g. Server Actions have no URL to fire at) */}
+              {skipNote && (() => {
+                if (shownSkipNotes.has(skipNote)) return null;
+                shownSkipNotes.add(skipNote);
+                return <span className="mt-0.5 block text-[11px] leading-3">Skipped: {shortSkipNote(skipNote)}</span>;
+              })()}
             </li>
           );
         })}
@@ -194,21 +210,28 @@ export function AttackPath({ finding }: { finding: FindingCard | undefined }) {
 
 /* ── Spend (from the run list's routing log sum) ──────────── */
 
-export function useSpend(runId: string | null): RunSummary["spend"] | null {
-  const [spend, setSpend] = useState<RunSummary["spend"] | null>(null);
+export function useSpend(runId: string | null, finished = false): RunSummary["spend"] | null {
+  // keyed by run id so one run's spend is never shown beside another run's target
+  const [stored, setStored] = useState<{ runId: string | null; spend: RunSummary["spend"] | null }>({
+    runId: null,
+    spend: null,
+  });
   useEffect(() => {
-    let alive = true;
     if (!runId) return;
+    let alive = true;
+    // a live run only enters the list (with its spend) when it finishes, so refetch then
     listRuns()
       .then((runs) => {
-        if (alive) setSpend(runs.find((r) => r.run_id === runId)?.spend ?? null);
+        if (alive) setStored({ runId, spend: runs.find((r) => r.run_id === runId)?.spend ?? null });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) setStored({ runId, spend: null });
+      });
     return () => {
       alive = false;
     };
-  }, [runId]);
-  return spend;
+  }, [runId, finished]);
+  return runId != null && stored.runId === runId ? stored.spend : null;
 }
 
 /* ── Proof receipt ────────────────────────────────────────── */
@@ -234,15 +257,18 @@ export function RunReceipt({
   const adds = diffLines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
   const dels = diffLines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
   const marker = proof?.plan.marker ?? "";
+  // only a marker proof put the marker in the response; a judged proof was confirmed by the model
+  const beforeLabel = (() => {
+    if (before?.status == null) return "—";
+    if (proof?.proof === "marker" && marker) return `HTTP ${before.status} · ${marker} leaked`;
+    if (proof?.proof === "judged") return `HTTP ${before.status} · model-judged`;
+    return `HTTP ${before.status}`;
+  })();
 
   const rows: [string, ReactNode, string?][] = [
     ["Target", sourceLabel],
     ["Flaw", finding ? `${finding.tags?.cwe.id ?? finding.kind} · ${finding.route}` : "—"],
-    [
-      "Before",
-      before?.status != null ? `HTTP ${before.status}${marker ? ` · ${marker} leaked` : ""}` : "—",
-      before ? "text-fail-ink" : undefined,
-    ],
+    ["Before", beforeLabel, before ? "text-fail-ink" : undefined],
     ["After", after?.status != null ? `HTTP ${after.status} · same bytes` : "not patched", after ? "text-pass-ink" : undefined],
     ["Patch", run.fix ? `${file || "source"} +${adds} −${dels}` : "—"],
     ["Spend", spend ? `US$${spend.cost_usd.toFixed(4)} · ${spend.calls} calls` : `${run.models.length} model calls`],
@@ -330,19 +356,43 @@ export function ModelCalls({ calls, live, finished = false }: { calls: ModelCall
 
 /* ── Also tried on this run ───────────────────────────────── */
 
-export function AlsoTried({ findings, provenId }: { findings: FindingCard[]; provenId: string | null }) {
-  const rest = findings.filter((f) => f.id !== provenId);
+export function AlsoTried({
+  findings,
+  attempts,
+  primaryId,
+}: {
+  findings: FindingCard[];
+  attempts: Attempt[];
+  /** The finding shown in the proof bench; every other attempted finding stays in this list. */
+  primaryId: string | null;
+}) {
+  // membership and outcome come from the recorded attempts, not from what was merely ranked
+  const attempted = new Set<string>();
+  const confirmed = new Set<string>();
+  for (const a of attempts) {
+    if (a.stage === "exploit" && a.plan) attempted.add(a.finding_id);
+    else if (a.stage === "verify") {
+      attempted.add(a.finding_id);
+      if (a.confirmed) confirmed.add(a.finding_id);
+    }
+  }
+  const rest = findings.filter((f) => f.id !== primaryId && attempted.has(f.id));
   if (rest.length === 0) return null;
   return (
     <section aria-label="Also tried on this run" className="bg-chip p-5">
       <h2 className="m-0 text-[15px] font-semibold">Also tried on this run</h2>
       <ul className="m-0 mt-3 list-none p-0 font-mono text-[13px] leading-[2]">
-        {rest.slice(0, 8).map((f) => (
-          <li key={f.id} className="flex justify-between gap-4">
-            <span className="truncate">{f.route}</span>
-            <span className="shrink-0 text-quiet">not proven · {f.score}/10</span>
-          </li>
-        ))}
+        {rest.slice(0, 8).map((f) => {
+          const proven = confirmed.has(f.id);
+          return (
+            <li key={f.id} className="flex justify-between gap-4">
+              <span className="truncate">{f.route}</span>
+              <span className={cn("shrink-0", proven ? "text-pass-ink" : "text-quiet")}>
+                {proven ? "proven" : "not proven"} · {f.score}/10
+              </span>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

@@ -124,7 +124,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
     health?.sandbox && (health.public ? demoPrepared || !!health.remote_sandbox : true) ? "full" : "reason";
   const [demoError, setDemoError] = useState<string | null>(null);
   const [shared, setShared] = useState(false);
-  const spend = useSpend(runId);
+  const spend = useSpend(runId, run.finished);
   const dur = duration(run);
   const patching = run.steps.patch.status === "start";
   const patchFailed =
@@ -354,7 +354,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
 
               <div className="mt-10 flex flex-wrap items-start gap-8">
                 <main className="flex min-w-0 flex-[999_1_640px] flex-col gap-6">
-                  <RunReplay run={run} />
+                  <RunReplay key={runId ?? "none"} run={run} />
               {(() => {
                 const detail = Object.values(run.steps).find((s) => s.status === "error" && s.detail)?.detail;
                 return detail ? (
@@ -517,7 +517,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                   <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} />
                   <GuardCard />
                   <ModelCalls calls={run.models} live={live} finished={run.finished} />
-                  <AlsoTried findings={run.findings} provenId={run.proof?.findingId ?? null} />
+                  <AlsoTried findings={run.findings} attempts={run.attempts} primaryId={run.proof?.findingId ?? null} />
                 </aside>
               </div>
             </div>

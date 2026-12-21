@@ -13,7 +13,7 @@ export function HeaderAuthSlot({ signedIn }: { signedIn: boolean }) {
   return (
     <Link
       href="/sign-in"
-      className="hidden h-10 items-center border border-[#fbfaf9]/35 px-5 text-[15px] text-[#fbfaf9] transition-colors hover:border-[#fbfaf9] hover:bg-[#fbfaf9] hover:text-ink sm:inline-flex"
+      className="inline-flex h-10 items-center border border-[#fbfaf9]/35 px-4 text-[15px] text-[#fbfaf9] transition-colors hover:border-[#fbfaf9] hover:bg-[#fbfaf9] hover:text-ink sm:px-5"
     >
       Sign in
     </Link>

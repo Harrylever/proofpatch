@@ -208,11 +208,8 @@ export function SignInForm() {
     } catch (err) {
       setBusy(null);
       const msg = err instanceof Error ? err.message : "Google sign-in did not start. Try again.";
-      if (alreadySignedIn(msg)) {
-        await clerk.signOut();
-        window.location.reload();
-        return;
-      }
+      // another tab may have signed in: keep that session and let the helper take us home
+      if (alreadySignedIn(msg)) return;
       setLocal(msg);
     }
   }
@@ -225,11 +222,8 @@ export function SignInForm() {
     const { error } = await signIn.password({ identifier: email.trim(), password });
     setBusy(null);
     if (error) {
-      if (alreadySignedIn(error.message)) {
-        await clerk.signOut();
-        window.location.reload();
-        return;
-      }
+      // another tab may have signed in: keep that session and let the helper take us home
+      if (alreadySignedIn(error.message)) return;
       return setLocal(error.message);
     }
     if (signIn.status === "complete") return finish(signIn as unknown as FinalizeFlow);
@@ -252,11 +246,8 @@ export function SignInForm() {
     const { error } = await signIn.mfa.verifyEmailCode({ code: code.trim() });
     setBusy(null);
     if (error) {
-      if (alreadySignedIn(error.message)) {
-        await clerk.signOut();
-        window.location.reload();
-        return;
-      }
+      // another tab may have signed in: keep that session and let the helper take us home
+      if (alreadySignedIn(error.message)) return;
       return setLocal(error.message);
     }
     if (signIn.status === "complete") return finish(signIn as unknown as FinalizeFlow);
@@ -362,11 +353,8 @@ export function SignUpForm() {
     } catch (err) {
       setBusy(null);
       const msg = err instanceof Error ? err.message : "Google sign-up did not start. Try again.";
-      if (alreadySignedIn(msg)) {
-        await clerk.signOut();
-        window.location.reload();
-        return;
-      }
+      // another tab may have signed in: keep that session and let the helper take us home
+      if (alreadySignedIn(msg)) return;
       setLocal(msg);
     }
   }

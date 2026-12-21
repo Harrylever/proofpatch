@@ -128,7 +128,12 @@ export function ProofBench({
 
   return (
     <section aria-labelledby="proof-title" className="flex flex-col gap-6">
-      {!bare && (
+      {bare ? (
+        // the run page carries the visible title; keep a heading so the section keeps its name
+        <h2 id="proof-title" className="sr-only">
+          {title} on {finding?.route}
+        </h2>
+      ) : (
       <header className="flex flex-col gap-2">
         <SectionLabel>Proof</SectionLabel>
         <h2 id="proof-title" className="font-heading text-[34px] leading-[1.15] font-extrabold tracking-[-0.02em]">

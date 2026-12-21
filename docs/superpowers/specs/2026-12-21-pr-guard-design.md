@@ -128,12 +128,18 @@ throwaway Railway sandbox (the issue's done-when).
 - `guarded_exploits` — id, repo, app folder (the `tree/<branch>/<folder>` part of the run's
   source URL, empty for the root; the check builds that folder), source run id, finding id,
   route + method, vuln type, plan
-  (`steps`, `marker`, sink kind), variants, active flag, guarded at. Unique on (repo, finding
-  route+method+sink location) so a second run proving the same flaw updates instead of duplicating.
+  (`steps`, `marker`, sink kind), variants, active flag, guarded at. Unique on (repo, app
+  folder, route + method, sink location) so a second run proving the same flaw updates instead
+  of duplicating — the app folder is part of the key because two apps in one repo can each have
+  a `POST /login` with a sink in the same relative file.
 - `checks` — id, repo, PR number, head sha, base sha, GitHub check-run id, comment id,
   status (`queued`/`running`/`done`), conclusion, per-exploit results (JSON), started/finished,
   error. Unique on (repo, head sha, base sha): one check per commit pair.
-- `base_results` — (repo, base sha, exploit id) → verdict, so PRs on the same base reuse it.
+- `base_results` — (repo, base sha, exploit id, plan hash) → verdict, so PRs on the same base
+  reuse it. The plan hash covers `steps`, `marker` and the saved variants; an upsert that
+  replaces an exploit's plan changes the hash and deletes that exploit's cached base results,
+  so a verdict produced by the old plan can never be reused (and a plan that now works on the
+  same base is not reported as a false regression).
 - Schema changes are plain SQL files applied in order at worker start (a `schema_migrations`
   table); no ORM required.
 
@@ -147,14 +153,19 @@ throwaway Railway sandbox (the issue's done-when).
    record the job and return; the work happens on a background lane.
 2. **Guarding:** when a full run finishes with a marker proof on a public GitHub repo, the worker
    looks the repo up in `repos`; if the App is installed there, it upserts the proven exploit
-   into `guarded_exploits`. `judged` proofs (no marker) are not guarded. The run page's "Guard
+   into `guarded_exploits`; if that changes the plan, the exploit's cached `base_results` are
+   deleted in the same transaction. `judged` proofs (no marker) are not guarded. The run page's "Guard
    this exploit" card changes from "not live yet" to the real state: *Guarded on PRs* (App
    installed) or *Install proofpatch-guard to guard this* (link to the App).
 3. **Check:** create the check run as `in_progress` immediately (title "Re-firing N exploits").
    On a separate guard lane (one at a time; does not take the visitor run slot, since all
    building happens on remote sandboxes):
    - Get an installation token (App JWT signed RS256 with the private key → installation access
-     token). Download the base and head trees as tarballs (`refs/pull/N/head` covers forks).
+     token). Download the base and head trees as tarballs by the commit SHAs recorded on the
+     event (`pull_request.base.sha` and `head.sha`; a tarball by SHA also covers forks). Never
+     fetch `refs/pull/N/head`: a newer push can move that ref while an older check is still
+     running, and the check would then report on code other than its recorded head SHA. The
+     same rule applies to the base tree.
    - One `RemoteDocker` per check: build base (unless every exploit's base verdict is cached)
      and head with the same sandbox rules as a normal run; fire each exploit's steps and saved
      variants; classify with the patch step's logic.

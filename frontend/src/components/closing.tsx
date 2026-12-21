@@ -18,7 +18,7 @@ export function ClosingCta() {
           See the proof.
         </h2>
         <p className="mt-6 mb-10 max-w-[46ch] text-lg leading-[1.65] text-lab-quiet">
-          Start with your own public repo or one of the demo apps. It runs in a sandbox that is destroyed afterwards.
+          Start with your own public repo or one of the demo apps. Where the worker can sandbox it, the sandbox is destroyed afterwards.
         </p>
         <a href="#run" className={cn(buttonVariants({ size: "lg" }), "rounded-none bg-signal px-7 text-[15px] font-medium hover:bg-[#0f36b0]")}>
           Run a proof

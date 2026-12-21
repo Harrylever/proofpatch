@@ -12,7 +12,7 @@ const STATUS_WORD: Record<StepState["status"], string> = {
 };
 
 /** One short phrase for a skipped step; the full reason is in the summary, once. */
-function shortSkipNote(note: string): string {
+export function shortSkipNote(note: string): string {
   if (/not supported yet/.test(note)) return "Not supported yet";
   if (/no candidate path/.test(note)) return "Nothing to prove";
   if (/sandbox build failed/.test(note)) return "Sandbox build failed";
