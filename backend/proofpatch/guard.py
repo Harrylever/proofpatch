@@ -219,7 +219,6 @@ class SandboxRunner:
 
     def _fire_side(self, root: Path, exploits: list[dict], docker_env: dict, out: dict, work: Path) -> None:
         from . import detect, sandbox as sbx
-        from .ingest import collect_files
 
         # every guarded exploit of one repo normally shares one app folder; group by it
         groups: dict[str, list[dict]] = {}
@@ -231,7 +230,6 @@ class SandboxRunner:
                 for e in items:
                     out[e["id"]] = {"works": None, "error": f"app folder {folder!r} not found at this commit"}
                 continue
-            ing = collect_files(app_root, 200)
             stack = detect.detect(app_root)
             lang = _lang_of(stack)
             spec = sbx.detect_spec(app_root, lang=lang)
