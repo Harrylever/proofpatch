@@ -85,3 +85,20 @@ def test_refresh_merges(tmp_path):
     assert "npm:lodash@4.17.19" in snap["entries"]
     assert snap["generated_at"]
     assert json.loads(path.read_text()) == snap
+
+
+def test_cvss3_scores():
+    assert osv.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == 9.8
+    assert osv.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N") == 4.3
+    assert osv.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H") == 10.0
+    assert osv.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N") == 0.0
+    assert osv.cvss3_score("garbage") is None
+
+
+def test_vector_and_label_mapped():
+    rec = {"id": "X", "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+           "database_specific": {"severity": "MODERATE"}}
+    adv = osv._to_advisory(rec)
+    assert adv["cvss"] == 9.8 and adv["severity"] == "MEDIUM"
+    assert osv._to_advisory({"id": "Y", "severity": [{"score": "7.5"}]})["cvss"] == 7.5
+    assert osv._to_advisory({"id": "Z"})["cvss"] is None

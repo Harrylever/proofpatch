@@ -5,6 +5,7 @@ Scans read only the snapshot (offline, deterministic). Only ``refresh`` touches 
 from __future__ import annotations
 
 import json
+import math
 import os
 import urllib.request
 from datetime import datetime, timezone
@@ -56,15 +57,51 @@ def _default_fetch(url: str, body: dict | None = None) -> dict:
         return json.loads(resp.read())
 
 
+_AV = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}
+_AC = {"L": 0.77, "H": 0.44}
+_UI = {"N": 0.85, "R": 0.62}
+_CIA = {"H": 0.56, "L": 0.22, "N": 0.0}
+
+
+def _roundup(x: float) -> float:
+    n = round(x * 100000)
+    return n / 100000.0 if n % 10000 == 0 else (math.floor(n / 10000) + 1) / 10.0
+
+
+def cvss3_score(vector: str) -> float | None:
+    """CVSS v3.x base score from a vector string, or None if it is not a valid v3 vector."""
+    if not isinstance(vector, str) or not vector.startswith(("CVSS:3.0/", "CVSS:3.1/")):
+        return None
+    try:
+        m = dict(part.split(":", 1) for part in vector.split("/")[1:])
+        changed = m["S"] == "C"
+        pr = {"N": 0.85, "L": 0.68 if changed else 0.62, "H": 0.5 if changed else 0.27}[m["PR"]]
+        iss = 1 - (1 - _CIA[m["C"]]) * (1 - _CIA[m["I"]]) * (1 - _CIA[m["A"]])
+        impact = 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15 if changed else 6.42 * iss
+        expl = 8.22 * _AV[m["AV"]] * _AC[m["AC"]] * pr * _UI[m["UI"]]
+    except (KeyError, ValueError):
+        return None
+    if impact <= 0:
+        return 0.0
+    total = impact + expl
+    return _roundup(min(1.08 * total, 10) if changed else min(total, 10))
+
+
 def _to_advisory(rec: dict) -> dict:
     cvss = None
-    sev = rec.get("severity") or []
-    if sev:
-        try:
-            cvss = float(sev[0].get("score"))
-        except (TypeError, ValueError):
-            cvss = None  # CVSS vector strings are not scores; label is kept in "severity"
-    label = (rec.get("database_specific") or {}).get("severity") or ""
+    for entry in rec.get("severity") or []:
+        score = entry.get("score")
+        cvss = cvss3_score(score)
+        if cvss is None:
+            try:
+                cvss = float(score)
+            except (TypeError, ValueError):
+                cvss = None
+        if cvss is not None:
+            break
+    label = str((rec.get("database_specific") or {}).get("severity") or "").upper()
+    if label == "MODERATE":
+        label = "MEDIUM"
     fixed = None
     for aff in rec.get("affected") or []:
         for rng in aff.get("ranges") or []:
@@ -80,7 +117,7 @@ def _to_advisory(rec: dict) -> dict:
         "id": rec.get("id", ""),
         "aliases": list(rec.get("aliases") or []),
         "summary": rec.get("summary") or "",
-        "severity": str(label),
+        "severity": label,
         "cvss": cvss,
         "fixed": fixed,
         "url": f"https://osv.dev/vulnerability/{rec.get('id', '')}",
