@@ -174,10 +174,21 @@ export function StackBadge({ app }: { app: StackApp }) {
 /** What proofpatch scans today, shown when a repo is outside it. */
 export const SUPPORTED: StackApp[] = [
   { path: ".", framework: "Express", language: "JavaScript", support: "full" },
+  { path: ".", framework: "Fastify", language: "JavaScript", support: "full" },
+  { path: ".", framework: "Hono", language: "TypeScript", support: "full" },
   { path: ".", framework: "NestJS", language: "TypeScript", support: "full" },
+  { path: ".", framework: "Next.js", language: "TypeScript", support: "full" },
+  { path: ".", framework: "Remix", language: "TypeScript", support: "full" },
+  { path: ".", framework: "SvelteKit", language: "TypeScript", support: "full" },
+  { path: ".", framework: "Nuxt", language: "TypeScript", support: "full" },
+  { path: ".", framework: "net/http", language: "Go", support: "full" },
+  { path: ".", framework: "Gin", language: "Go", support: "full" },
+  { path: ".", framework: "Echo", language: "Go", support: "full" },
+  { path: ".", framework: "Fiber", language: "Go", support: "full" },
+  { path: ".", framework: "Chi", language: "Go", support: "full" },
+  { path: ".", framework: "gorilla/mux", language: "Go", support: "full" },
   { path: ".", framework: "FastAPI", language: "Python", support: "full" },
   { path: ".", framework: "Flask", language: "Python", support: "full" },
-  { path: ".", framework: "Next.js", language: "TypeScript", support: "full" },
   { path: ".", framework: "Django", language: "Python", support: "full" },
   { path: ".", framework: "Laravel", language: "PHP", support: "full" },
 ];
