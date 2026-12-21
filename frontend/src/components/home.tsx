@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
+import { OrganizationSwitcher, Show, SignInButton, UserButton } from "@clerk/nextjs";
 import { ClosingCta } from "@/components/closing";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
@@ -15,7 +16,6 @@ import { AlsoTried, AttackPath, duration, durationLabel, GuardCard, ModelCalls, 
 import { SiteFooter } from "@/components/site-footer";
 import { SectionLabel } from "@/components/section-label";
 import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { TrustNote } from "@/components/trust";
 import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
 import { shortSource } from "@/lib/format";
@@ -145,9 +145,22 @@ export function Home() {
               <a href={`${REPO_URL}#readme`} target="_blank" rel="noreferrer" className="transition-colors hover:text-[#fbfaf9]">Docs</a>
             </nav>
             <div className="flex items-center gap-4">
-              <ThemeToggle className="border-[#fbfaf9]/25 text-[#fbfaf9]/70 hover:bg-[#fbfaf9]/10 hover:text-[#fbfaf9]" />
+              <Show when="signed-out">
+                <SignInButton mode="modal">
+                  <button
+                    type="button"
+                    className="hidden text-[15px] text-[#fbfaf9]/75 transition-colors hover:text-[#fbfaf9] sm:inline"
+                  >
+                    Sign in
+                  </button>
+                </SignInButton>
+              </Show>
+              <Show when="signed-in">
+                <OrganizationSwitcher hidePersonal />
+                <UserButton />
+              </Show>
               <p
-                className="hidden items-center gap-2 text-right text-sm whitespace-nowrap text-[#fbfaf9]/60 sm:flex"
+                className="hidden items-center gap-2 text-right text-sm whitespace-nowrap text-[#fbfaf9]/60 lg:flex"
                 aria-live="polite"
                 title={status.full || undefined}
               >
@@ -211,7 +224,6 @@ export function Home() {
                   <span className="font-mono text-[13px] break-all">{shortSource(run.source) || runId}</span>
                 </div>
                 <div className="flex items-center gap-4">
-                  <ThemeToggle />
                   <p className="hidden items-center gap-2 text-sm text-quiet sm:flex" title={status.full || undefined}>
                     <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
                     {status.short.split(" · ")[0]}
