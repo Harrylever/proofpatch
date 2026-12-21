@@ -401,7 +401,8 @@ export function AlsoTried({
 }) {
   // membership and outcome come from the recorded attempts, not from what was merely ranked
   const attempted = new Set<string>();
-  const verified = new Set<string>();  // reached verification: the probe ran and was judged
+  const verified = new Set<string>();  // the probe got an HTTP response and was judged
+  const failedProbe = new Set<string>();  // verification ran but the sandbox probe returned only errors
   const proven = new Set<string>();  // confirmed by a marker in the response
   const judged = new Set<string>();  // confirmed by the model's judgement only, not deterministic proof
   for (const a of attempts) {
@@ -409,9 +410,11 @@ export function AlsoTried({
     if (a.stage === "exploit" && a.plan && !a.problem) attempted.add(a.finding_id);
     else if (a.stage === "verify") {
       attempted.add(a.finding_id);
-      verified.add(a.finding_id);
       if (a.confirmed && a.proof === "marker") proven.add(a.finding_id);
       else if (a.confirmed && a.proof === "judged") judged.add(a.finding_id);
+      // a verify event can follow a probe that returned only errors: that is not a tested route
+      else if (a.responses.some((r) => r.status != null)) verified.add(a.finding_id);
+      else failedProbe.add(a.finding_id);
     }
   }
   const rest = findings.filter((f) => f.id !== primaryId && attempted.has(f.id));
@@ -428,7 +431,9 @@ export function AlsoTried({
               ? "model-judged"
               : verified.has(f.id)
                 ? "not proven"
-                : "no result recorded";
+                : failedProbe.has(f.id)
+                  ? "probe failed"
+                  : "no result recorded";
           return (
             <li key={f.id} className="flex justify-between gap-4">
               <span className="truncate">{f.route}</span>

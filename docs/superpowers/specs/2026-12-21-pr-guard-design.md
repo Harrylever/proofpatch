@@ -30,21 +30,26 @@ throwaway Railway sandbox (the issue's done-when).
 
 - A GitHub App (`proofpatch-guard`, already registered — see Facts) that any account can install.
 - Every exploit proven on a repo the App is installed on is guarded automatically.
-- On every PR push: fire each guarded exploit at the PR's base and at its head; post the
+- On every PR push, and whenever the base branch moves: fire each guarded exploit at the PR's
+  base and at the merge result of the head into that base (not the head tree alone); post the
   `proofpatch / re-fire` check and one PR comment (updated on later pushes, not re-posted).
 - Fail **only on regressions** (decided): verdict per exploit —
 
-  | Base | Head | Exploit verdict | Check |
+  | Base | Merge of head into base | Exploit verdict | Check |
   |---|---|---|---|
   | blocked | works | **came back** | failure |
   | works | works | still open on base | neutral |
   | works | blocked | **fixed by this PR** | success |
   | blocked | blocked | still failing (good) | success |
   | either side inconclusive (build failed, app didn't start, requests didn't complete) | | inconclusive | neutral, with the reason |
+  | merge conflict between base and head | | inconclusive | neutral, "merge conflict" |
 
-  The check's conclusion is the worst exploit verdict: any *came back* → failure; else any
-  *inconclusive* or *still open* → neutral; else success. A route that no longer exists on the
-  head counts as blocked (the exploit no longer works); the app failing to start does not.
+  The comparison is against the merged tree so a branch that predates a fix already on the base
+  (say, it only edits the README) is not reported as bringing the exploit back: merging keeps
+  the base's fix. The check's conclusion is the worst exploit verdict: any *came back* →
+  failure; else any *inconclusive* or *still open* → neutral; else success. A route that no
+  longer exists on the merged tree counts as blocked (the exploit no longer works); the app
+  failing to start does not.
 - "Re-run" on the check (the `check_run` `rerequested` event) runs it again.
 - Persistent state in a Postgres database on Railway, declared with Railway IaC.
 
@@ -71,7 +76,8 @@ throwaway Railway sandbox (the issue's done-when).
 
 - **The App exists:** `proofpatch-guard` on the Khalide-Technologies org, App ID 6327833,
   installable by any account, https://github.com/apps/proofpatch-guard. Permissions: checks
-  write, contents read, pull requests write, metadata read. Events: `pull_request`, `check_run`.
+  write, contents read, pull requests write, metadata read. Events: `pull_request`, `check_run`,
+  `push` (subscribed to base-branch updates; add `push` to the App's event list when building).
   Webhook URL `https://worker-0619237deb5d8e22.up.railway.app/github/webhook` (to be built),
   SSL verification on. Locally: `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_WEBHOOK_SECRET`,
   `GITHUB_APP_PRIVATE_KEY_PATH` in the git-ignored `.env`; the `.pem` lives outside the repo.
@@ -158,9 +164,10 @@ throwaway Railway sandbox (the issue's done-when).
 1. **Webhook** `POST /github/webhook`: verify `X-Hub-Signature-256` (HMAC-SHA256 with the
    webhook secret, constant-time compare) before parsing; reject otherwise. Handle:
    `installation` / `installation_repositories` (record repos; these arrive without
-   subscribing), `pull_request` `opened` / `synchronize` / `reopened`, `check_run`
-   `rerequested` (our own check only). Everything else: 204. Respond within GitHub's 10 s:
-   record the job and return; the work happens on a background lane.
+   subscribing), `pull_request` `opened` / `synchronize` / `reopened` / `closed` (closed drops
+   queued checks for that PR), `push` to a base branch (re-queue the open PRs targeting it, see
+   Limits), `check_run` `rerequested` (our own check only). Everything else: 204. Respond within
+   GitHub's 10 s: record the job and return; the work happens on a background lane.
 2. **Guarding:** when a full run finishes with a marker proof on a public GitHub repo, the worker
    looks the repo up in `repos`; if the App is installed there, it upserts the proven exploit
    into `guarded_exploits`; if that changes the plan, the exploit's cached `base_results` are
@@ -176,13 +183,16 @@ throwaway Railway sandbox (the issue's done-when).
      fetch `refs/pull/N/head`: a newer push can move that ref while an older check is still
      running, and the check would then report on code other than its recorded head SHA. The
      same rule applies to the base tree.
-   - One `RemoteDocker` per check: build base (unless every exploit's base verdict is cached)
-     and head with the same sandbox rules as a normal run; fire each exploit's steps and saved
-     variants; classify with the patch step's logic. Each side builds the exploit's app folder
-     as resolved in that side's own tree; a folder that is missing on a side makes that side
-     inconclusive rather than replaying the source revision's directory.
+   - Merge head into base locally from the two recorded SHAs (`git merge-tree --write-tree`, no
+     working checkout needed) to get the tree a merge would produce. A conflict makes every
+     exploit inconclusive with "merge conflict" (neutral); nothing is built. Build the base tree
+     and the merged tree — not the head tree — with the same sandbox rules as a normal run
+     (base can be skipped when every exploit's base verdict is cached); fire each exploit's
+     steps and saved variants at both; classify with the patch step's logic. Each side builds
+     the exploit's app folder as resolved in that side's own tree; a folder that is missing on
+     a side makes that side inconclusive rather than replaying the source revision's directory.
    - Complete the check with the table above; summary lists each exploit with its verdict,
-     route, and base vs head status line (e.g. `main POST /login ← HTTP 401` /
+     route, and base vs merged-tree status line (e.g. `main POST /login ← HTTP 401` /
      `feat/x POST /login ← HTTP 200 · marker in body`), plus a replay link to the source run.
    - Post or update one PR comment only when the conclusion is failure, or when it changes from
      failure to something else. Nothing on a quiet green PR.
@@ -191,6 +201,11 @@ throwaway Railway sandbox (the issue's done-when).
 5. **Limits:** `GUARD_CHECKS_PER_HOUR` per installation (default 6) and `GUARD_CHECKS_PER_DAY`
    in total (default 40), plus `RUN_TIMEOUT_S` per check. Over a limit: neutral check saying so.
    A newer push to the same PR cancels a queued (not running) check for the older head.
+   A `push` to a base branch (default branch or any PR base) re-queues the open PRs targeting
+   it at the new base SHA: a check row is created for (head sha, new base sha), and when it
+   finishes its conclusion supersedes the older check run on the same head SHA (the previous
+   check run for that head is updated to the refreshed conclusion, so a stale neutral from
+   before the base fix no longer stands). PRs whose base did not change are not re-checked.
    Values surface in `/health` under `limits`, set by repository variables like the existing caps.
 6. **Crash safety:** on worker start, any `checks` row left `running`/`queued` is completed as
    neutral ("the worker restarted; press Re-run"), and the remote sandbox ledger sweep already
