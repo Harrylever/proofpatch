@@ -1,43 +1,74 @@
+import Link from "next/link";
+import { Mark } from "@/components/logo";
 import { REPO_URL, SITE_TAGLINE } from "@/lib/site";
 
 const LINKS: { label: string; href: string; external?: boolean }[] = [
   { label: "Docs", href: `${REPO_URL}#readme`, external: true },
-  { label: "Ledger", href: "#saved" },
+  { label: "Ledger", href: "/#saved" },
   { label: "Trust", href: `${REPO_URL}/blob/main/SECURITY.md`, external: true },
   { label: "Source on GitHub", href: REPO_URL, external: true },
 ];
 
 /**
- * Site footer from the redesign artifact: a line of links over the wordmark set as large as
- * the column allows. The wordmark follows the theme's ink.
+ * Footer laid out after the reference: tagline and links up top, a hairline, the mark and
+ * copyright row, and the wordmark set huge, flush to the bottom edge and fading out.
+ * No outer card — it sits directly on the page. Palette, copy and links stay our own.
  */
 export function SiteFooter() {
   return (
-    <footer className="mt-0">
-      <div className="flex flex-wrap justify-between gap-8 border-t border-hairline pt-8 text-sm">
-        <span className="text-quiet">{SITE_TAGLINE}</span>
-        <nav aria-label="Footer" className="flex flex-wrap gap-6">
-          {LINKS.map((l) => (
-            <a
-              key={l.label}
-              href={l.href}
-              {...(l.external ? { target: "_blank", rel: "noreferrer" } : {})}
-              className="text-ink transition-colors hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              {l.label}
-            </a>
-          ))}
-        </nav>
+    <footer className="mt-24 bg-paper">
+      <div className="mx-auto max-w-[1120px] px-5 sm:px-8">
+        <div className="flex flex-wrap items-start justify-between gap-x-12 gap-y-8">
+          <p className="m-0 max-w-[34ch] text-lg leading-[1.6] text-ink">{SITE_TAGLINE}</p>
+          <nav aria-label="Footer" className="flex flex-wrap gap-x-10 gap-y-3 text-[15px]">
+            {LINKS.map((l) =>
+              l.external ? (
+                <a
+                  key={l.label}
+                  href={l.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-ink transition-colors hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  {l.label} <span aria-hidden className="text-quiet">↗</span>
+                </a>
+              ) : (
+                <Link
+                  key={l.label}
+                  href={l.href}
+                  className="text-ink transition-colors hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  {l.label}
+                </Link>
+              ),
+            )}
+          </nav>
+        </div>
+
+        <div className="mt-16 flex flex-wrap items-center justify-between gap-4 border-t border-hairline pt-8">
+          <span className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.03em] text-ink">
+            <Mark color className="size-4" />
+            proofpatch.
+          </span>
+          <span className="text-sm text-quiet">© 2026 proofpatch. All rights reserved.</span>
+        </div>
       </div>
-      <svg viewBox="0 0 1000 156" aria-hidden focusable="false" className="mt-12 block h-auto w-full text-ink">
+
+      {/* The wordmark: edge to edge, flush to the bottom, fading out towards it. */}
+      <svg
+        viewBox="0 0 1000 150"
+        aria-hidden
+        focusable="false"
+        className="mt-12 block h-auto w-full select-none text-ink [mask-image:linear-gradient(to_bottom,#000_0%,#000_38%,transparent_100%)]"
+      >
         <text
           x="0"
-          y="128"
+          y="196"
           textLength="1000"
           lengthAdjust="spacingAndGlyphs"
           fill="currentColor"
           className="font-heading"
-          style={{ fontSize: 178, fontWeight: 600, letterSpacing: "-0.04em" }}
+          style={{ fontSize: 214, fontWeight: 600, letterSpacing: "-0.045em" }}
         >
           proofpatch
         </text>

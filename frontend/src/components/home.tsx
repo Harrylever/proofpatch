@@ -200,11 +200,11 @@ export function Home() {
               </Reveal>
             </div>
             <Pricing />
-            <div className="mx-auto w-full max-w-[1120px] px-5 pb-12 sm:px-8">
+            <div className="mx-auto w-full max-w-[1120px] px-5 sm:px-8">
               <ClosingCta />
-              <SiteFooter />
             </div>
           </main>
+          <SiteFooter />
         </>
         ) : (
           <>
@@ -456,9 +456,7 @@ export function Home() {
                 </aside>
               </div>
             </div>
-            <div className="mx-auto max-w-[1320px] px-5 pb-12 sm:px-8">
-              <SiteFooter />
-            </div>
+            <SiteFooter />
           </>
         )}
     </div>
