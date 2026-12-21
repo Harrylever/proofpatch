@@ -26,7 +26,9 @@ def main() -> int:
         return 1
     n = sum(1 for p in packages if osv.advisories_for(p, snap))
     clean = sum(1 for v in snap["entries"].values() if v == [])
-    print(f"checked {len(packages)} packages; {n} with active advisories; "
+    covered = sum(1 for p in packages if osv.key(p.ecosystem, p.name, p.version) in snap["entries"])
+    print(f"checked {covered} of {len(packages)} packages ({len(packages) - covered} skipped: "
+          f"unsupported version); {n} with active advisories; "
           f"{len(snap['entries'])} snapshot entries ({clean} clean)")
     return 0
 

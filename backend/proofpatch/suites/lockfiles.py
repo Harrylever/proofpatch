@@ -235,11 +235,20 @@ def _parse_toml_lock(text: str, acc: _Acc, direct: bool) -> None:
     for ent in tomllib.loads(text).get("package", []):
         name, version = ent.get("name"), ent.get("version")
         source = ent.get("source")
-        if isinstance(source, dict) and set(source) & {"virtual", "editable", "path", "directory", "git", "url"}:
-            acc.skip(f"{name}: non-registry source")
+        if isinstance(source, dict):
+            stype = source.get("type")
+            if isinstance(stype, str):
+                # Poetry's typed sources: legacy/pypi are package indexes (incl. mirrors); the rest are not
+                if stype.lower() not in {"legacy", "pypi"}:
+                    acc.skip(f"{name}: non-registry source")
+                    continue
+            elif set(source) & {"virtual", "editable", "path", "directory", "git", "url"}:
+                acc.skip(f"{name}: non-registry source")
+                continue
         elif isinstance(source, str) and not source.startswith("registry"):
             acc.skip(f"{name}: non-registry source")
-        elif name and _registry_version(version):
+            continue
+        if name and _registry_version(version):
             acc.add(_pep503(name), version, direct)
 
 
