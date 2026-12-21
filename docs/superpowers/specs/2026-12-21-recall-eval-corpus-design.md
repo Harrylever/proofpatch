@@ -171,8 +171,10 @@ Clones go to `workdir/evals/<id>`; raw run output goes to `runs/<run-id>/` as to
   tier, run directory, per-flaw statuses, model calls and cost from
   `routing.jsonl`, wall time, and the sandbox outcome (runnable / build failed /
   start failed).
-- Re-running appends a new ledger line; the report shows the latest line per
-  (target, proofpatch sha) and the delta against the previous sha.
+- Re-running appends a new ledger line; the report selects the latest comparable
+  line per (target, proofpatch sha, configuration, tier), so a `static` run at the
+  same sha cannot replace a `full` run's proven/fixed results, and the delta
+  compares like tiers against the previous sha.
 
 ### 5. Scoring
 
@@ -195,6 +197,10 @@ For each in-scope flaw, the highest tier reached:
 - Recall@tier = flaws at or above the tier ÷ in-scope flaws.
 - Reported by framework, by sink kind, and overall; sandbox tiers only count
   targets that started in the sandbox, with runnable count shown beside them.
+  Runnability is determined independently of findings — `no_targets` (no finding
+  qualified for exploitation) does not mean unrunnable. A target whose runnability
+  is unknown stays out of the sandbox-tier denominator until checked; a
+  known-runnable target with no proof counts as a miss.
 - The report lists every flaw below `proven` with its cause bucket (section 6) so
   the number and the work list are the same document.
 
@@ -222,8 +228,18 @@ they are listed so they can be overruled while reading:
 
 1. **Route matching.** Primary match is route + kind (exact). When the manifest
    names `file`, a path in that file with the same kind also counts as `mapped`,
-   tagged `match: "file"` so a route-string difference (mount prefix, Nest global
-   prefix, version segment, Django `ANY`) shows up as a separate mapper
+   tagged `match: "file"` — but only with evidence the routes are equivalent (the
+   same route after normalising mount prefix, Nest global prefix, version segment
+   or Django `ANY`) or that the path's sink reaches the labelled call site
+   (`fix_lines`). An unrelated route in the same file does not count (for example
+   two SQL flaws in one Nest controller). Matching is one-to-one like
+   `benchmarks.score_case`'s bipartite matching: one path cannot satisfy two
+   distinct flaws. Exception for grouped findings: the mapper's `group_paths`
+   combines several calls in one handler into one finding that retains their
+   line numbers, so for the `flagged` tier the matching is against the
+   attributable call sites inside the group (one grouped finding can flag
+   several labelled calls in the same handler); `proven` and `fixed` credit stays
+   tied to the call actually verified. A route-string difference shows up as a separate mapper
    route-resolution signal in the report rather than as a hidden recall failure.
    The labeller still writes the route from the fix diff, never from proofpatch.
 2. **`fixed` tier.** `fixed` means `patch.fixed` — the original exploit is blocked

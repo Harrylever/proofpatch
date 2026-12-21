@@ -57,10 +57,50 @@ class _Acc:
             self.pkgs[key] = replace(old, direct=True)
 
     def skip(self, what: str) -> None:
-        self.skipped.append(what)
+        self.skipped.append(_redact(what))
 
     def done(self) -> LockParse:
         return LockParse(self.lockfile, list(self.pkgs.values()), "", self.skipped)
+
+
+# the lookbehind rejects a preceding scheme character, so each start position is a separate run
+# (a leading \b let "a-" * N restart the scan at every hyphen and went quadratic)
+_SCHEME = re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://")
+_AUTH = re.compile(r"[^/\s?#]*")  # authority up to the first path, query, fragment or space
+_STOP = re.compile(r"[/\s]")  # userinfo never extends past the path or the token
+
+
+def _redact(text: str) -> str:
+    """Strip URL credentials (user:pass@) from a diagnostic before it is stored or printed.
+
+    Fail-safe: userinfo runs through the last @ before the path (/) or whitespace. A host-like
+    part after an earlier @ is not trusted, because a password may itself hold a raw ?/#, an @
+    and a dot, so a credential URL with an @ in its query loses its host and query here rather
+    than risk leaking password text. With no @ in the authority, a ?/# before the @ is a
+    password delimiter only when a user:password colon precedes it, so host?x=a@b stays a
+    credential-free query. Matching is position-based and reads only up to the next / or
+    whitespace: no suffix copy, no length cap, no regex backtracking."""
+    out: list[str] = []
+    pos = 0
+    for m in _SCHEME.finditer(text):
+        if m.start() < pos:
+            continue
+        out.append(text[pos:m.end()])
+        start = m.end()
+        stop_m = _STOP.search(text, start)
+        stop = stop_m.start() if stop_m else len(text)
+        at = text.rfind("@", start, stop)
+        if at == -1:
+            pos = start
+            continue
+        auth_end = _AUTH.match(text, start).end()
+        if text.find("@", start, auth_end) == -1 and ":" not in text[start:auth_end]:
+            pos = start
+            continue
+        out.append("***@")
+        pos = at + 1
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _registry_version(v: object) -> bool:
@@ -235,11 +275,20 @@ def _parse_toml_lock(text: str, acc: _Acc, direct: bool) -> None:
     for ent in tomllib.loads(text).get("package", []):
         name, version = ent.get("name"), ent.get("version")
         source = ent.get("source")
-        if isinstance(source, dict) and set(source) & {"virtual", "editable", "path", "directory", "git", "url"}:
-            acc.skip(f"{name}: non-registry source")
+        if isinstance(source, dict):
+            stype = source.get("type")
+            if isinstance(stype, str):
+                # Poetry's typed sources: legacy/pypi are package indexes (incl. mirrors); the rest are not
+                if stype.lower() not in {"legacy", "pypi"}:
+                    acc.skip(f"{name}: non-registry source")
+                    continue
+            elif set(source) & {"virtual", "editable", "path", "directory", "git", "url"}:
+                acc.skip(f"{name}: non-registry source")
+                continue
         elif isinstance(source, str) and not source.startswith("registry"):
             acc.skip(f"{name}: non-registry source")
-        elif name and _registry_version(version):
+            continue
+        if name and _registry_version(version):
             acc.add(_pep503(name), version, direct)
 
 
@@ -307,7 +356,9 @@ def parse_lockfile(path: Path, root: Path) -> LockParse | None:
         else:
             _parse_composer_lock(text, acc)
     except Exception as exc:  # noqa: BLE001 - a bad lockfile must never abort the scan
-        return LockParse(rel, [], f"could not parse {kind}: {type(exc).__name__}: {exc}"[:300])
+        # redact before truncating: a cut could drop the closing @ and leave the credential unmatched
+        reason = _redact(f"could not parse {kind}: {type(exc).__name__}: {exc}")
+        return LockParse(rel, [], reason[:300])
     return acc.done()
 
 

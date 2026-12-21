@@ -8,6 +8,7 @@ counts every package as checked or unchecked, so "no advisory" is never confused
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from pathlib import Path
 
 from . import lockfiles, make_finding, osv
@@ -19,8 +20,8 @@ _summary: dict = {}
 
 def _blank() -> dict:
     return {"lockfiles": [], "packages": 0, "advisories": 0, "truncated": False, "skipped": {},
-            "checked": 0, "unchecked": 0, "snapshot_generated_at": "", "live_checked": 0,
-            "live_error": "", "unchecked_reason": ""}
+            "skipped_entries": {}, "checked": 0, "unchecked": 0, "snapshot_generated_at": "",
+            "live_checked": 0, "live_error": "", "unchecked_reason": ""}
 
 
 def last_summary() -> dict:
@@ -44,10 +45,11 @@ def _unchecked_reason(info: dict) -> str:
 
 
 def coverage_line(summary: dict | None) -> str | None:
-    """One line saying what the dependency scan covered; None when no lockfile was found."""
+    """One line saying what the dependency scan covered; None when no lockfile was found and the
+    scan did not fail. A failed scan is always shown, even when no lockfile was recorded."""
     s = summary or {}
     if not s.get("lockfiles"):
-        return None
+        return f"{s['error']}; results incomplete" if s.get("error") else None
     files = ", ".join(s["lockfiles"])
     n = s.get("packages", 0)
     line = (f"{n:,} package{'' if n == 1 else 's'} from {files}; "
@@ -62,22 +64,35 @@ def coverage_line(summary: dict | None) -> str | None:
         line += f" ({s['unchecked_reason']})"
     if s.get("truncated"):
         line += "; package cap reached, later packages not scanned"
+    skipped_n = sum(len(v) for v in (s.get("skipped_entries") or {}).values())
+    if skipped_n:
+        line += (f"; {skipped_n:,} entr{'y' if skipped_n == 1 else 'ies'} skipped "
+                 "(non-registry or unparseable, not checked)")
     return line
 
 
 def skipped_lines(summary: dict | None) -> list[str]:
-    return [f"skipped {lf}: {why}" for lf, why in ((summary or {}).get("skipped") or {}).items()]
+    """Whole-file skips and entry-level skips, kept distinct from each other and from packages."""
+    s = summary or {}
+    out = [f"skipped {lf}: {why}" for lf, why in (s.get("skipped") or {}).items()]
+    for lf, entries in (s.get("skipped_entries") or {}).items():
+        for entry in entries[:20]:
+            out.append(f"skipped entry in {lf}: {entry}")
+        if len(entries) > 20:
+            out.append(f"skipped entry in {lf}: … and {len(entries) - 20} more")
+    return out
 
 
 def _patterns(name: str, ecosystem: str) -> list[re.Pattern]:
+    """Import expressions, matched over the whole file text so a call split across lines counts."""
     n = re.escape(name)
     if ecosystem == "npm":
-        return [re.compile(rf"""require\(\s*['"]{n}(?:/[^'"]*)?['"]\s*\)"""),
+        return [re.compile(rf"""\brequire\(\s*['"]{n}(?:/[^'"]*)?['"]\s*\)"""),
                 re.compile(rf"""\bfrom\s+['"]{n}(?:/[^'"]*)?['"]"""),
                 re.compile(rf"""\bimport\s+['"]{n}(?:/[^'"]*)?['"]""")]
     if ecosystem == "PyPI":
         mod = re.escape(name.lower().replace("-", "_"))
-        return [re.compile(rf"^\s*(?:import|from)\s+{mod}\b", re.I)]
+        return [re.compile(rf"^[ \t]*(?:import|from)[ \t]+{mod}\b", re.I | re.M)]
     if ecosystem == "Packagist":
         vendor, _, pkg = name.partition("/")
         if not pkg:
@@ -99,11 +114,24 @@ def reachability_for(name: str, ecosystem: str, root: Path, files: list[str]) ->
                 text = (Path(root) / rel).read_text(errors="ignore")
             except OSError:
                 continue
-            for i, line in enumerate(text.splitlines(), 1):
-                if any(p.search(line) for p in pats):
-                    sites.append(f"{rel}:{i}")
-                    if len(sites) >= MAX_SITES:
-                        break
+            newlines = [m.start() for m in re.finditer("\n", text)]
+            best: set[int] = set()  # the earliest MAX_SITES distinct lines across all patterns
+            for p in pats:
+                for m in p.finditer(text):
+                    ln = bisect_right(newlines, m.start()) + 1
+                    if ln in best:
+                        continue  # already selected: never evict another site for a duplicate
+                    if len(best) < MAX_SITES:
+                        best.add(ln)
+                    elif ln < max(best):
+                        best.discard(max(best))
+                        best.add(ln)
+                    else:
+                        break  # matches are in order: no later match in this pattern can be earlier
+            for i in sorted(best):
+                sites.append(f"{rel}:{i}")
+                if len(sites) >= MAX_SITES:
+                    break
     except Exception:
         pass
     return {"imported": bool(sites), "import_sites": sites}
@@ -124,6 +152,8 @@ def detect(root: Path, files: list[str], paths: list, stack: dict,
             _summary["skipped"][parse.lockfile] = parse.skipped_reason
         if parse.lockfile:
             _summary["lockfiles"].append(parse.lockfile)
+        if parse.skipped_entries and parse.lockfile:
+            _summary["skipped_entries"][parse.lockfile] = list(parse.skipped_entries)
     _summary["packages"] = len(pkgs)
     _summary["unchecked"] = len(pkgs)  # nothing counts as checked until the lookup says so
     entries, info = osv.lookup(pkgs, snapshot, fetch=fetch) if pkgs else ({}, {})
@@ -149,7 +179,9 @@ def detect(root: Path, files: list[str], paths: list, stack: dict,
                 evidence_state="confirmed",
                 oracle={"kind": "advisory-match",
                         "result": f"{adv['id']} lists {pkg.ecosystem}:{pkg.name}@{pkg.version} as affected"},
-                remediation=(f"Upgrade {pkg.name} to {fixed} or later (recommended; not applied)"
+                remediation=(f"Upgrade {pkg.name} to {fixed}, the fixed version for the affected range "
+                             "(later versions may be affected by other ranges of this advisory; "
+                             "recommended; not applied)"
                              if fixed else f"No fixed version published for {pkg.name}; "
                              "review the advisory (recommended; not applied)"),
                 severity=_severity(adv),

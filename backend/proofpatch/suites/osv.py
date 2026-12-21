@@ -265,9 +265,12 @@ def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]
                     raise OsvError(f"OSV answered {got} results for {len(pending)} queries")
                 nxt = []
                 for (k, p, _), res in zip(pending, results):
-                    res = res or {}
+                    if not isinstance(res, dict):
+                        raise OsvError(f"OSV returned a malformed result for {k}")
                     for v in res.get("vulns") or []:
-                        if v.get("id") and v["id"] not in hits[k]:
+                        if not isinstance(v, dict) or not v.get("id"):
+                            raise OsvError(f"OSV returned a vuln without an id for {k}")
+                        if v["id"] not in hits[k]:
                             hits[k].append(v["id"])
                     if res.get("next_page_token"):
                         nxt.append((k, p, res["next_page_token"]))
