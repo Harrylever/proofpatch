@@ -49,7 +49,10 @@ class GitHubApp:
                           self.private_key, algorithm="RS256")
 
     def _call(self, method: str, path: str, token: str, **kw) -> httpx.Response:
-        r = self._http.request(method, self.api + path, headers={"Authorization": f"Bearer {token}"}, **kw)
+        try:
+            r = self._http.request(method, self.api + path, headers={"Authorization": f"Bearer {token}"}, **kw)
+        except httpx.RequestError as e:  # timeouts and connection errors are GitHubError too
+            raise GitHubError(f"{method} {path} failed: {type(e).__name__}: {e}") from e
         if r.status_code >= 400:
             raise GitHubError(f"{method} {path} → {r.status_code}: {r.text[:200]}")
         return r
@@ -66,9 +69,12 @@ class GitHubApp:
 
     def download_tarball(self, installation_id: int, repo: str, ref: str) -> bytes:
         """The repository at `ref` as a .tar.gz. `refs/pull/N/head` reaches fork PR heads."""
-        r = self._http.get(f"{self.api}/repos/{repo}/tarball/{ref}", follow_redirects=True,
-                           headers={"Authorization": f"Bearer {self.installation_token(installation_id)}",
-                                    "User-Agent": USER_AGENT})
+        try:
+            r = self._http.get(f"{self.api}/repos/{repo}/tarball/{ref}", follow_redirects=True,
+                               headers={"Authorization": f"Bearer {self.installation_token(installation_id)}",
+                                        "User-Agent": USER_AGENT})
+        except httpx.RequestError as e:
+            raise GitHubError(f"tarball {repo}@{ref} failed: {type(e).__name__}: {e}") from e
         if r.status_code >= 400:
             raise GitHubError(f"tarball {repo}@{ref} → {r.status_code}")
         return r.content

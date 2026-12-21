@@ -18,7 +18,7 @@ def store():
     s.migrate()
     yield s
     with s._conn() as c:  # noqa: SLF001 — leave the database as it was found
-        for t in ("base_results", "checks", "guarded_exploits", "repos", "installations"):
+        for t in ("executions", "base_results", "checks", "guarded_exploits", "repos", "installations"):
             c.execute(f"DELETE FROM {t} WHERE true")
 
 
@@ -37,31 +37,59 @@ def test_installations_and_repos(store):
     assert store.repo("acme/demo") is None
 
 
-def test_guarded_exploits_upsert(store):
+def test_guarded_exploits_upsert_per_app_folder(store):
     store.ensure_installation(7, "acme")
     store.add_repos(7, ["acme/demo"])
     plan = {"steps": [{"method": "POST", "path": "/login"}], "marker": "admin"}
     store.guard_exploit("acme/demo", "app", "r1", "f1", "/login", "POST", "SQL Injection", "sql", plan, [{"name": "v"}])
-    store.guard_exploit("acme/demo", "", "r2", "f1", "/login", "POST", "SQL Injection", "sql", plan, [])
+    store.guard_exploit("acme/demo", "app", "r2", "f1", "/login", "POST", "SQL Injection", "sql", plan, [])
     rows = store.guarded("acme/demo")
-    assert len(rows) == 1 and rows[0]["source_run_id"] == "r2" and rows[0]["app_folder"] == ""
+    assert len(rows) == 1 and rows[0]["source_run_id"] == "r2"
     assert rows[0]["plan"] == plan and rows[0]["variants"] == []
+    # the same finding id in another app folder is a different guard
+    store.guard_exploit("acme/demo", "apps/b", "r3", "f1", "/login", "POST", "SQL Injection", "sql", plan, [])
+    assert sorted(r["app_folder"] for r in store.guarded("acme/demo")) == ["app", "apps/b"]
+
+
+def test_generation_changes_with_the_replay_inputs(store):
+    store.ensure_installation(7, "acme")
+    store.add_repos(7, ["acme/demo"])
+    plan = {"steps": [{"method": "POST", "path": "/login"}], "marker": "admin"}
+    store.guard_exploit("acme/demo", "", "r1", "f1", "/login", "POST", "SQL", "sql", plan, [])
+    e = store.guarded("acme/demo")[0]
+    store.save_base_result("acme/demo", "bbb", e["id"], e["generation"], {"works": False})
+    assert store.base_result("acme/demo", "bbb", e["id"], e["generation"]) == {"works": False}
+    assert store.base_result("acme/demo", "bbb", e["id"], "other-generation") is None
+    # a new run changes the saved payload: the old generation's cached base result is no longer served
+    plan2 = {"steps": [{"method": "POST", "path": "/login"}], "marker": "root"}
+    store.guard_exploit("acme/demo", "", "r2", "f1", "/login", "POST", "SQL", "sql", plan2, [])
+    e2 = store.guarded("acme/demo")[0]
+    assert e2["generation"] != e["generation"]
+    assert store.base_result("acme/demo", "bbb", e2["id"], e2["generation"]) is None
+    # an in-flight check from the old generation cannot save over the new one
+    store.save_base_result("acme/demo", "bbb", e["id"], e["generation"], {"works": True})
+    assert store.base_result("acme/demo", "bbb", e["id"], e2["generation"]) is None
 
 
 def test_checks_queue_cancel_and_finish(store):
     a, new_a = store.enqueue_check("acme/demo", 12, "aaa", "bbb", "main", "feat")
-    assert new_a and a["status"] == "queued"
+    assert new_a and a["status"] == "preparing" and store.next_queued() is None  # not claimable yet
+    assert store.mark_queued(a["id"]) is True and store.mark_queued(a["id"]) is False
     _, new_again = store.enqueue_check("acme/demo", 12, "aaa", "bbb")
     assert new_again is False
     c, _ = store.enqueue_check("acme/demo", 12, "ccc", "bbb")
+    store.mark_queued(c["id"])
     assert [r["id"] for r in store.cancel_queued("acme/demo", 12, "ccc")] == [a["id"]]
     assert store.next_queued()["id"] == c["id"]
     assert store.claim(c["id"])["status"] == "running"
     assert store.claim(c["id"]) is None
     done = store.finish(c["id"], "failure", "t", "s", results=[{"verdict": "came_back"}], error=None)
     assert done["conclusion"] == "failure" and done["results"] == [{"verdict": "came_back"}]
+    assert store.finish(c["id"], "neutral", "late", "late") is None  # a done check is never overwritten
     again, queued = store.enqueue_check("acme/demo", 12, "ccc", "bbb", requeue=True)
-    assert queued and again["status"] == "queued" and again["results"] is None
+    assert queued and again["status"] == "preparing" and again["results"] is None
+    again2, queued2 = store.enqueue_check("acme/demo", 12, "ccc", "bbb", requeue=True)
+    assert queued2 is False  # already being prepared: one rerequest wins
 
 
 def test_comment_follows_the_pr_and_counts_and_base_results(store):
@@ -69,14 +97,13 @@ def test_comment_follows_the_pr_and_counts_and_base_results(store):
     store.set_check_run(c["id"], 99)
     store.set_comment(c["id"], 55)
     assert store.latest_comment("acme/demo", 12) == 55
+    assert [r["id"] for r in store.interrupted()] == [c["id"]]  # preparing is recovered too
+    store.mark_queued(c["id"])
     store.claim(c["id"])
     assert [r["id"] for r in store.interrupted()] == [c["id"]]
-    store.ensure_installation(7, "acme")
-    store.add_repos(7, ["acme/demo"])
-    store.guard_exploit("acme/demo", "", "r1", "f1", "/login", "POST", "SQL Injection", "sql", {"steps": [], "marker": "m"}, [])
-    eid = store.guarded("acme/demo")[0]["id"]
-    store.save_base_result("acme/demo", "bbb", eid, {"works": False})
-    assert store.base_result("acme/demo", "bbb", eid) == {"works": False}
     now = db.utcnow()
-    assert store.checks_since(now - timedelta(hours=1)) >= 1
-    assert store.checks_since(now - timedelta(days=1), installation_id=7) == 1
+    store.record_execution("acme/demo", 7)
+    store.record_execution("acme/demo", 7)  # a rerun counts too
+    store.record_execution("acme/demo", 8)
+    assert store.checks_since(now - timedelta(hours=1)) == 3
+    assert store.checks_since(now - timedelta(days=1), installation_id=7) == 2

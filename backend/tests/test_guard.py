@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from proofpatch import guard as G
+from proofpatch import db, guard as G
 from proofpatch.guard import CAME_BACK, FIXED, INCONCLUSIVE, STILL_BLOCKED, STILL_OPEN
 
 NOW = datetime.now(timezone.utc)
@@ -18,6 +18,7 @@ NOW = datetime.now(timezone.utc)
 class MemoryStore:
     def __init__(self):
         self.installations, self.repos, self.exploits, self.checks, self.base = {}, {}, [], {}, {}
+        self.executions = []
         self._id = 0
 
     def ensure_installation(self, iid, login, account_type=""):
@@ -44,14 +45,16 @@ class MemoryStore:
         return r
 
     def guard_exploit(self, repo, app_folder, run_id, finding_id, route, method, vuln_type, sink_kind, plan, variants):
+        gen = db.Store.generation(app_folder, sink_kind, plan, variants)
         for e in self.exploits:
-            if e["repo"] == repo and e["finding_id"] == finding_id:
-                e.update(plan=plan, variants=variants, active=True, source_run_id=run_id, app_folder=app_folder)
+            if e["repo"] == repo and e["finding_id"] == finding_id and e["app_folder"] == app_folder:
+                e.update(plan=plan, variants=variants, active=True, source_run_id=run_id, generation=gen)
                 return
         self._id += 1
         self.exploits.append({"id": self._id, "repo": repo, "app_folder": app_folder, "source_run_id": run_id,
                               "finding_id": finding_id, "route": route, "method": method, "vuln_type": vuln_type,
-                              "sink_kind": sink_kind, "plan": plan, "variants": variants, "active": True})
+                              "sink_kind": sink_kind, "plan": plan, "variants": variants, "generation": gen,
+                              "active": True})
 
     def guarded(self, repo):
         return [e for e in self.exploits if e["repo"] == repo and e["active"]]
@@ -60,16 +63,23 @@ class MemoryStore:
         for c in self.checks.values():
             if c["repo"] == repo and c["head_sha"] == head_sha and c["base_sha"] == base_sha:
                 if requeue and c["status"] in ("done", "cancelled"):
-                    c.update(status="queued", conclusion=None, results=None, error=None, queued_at=NOW)
+                    c.update(status="preparing", conclusion=None, results=None, error=None, queued_at=NOW)
                     return c, True
                 return c, False
         self._id += 1
         c = {"id": self._id, "repo": repo, "pr_number": pr_number, "head_sha": head_sha, "base_sha": base_sha,
              "base_ref": base_ref, "head_ref": head_ref, "check_run_id": None, "comment_id": None,
-             "status": "queued", "conclusion": None, "title": None, "summary": None, "results": None,
+             "status": "preparing", "conclusion": None, "title": None, "summary": None, "results": None,
              "error": None, "queued_at": NOW}
         self.checks[c["id"]] = c
         return c, True
+
+    def mark_queued(self, cid):
+        c = self.checks.get(cid)
+        if c and c["status"] == "preparing":
+            c["status"] = "queued"
+            return True
+        return False
 
     def cancel_queued(self, repo, pr_number, except_head):
         out = []
@@ -93,6 +103,8 @@ class MemoryStore:
 
     def finish(self, cid, conclusion, title, summary, results=None, error=None):
         c = self.checks[cid]
+        if c["status"] == "done":
+            return None
         c.update(status="done", conclusion=conclusion, title=title, summary=summary, results=results, error=error)
         return c
 
@@ -108,29 +120,35 @@ class MemoryStore:
         return sorted(rows, key=lambda c: c["id"])[-1]["comment_id"] if rows else None
 
     def interrupted(self):
-        return [c for c in self.checks.values() if c["status"] == "running"]
+        return [c for c in self.checks.values() if c["status"] in ("preparing", "running")]
+
+    def record_execution(self, repo, installation_id):
+        self.executions.append({"repo": repo, "installation_id": installation_id, "at": datetime.now(timezone.utc)})
 
     def checks_since(self, since, installation_id=None):
-        n = 0
-        for c in self.checks.values():
-            if installation_id is not None and self.repos.get(c["repo"], {}).get("installation_id") != installation_id:
-                continue
-            if c["queued_at"] >= since:
-                n += 1
-        return n
+        return sum(1 for x in self.executions if x["at"] >= since and
+                   (installation_id is None or x["installation_id"] == installation_id))
 
-    def base_result(self, repo, base_sha, exploit_id):
-        return self.base.get((repo, base_sha, exploit_id))
+    def base_result(self, repo, base_sha, exploit_id, generation):
+        hit = self.base.get((repo, base_sha, exploit_id))
+        return hit["result"] if hit and hit["generation"] == generation else None
 
-    def save_base_result(self, repo, base_sha, exploit_id, result):
-        self.base[(repo, base_sha, exploit_id)] = result
+    def save_base_result(self, repo, base_sha, exploit_id, generation, result):
+        e = next((x for x in self.exploits if x["id"] == exploit_id), None)
+        if e is None or e["generation"] != generation:
+            return
+        hit = self.base.get((repo, base_sha, exploit_id))
+        if hit and hit["generation"] != generation:
+            return
+        self.base[(repo, base_sha, exploit_id)] = {"result": result, "generation": generation}
 
 
 class FakeApp:
     app_id = "6327833"
 
-    def __init__(self):
+    def __init__(self, fail_comment=False):
         self.checks, self.comments, self.updated, self.edited = [], [], [], []
+        self.fail_comment = fail_comment
         self._id = 500
 
     def create_check(self, install, repo, sha, title, summary, status="in_progress", conclusion=None, **kw):
@@ -144,6 +162,9 @@ class FakeApp:
         return {"id": run_id}
 
     def create_comment(self, install, repo, pr, body):
+        if self.fail_comment:
+            from proofpatch.github_app import GitHubError
+            raise GitHubError("comments are down")
         self._id += 1
         self.comments.append({"id": self._id, "pr": pr, "body": body})
         return {"id": self._id}
@@ -158,8 +179,8 @@ class FakeRunner:
         self.base, self.head, self.error, self.delay = base or {}, head or {}, error, delay
         self.calls = []
 
-    def run(self, check, exploits, base_sha, cached):
-        self.calls.append({"check": check, "cached": dict(cached)})
+    def run(self, check, exploits, base_sha, cached, cancel=None):
+        self.calls.append({"check": check, "cached": dict(cached), "cancel": cancel})
         if self.delay:
             time.sleep(self.delay)
         if self.error:
@@ -176,9 +197,9 @@ def last(store):
     return sorted(store.checks.values(), key=lambda c: c["id"])[-1]
 
 
-def make(store=None, runner=None):
+def make(store=None, runner=None, fail_comment=False):
     store = store or MemoryStore()
-    app = FakeApp()
+    app = FakeApp(fail_comment=fail_comment)
     g = G.Guard(store, app, runner or FakeRunner(), site_url="https://proofpatch.example.com")
     return store, app, g
 
@@ -353,6 +374,7 @@ def run_one(store, g, runner_results):
     g.runner.base, g.runner.head = runner_results
     row, _ = store.enqueue_check("acme/demo", 12, "aaa111", "bbb222", "main", "feat/x")
     store.set_check_run(row["id"], 501)
+    store.mark_queued(row["id"])
     store.claim(row["id"])
     return g.run_check(dict(row, check_run_id=501))
 
@@ -365,7 +387,7 @@ def test_regression_fails_the_check_and_comments():
     assert last(store)["conclusion"] == "failure"
     assert app.updated[-1]["conclusion"] == "failure"
     assert len(app.comments) == 1 and "POST /login" in app.comments[0]["body"]
-    assert store.base[("acme/demo", "bbb222", e["id"])] == BLOCKED  # base side remembered
+    assert store.base[("acme/demo", "bbb222", e["id"])]["result"] == BLOCKED  # base side remembered
 
 
 def test_fix_pr_passes_without_a_comment():
@@ -405,13 +427,13 @@ def test_a_timed_out_check_is_neutral():
     g.timeout_s = 0.05
     e = seed(store)
     out = run_one((store, app, g), g, ({}, {}))
-    assert out["conclusion"] == "neutral" and "timed out" in out["title"].lower() or "did not finish" in out["summary"]
+    assert out["conclusion"] == "neutral" and out["title"] == "Re-fire timed out"
 
 
 def test_cached_base_results_are_reused():
     store, app, g = make()
     e = seed(store)
-    store.save_base_result("acme/demo", "bbb222", e["id"], BLOCKED)
+    store.save_base_result("acme/demo", "bbb222", e["id"], e["generation"], BLOCKED)
     run_one((store, app, g), g, ({}, {e["id"]: WORKS}))
     assert g.runner.calls[-1]["cached"] == {e["id"]: BLOCKED}
     assert g.runner.base == {}
@@ -434,7 +456,7 @@ def test_rate_limit_gives_a_neutral_check_and_no_queue():
     store, app, g = make()
     seed(store)
     for i in range(G.GUARD_CHECKS_PER_HOUR):
-        store.enqueue_check("acme/demo", 12, f"sha{i}", "bbb222")
+        store.record_execution("acme/demo", 7)
     out = G.handle_event("pull_request", pr_event(head="newsha"), store, g, app)
     assert out["queued"] is False and out["reason"] == "limit"
     assert app.checks[-1]["conclusion"] == "neutral" and "limit" in app.checks[-1]["title"]
@@ -481,9 +503,9 @@ def run_result(source, proof="marker", with_patch=True):
     finding = {"path": {"id": "POST /login:server.js:22:0", "route": "/login", "method": "POST",
                         "sink": {"kind": "sql"}}, "vuln_type": "SQL Injection"}
     ex = {"proven": {"finding_id": "POST /login:server.js:22:0", "proof": proof, "plan": plan,
-                     "attempts": [{"marker_found_in_steps": [0]}]}}
+                     "attempts": [{"marker_found_in_steps": [1]}]}}
     if with_patch:
-        ex["patch"] = {"fixed": True, "payload_variants_unsupported": ["sql-variant-2"]}
+        ex["patch"] = {"fixed": True, "payload_variants_supported": ["sql-variant-1"]}
     return {"source": source, "findings": [finding], "exploit": ex}
 
 
@@ -496,7 +518,7 @@ def test_auto_guard_stores_the_proven_exploit_when_the_app_is_installed():
     e = store.guarded("acme/demo")[0]
     assert e["app_folder"] == "app" and e["route"] == "/login" and e["method"] == "POST"
     assert e["sink_kind"] == "sql" and e["plan"]["marker"] == "admin"
-    assert all(v["name"] != "sql-variant-2" for v in e["variants"])  # unsupported variants are not kept
+    assert [v["name"] for v in e["variants"]] == ["sql-variant-1"]  # only variants that reproduced are kept
 
 
 def test_auto_guard_does_nothing_without_the_app_or_for_a_judged_proof():
@@ -516,3 +538,139 @@ def test_auto_guard_upserts_a_flaw_proven_twice():
     G.auto_guard(run_result("https://github.com/acme/demo"), "r1", store)
     G.auto_guard(run_result("https://github.com/acme/demo"), "r2", store)
     assert len(store.guarded("acme/demo")) == 1 and store.guarded("acme/demo")[0]["source_run_id"] == "r2"
+
+
+# ---------------------------------------------------------------------------------------------
+# review follow-ups
+
+def test_an_unfinished_variant_probe_leaves_the_side_inconclusive():
+    variant_unknown = {"works": False, "responses": [{"status": 401}],
+                       "variants": [{"name": "v", "found": False, "conclusive": False, "blocked": False}]}
+    assert G.side_state(variant_unknown) == "inconclusive"
+    assert G.verdict(BLOCKED, variant_unknown) == INCONCLUSIVE
+    assert G.verdict(variant_unknown, BLOCKED) == INCONCLUSIVE
+    # a completed variant probe with no hit is blocked
+    variant_done = {"works": False, "responses": [{"status": 401}],
+                    "variants": [{"name": "v", "found": False, "conclusive": True, "blocked": True}]}
+    assert G.side_state(variant_done) == "blocked"
+
+
+def test_extract_tarball_returns_the_repo_root_for_any_layout():
+    import io
+    import tarfile
+    from proofpatch.guard import extract_tarball
+
+    def tarball(entries):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in entries:
+                info = tarfile.TarInfo(name)
+                if data is None:
+                    info.type = tarfile.DIRTYPE
+                    tf.addfile(info)
+                else:
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        r = extract_tarball(tarball([("repo-sha/", None), ("repo-sha/package.json", b"{}"), ("repo-sha/server.js", b"x")]), Path(d) / "a")
+        assert (r / "package.json").exists() and (r / "server.js").exists() and r.name == "a"
+        r2 = extract_tarball(tarball([("repo-sha/", None), ("repo-sha/src/", None), ("repo-sha/src/a.js", b"x"),
+                                      ("repo-sha/test/", None), ("repo-sha/test/b.js", b"y")]), Path(d) / "b")
+        assert (r2 / "src" / "a.js").exists() and (r2 / "test" / "b.js").exists()
+
+
+def test_a_comment_failure_does_not_overwrite_the_failure():
+    store, app, g = make(fail_comment=True)
+    e = seed(store)
+    out = run_one((store, app, g), g, ({e["id"]: BLOCKED}, {e["id"]: WORKS}))
+    assert out["conclusion"] == "failure"
+    assert last(store)["conclusion"] == "failure"
+    assert any(u["conclusion"] == "failure" for u in app.updated)
+
+
+def test_an_inconclusive_check_does_not_clear_the_comment():
+    store, app, g = make()
+    e = seed(store)
+    run_one((store, app, g), g, ({e["id"]: BLOCKED}, {e["id"]: WORKS}))
+    assert len(app.comments) == 1
+    g.runner.base, g.runner.head = {e["id"]: BLOCKED}, {e["id"]: UNKNOWN}
+    row, _ = store.enqueue_check("acme/demo", 12, "ccc333", "bbb222", "main", "feat/x")
+    store.set_check_run(row["id"], 502)
+    store.mark_queued(row["id"])
+    store.claim(row["id"])
+    g.run_check(dict(row, check_run_id=502))
+    assert app.edited and "could not determine" in app.edited[0]["body"]
+    assert "no longer brings back" not in app.edited[0]["body"]
+
+
+def test_a_draining_worker_does_not_queue_and_says_so():
+    store, app, g = make()
+    seed(store)
+    g.paused = lambda: True
+    out = G.handle_event("pull_request", pr_event(), store, g, app)
+    assert out["queued"] is False and out["reason"] == "draining"
+    assert app.checks[-1]["conclusion"] == "neutral" and app.checks[-1]["title"] == "Worker updating"
+    assert not store.executions
+
+
+def test_the_limit_admits_exactly_the_cap_and_counts_reruns():
+    store, app, g = make()
+    seed(store)
+    for i in range(G.GUARD_CHECKS_PER_HOUR - 1):
+        store.record_execution("acme/demo", 7)
+    first = G.handle_event("pull_request", pr_event(head="h1"), store, g, app)
+    assert first["queued"] is True and len(store.executions) == G.GUARD_CHECKS_PER_HOUR
+    store.claim(first["check_id"])
+    store.finish(first["check_id"], "neutral", "t", "s")
+    payload = {"action": "rerequested", "installation": {"id": 7}, "repository": {"full_name": "acme/demo"},
+               "check_run": {"name": G.CHECK_NAME, "app": {"id": 6327833}, "head_sha": "h1",
+                             "pull_requests": [{"number": 12, "head": {"sha": "h1", "ref": "feat/x"},
+                                                "base": {"sha": "bbb222", "ref": "main"}}]}}
+    again = G.handle_event("check_run", payload, store, g, app)
+    assert again["queued"] is False and again["reason"] == "limit"  # a rerun counts too
+    assert app.checks[-1]["conclusion"] == "neutral" and "limit" in app.checks[-1]["title"]
+
+
+def test_a_timed_out_runner_keeps_the_single_check_lane():
+    store, app, g = make(runner=FakeRunner(delay=0.6))
+    g.timeout_s = 0.05
+    e = seed(store)
+    row, _ = store.enqueue_check("acme/demo", 12, "aaa111", "bbb222", "main", "feat/x")
+    store.set_check_run(row["id"], 501)
+    store.mark_queued(row["id"])
+    store.claim(row["id"])
+    out = g.run_check(dict(row, check_run_id=501))
+    assert out["conclusion"] == "neutral"
+    assert g.busy() is True  # the abandoned runner still owns the lane until it exits
+    time.sleep(0.8)
+    assert g.busy() is False
+
+
+def test_the_lane_survives_a_database_error():
+    store, app, g = make()
+    e = seed(store)
+    g.runner.base, g.runner.head = {e["id"]: BLOCKED}, {e["id"]: WORKS}
+    real = store.next_queued
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("connection reset")
+        return real()
+
+    store.next_queued = flaky
+    G.handle_event("pull_request", pr_event(), store, g, app)
+    g.start()
+    try:
+        for _ in range(150):
+            if calls["n"] > 1 and last(store)["status"] == "done":
+                break
+            time.sleep(0.05)
+        assert last(store)["conclusion"] == "failure"
+    finally:
+        g.stop()

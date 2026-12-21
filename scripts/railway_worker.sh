@@ -19,14 +19,11 @@ ENVIRONMENT=${REMOTE_SANDBOX_ENVIRONMENT:-49eacac8-1254-4abb-b9e6-2f16157f39fa}
 # going after WAIT_FOR_IDLE_S (default 1200 s), give up and leave the old worker running.
 WAIT_FOR_IDLE_S=${WAIT_FOR_IDLE_S:-1200}
 worker_busy() {
-  # the id of the run in progress, or nothing when the worker is idle or not answering
+  # the id of the run in progress (or "guard" for a PR Guard check), or nothing when idle or not answering
   local h
   h=$(curl -fs --max-time 5 127.0.0.1:8000/health 2>/dev/null) || return 0
-  case "$h" in
-    *'"busy":null'*|*'"busy":false'*|*'"busy":""'*) return 0 ;;
-    *'"busy":'*) printf '%s' "$h" | sed -n 's/.*"busy":"\([^"]*\)".*/\1/p' ;;
-    *) printf 'busy' ;;
-  esac
+  printf '%s' "$h" | python3 -c 'import json,sys; h=json.load(sys.stdin); print("" if not h.get("busy") and not h.get("guard_busy") else (h.get("busy") or "guard"))' 2>/dev/null && return 0
+  printf 'busy'
 }
 waited=0
 while busy=$(worker_busy) && [ -n "$busy" ]; do

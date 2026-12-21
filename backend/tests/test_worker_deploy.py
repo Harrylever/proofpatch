@@ -156,8 +156,11 @@ def test_run_limits_can_be_tuned_by_repo_variables():
     run = next(str(s.get("run", "")) for s in job["steps"] if "worker_update.sh" in str(s.get("run", "")))
     # the values must be substituted on the runner and baked into the sandbox command: inside the
     # sandbox they are unset, so a remote `${RUNS_PER_HOUR:-5}` silently gave the default
+    assert job["env"]["GUARD_CHECKS_PER_HOUR"] == "${{ vars.GUARD_CHECKS_PER_HOUR || '6' }}"
+    assert job["env"]["GUARD_CHECKS_PER_DAY"] == "${{ vars.GUARD_CHECKS_PER_DAY || '40' }}"
     assert ('CMD="export RUNS_PER_HOUR=$RUNS_PER_HOUR FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR '
-            'FULL_RUNS_PER_DAY=$FULL_RUNS_PER_DAY; $CMD"') in run
+            'FULL_RUNS_PER_DAY=$FULL_RUNS_PER_DAY GUARD_CHECKS_PER_HOUR=$GUARD_CHECKS_PER_HOUR '
+            'GUARD_CHECKS_PER_DAY=$GUARD_CHECKS_PER_DAY; $CMD"') in run
     assert 'export RUNS_PER_HOUR="${RUNS_PER_HOUR:-5}"' not in run
     assert 'export FULL_RUNS_PER_HOUR="${FULL_RUNS_PER_HOUR:-2}"' not in run
 

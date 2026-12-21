@@ -256,7 +256,7 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
     context = build_context(finding["path"], src, files)
     record: dict = {"finding_id": proven["finding_id"], "fixed": False, "attempts": [],
                     "outcome": None, "root_cause_verified": False, "payload_variants_blocked": False,
-                    "regression": None, "diff_review": None,
+                    "payload_variants_supported": [], "regression": None, "diff_review": None,
                     "not_tested": ["related routes/handlers sharing the root cause"]}
     hit_steps = None
     for a in reversed(proven.get("attempts") or []):
@@ -284,6 +284,7 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
     for v in payload_variants(plan, sink_kind, hit_steps):
         vr = original.fire(v["steps"])
         (supported_variants if _hits(sink_kind, vr, v["marker"], original) else unsupported_variants).append(v)
+    record["payload_variants_supported"] = [v["name"] for v in supported_variants]
     route_controls = _related_route_controls(original, related_routes)
 
     for n in range(attempts):

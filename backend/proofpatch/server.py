@@ -218,6 +218,7 @@ def _guard_from_env(runs_dir: Path):
         store = db.Store()
         store.migrate()
         g = guard_mod.Guard(store, app_, guard_mod.SandboxRunner(app_, runs_dir))
+        g.paused = lambda: _draining() is not None  # no new guard checks while draining for a deploy
         g.start()
         return store, g, app_
     except Exception as e:  # noqa: BLE001
@@ -294,7 +295,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         full = [{"label": t.label, "url": t.urls[0]} for t in prepared()] if public and box else None
         return {"ok": True, "public": public, "sandbox": (box and (not public or bool(full))) or remote_on,
                 "full_sources": full, "remote_sandbox": remote_on, "busy": st.active, "draining": _draining(),
-                "guard": bool(st.guard),
+                "guard": bool(st.guard), "guard_busy": bool(st.guard and st.guard[1].busy()),
                 "limits": {"runs_per_hour": RUNS_PER_HOUR, "full_runs_per_hour": FULL_RUNS_PER_HOUR,
                            "full_runs_per_day": FULL_RUNS_PER_DAY,
                            "guard_checks_per_hour": guard_mod.GUARD_CHECKS_PER_HOUR,

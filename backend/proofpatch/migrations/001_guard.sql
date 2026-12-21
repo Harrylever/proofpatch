@@ -30,9 +30,12 @@ CREATE TABLE guarded_exploits (
     sink_kind     text NOT NULL DEFAULT '',
     plan          jsonb NOT NULL,
     variants      jsonb NOT NULL DEFAULT '[]',
+    -- hash of what is replayed (app folder, sink kind, plan, variants): cached base results
+    -- from another generation are never reused
+    generation    text NOT NULL DEFAULT '',
     active        boolean NOT NULL DEFAULT true,
     guarded_at    timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (repo, finding_id)
+    UNIQUE (repo, app_folder, finding_id)
 );
 
 -- One check per (repo, head commit, base commit).
@@ -46,7 +49,7 @@ CREATE TABLE checks (
     head_ref     text NOT NULL DEFAULT '',
     check_run_id bigint,
     comment_id   bigint,
-    status       text NOT NULL DEFAULT 'queued',   -- queued | running | done | cancelled
+    status       text NOT NULL DEFAULT 'preparing', -- preparing | queued | running | done | cancelled
     conclusion   text,                             -- success | neutral | failure
     title        text,
     summary      text,
@@ -64,6 +67,15 @@ CREATE TABLE base_results (
     base_sha   text NOT NULL,
     exploit_id bigint NOT NULL REFERENCES guarded_exploits(id) ON DELETE CASCADE,
     result     jsonb NOT NULL,
+    generation text NOT NULL DEFAULT '',
     checked_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (repo, base_sha, exploit_id)
+);
+
+-- Every admitted check execution, reruns included, for the hourly and daily limits.
+CREATE TABLE executions (
+    id              bigserial PRIMARY KEY,
+    repo            text NOT NULL,
+    installation_id bigint NOT NULL,
+    at              timestamptz NOT NULL DEFAULT now()
 );

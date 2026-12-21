@@ -4,6 +4,7 @@ Plain SQL over psycopg 3, one short connection per call: traffic is a few webhoo
 a pool buys nothing. Schema changes are the numbered files in migrations/, applied in order at
 worker start and recorded in schema_migrations.
 """
+import hashlib
 import json
 import os
 from datetime import datetime, timezone
@@ -96,17 +97,25 @@ class Store:
                          "WHERE r.repo = %s AND r.removed_at IS NULL AND i.removed_at IS NULL", (name.lower(),))
 
     # guarded exploits ----------------------------------------------------------------------
+    @staticmethod
+    def generation(app_folder: str, sink_kind: str, plan: dict, variants: list[dict]) -> str:
+        """Identifies what is replayed: when any of it changes, cached base results are stale."""
+        blob = json.dumps({"app_folder": app_folder, "sink_kind": sink_kind, "plan": plan, "variants": variants},
+                          sort_keys=True, default=_json_default)
+        return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
     def guard_exploit(self, repo: str, app_folder: str, run_id: str, finding_id: str, route: str,
                       method: str, vuln_type: str, sink_kind: str, plan: dict, variants: list[dict]) -> None:
+        gen = self.generation(app_folder, sink_kind, plan, variants)
         self._run(
             "INSERT INTO guarded_exploits (repo, app_folder, source_run_id, finding_id, route, method, "
-            "vuln_type, sink_kind, plan, variants) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-            "ON CONFLICT (repo, finding_id) DO UPDATE SET app_folder = EXCLUDED.app_folder, "
+            "vuln_type, sink_kind, plan, variants, generation) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "ON CONFLICT (repo, app_folder, finding_id) DO UPDATE SET "
             "source_run_id = EXCLUDED.source_run_id, route = EXCLUDED.route, method = EXCLUDED.method, "
             "vuln_type = EXCLUDED.vuln_type, sink_kind = EXCLUDED.sink_kind, plan = EXCLUDED.plan, "
-            "variants = EXCLUDED.variants, active = true, guarded_at = now()",
+            "variants = EXCLUDED.variants, generation = EXCLUDED.generation, active = true, guarded_at = now()",
             (repo.lower(), app_folder, run_id, finding_id, route, method, vuln_type, sink_kind,
-             json.dumps(plan, default=_json_default), json.dumps(variants, default=_json_default)))
+             json.dumps(plan, default=_json_default), json.dumps(variants, default=_json_default), gen))
 
     def guarded(self, repo: str) -> list[dict]:
         return self._all("SELECT * FROM guarded_exploits WHERE repo = %s AND active ORDER BY id", (repo.lower(),))
@@ -129,12 +138,19 @@ class Store:
                     (repo, pr_number, head_sha, base_sha, base_ref, head_ref)).fetchone())
                 return row, True
             if requeue and row["status"] in ("done", "cancelled"):
+                # atomic: of two concurrent rerequests only one moves the row back to preparing
                 row = self._out(c.execute(
-                    "UPDATE checks SET status = 'queued', conclusion = NULL, title = NULL, summary = NULL, "
+                    "UPDATE checks SET status = 'preparing', conclusion = NULL, title = NULL, summary = NULL, "
                     "results = NULL, error = NULL, queued_at = now(), started_at = NULL, finished_at = NULL "
-                    "WHERE id = %s RETURNING *", (row["id"],)).fetchone())
-                return row, True
+                    "WHERE id = %s AND status IN ('done', 'cancelled') RETURNING *", (row["id"],)).fetchone())
+                return row, row is not None
             return row, False
+
+    def mark_queued(self, check_id: int) -> bool:
+        """Make a prepared check claimable, once its GitHub check run id is saved."""
+        row = self._one("UPDATE checks SET status = 'queued' WHERE id = %s AND status = 'preparing' RETURNING id",
+                        (check_id,))
+        return row is not None
 
     def cancel_queued(self, repo: str, pr_number: int, except_head: str) -> list[dict]:
         """A newer push to the PR: queued checks for older heads are cancelled (running ones finish)."""
@@ -152,9 +168,10 @@ class Store:
 
     def finish(self, check_id: int, conclusion: str, title: str, summary: str, results: list | None = None,
                error: str | None = None) -> dict | None:
+        """Complete a check. A check already done is left alone (None): a late error never replaces a result."""
         return self._one(
             "UPDATE checks SET status = 'done', conclusion = %s, title = %s, summary = %s, results = %s, "
-            "error = %s, finished_at = now() WHERE id = %s RETURNING *",
+            "error = %s, finished_at = now() WHERE id = %s AND status <> 'done' RETURNING *",
             (conclusion, title, summary, json.dumps(results, default=_json_default) if results is not None else None,
              error, check_id))
 
@@ -171,30 +188,38 @@ class Store:
         return r["comment_id"] if r else None
 
     def interrupted(self) -> list[dict]:
-        """Checks a previous worker process left running. Queued ones are simply picked up by the lane."""
-        return self._all("SELECT * FROM checks WHERE status = 'running' ORDER BY id")
+        """Checks a previous worker process left mid-preparation or running. Queued ones are simply
+        picked up by the lane."""
+        return self._all("SELECT * FROM checks WHERE status IN ('preparing', 'running') ORDER BY id")
+
+    def record_execution(self, repo: str, installation_id: int) -> None:
+        """One admitted check run (a rerun counts too), for the hourly and daily limits."""
+        self._run("INSERT INTO executions (repo, installation_id) VALUES (%s, %s)", (repo.lower(), installation_id))
 
     def checks_since(self, since: datetime, installation_id: int | None = None) -> int:
-        sql = "SELECT count(*) AS n FROM checks c JOIN repos r ON r.repo = c.repo "
+        sql = "SELECT count(*) AS n FROM executions WHERE at >= %s"
         args: list = [since]
         if installation_id is not None:
-            sql += "WHERE c.queued_at >= %s AND r.installation_id = %s"
+            sql += " AND installation_id = %s"
             args.append(installation_id)
-        else:
-            sql += "WHERE c.queued_at >= %s"
         return int(self._one(sql, args)["n"])
 
     # base results --------------------------------------------------------------------------
-    def base_result(self, repo: str, base_sha: str, exploit_id: int) -> dict | None:
-        r = self._one("SELECT result FROM base_results WHERE repo = %s AND base_sha = %s AND exploit_id = %s",
-                      (repo.lower(), base_sha, exploit_id))
+    def base_result(self, repo: str, base_sha: str, exploit_id: int, generation: str) -> dict | None:
+        """The cached base result, only when it was computed for the exploit's current generation."""
+        r = self._one("SELECT result FROM base_results WHERE repo = %s AND base_sha = %s AND exploit_id = %s "
+                      "AND generation = %s", (repo.lower(), base_sha, exploit_id, generation))
         return r["result"] if r else None
 
-    def save_base_result(self, repo: str, base_sha: str, exploit_id: int, result: dict) -> None:
-        self._run("INSERT INTO base_results (repo, base_sha, exploit_id, result) VALUES (%s,%s,%s,%s) "
-                  "ON CONFLICT (repo, base_sha, exploit_id) DO UPDATE SET result = EXCLUDED.result, "
-                  "checked_at = now()",
-                  (repo.lower(), base_sha, exploit_id, json.dumps(result, default=_json_default)))
+    def save_base_result(self, repo: str, base_sha: str, exploit_id: int, generation: str, result: dict) -> None:
+        """Save a base result only if the exploit is still in that generation, and never over a newer one."""
+        self._run(
+            "INSERT INTO base_results (repo, base_sha, exploit_id, result, generation) "
+            "SELECT %s, %s, %s, %s, %s WHERE EXISTS (SELECT 1 FROM guarded_exploits WHERE id = %s AND generation = %s) "
+            "ON CONFLICT (repo, base_sha, exploit_id) DO UPDATE SET result = EXCLUDED.result, "
+            "generation = EXCLUDED.generation, checked_at = now() WHERE base_results.generation = EXCLUDED.generation",
+            (repo.lower(), base_sha, exploit_id, json.dumps(result, default=_json_default), generation,
+             exploit_id, generation))
 
 
 def utcnow() -> datetime:
