@@ -16,3 +16,7 @@ workdir/
 
 # Claude Code worktrees
 .claude/worktrees/
+# agent skills installed locally for coding assistants (third-party docs, not app code)
+.agents/
+.claude/skills/
+skills-lock.json

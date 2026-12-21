@@ -91,6 +91,8 @@ export type Attempt =
       n: number;
       confirmed: boolean;
       proof: "marker" | "judged" | null;
+      /** What the marker proof was checked against: canary, redirect_location, unescaped_html, nonce, marker_baseline. */
+      proof_binding?: string | null;
       responses: ProbeResponse[];
       marker_found_in_steps?: number[];
       judge?: { confirmed: boolean; reason: string };
