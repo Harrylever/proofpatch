@@ -26,9 +26,12 @@ npm/npx. Use **uv** for Python — never pip.
   sandbox; don't "fix" it unless that is the point of the change.
 - **Don't weaken the sandbox.** No internet access for targets, no published
   ports, and the memory/read-only/capability/timeout limits stay as they are.
-  Public-mode limits (prepared targets only, source-only patches, per-visitor
-  and daily caps) also stay.
-- **Patches touch source only** — never a target's Dockerfile or `package.json`.
+  Public-mode limits also stay: on the worker itself, only prepared targets run
+  in full — any other repo is reasoned about only, unless `REMOTE_SANDBOX=1`
+  sends it to a throwaway Railway sandbox that is destroyed after the run.
+  Pasted code is never run, and the per-visitor and daily caps stay.
+- **Pipeline patches touch source only** — patches produced by the pipeline may
+  only edit source files, never a target's Dockerfile or `package.json`.
 - **PR titles are Conventional Commits** (`<type>(scope): <description>`, ≤72
   chars, lowercase description, no trailing period) and the PR description must
   keep every section of the template — CI fails the PR otherwise.
