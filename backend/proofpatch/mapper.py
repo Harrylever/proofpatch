@@ -65,7 +65,7 @@ def _is_hono_input_call(n: Node) -> bool:
 REQUEST_BODY_RE = re.compile(r"(?:^|\.)(?:request|req)\.(json|formData|text|blob|arrayBuffer)$")
 FRAMEWORK_PARAMS_RE = re.compile(r"^(?:event\.)?params(?:\.[\w$]+)*$")
 NUXT_INPUT_FUNCS = {"getQuery", "readBody", "readRawBody", "getRouterParam", "getHeader",
-                    "getHeaders", "readMultipartFormData", "getValidatedQuery"}
+                    "getHeaders", "readMultipartFormData", "getValidatedQuery", "getRequestURL"}
 
 
 def _framework_input(n: Node, rel: str) -> str | None:
@@ -1845,6 +1845,9 @@ class _JsAnalyzer:
         if t in {"identifier", "shorthand_property_identifier_pattern"}:
             name = _text(pat)
             sym = self._declare_in(name, scope)
+            fv = self.state.get_field(rhs_sym, name) if rhs_sym is not None else None
+            if fv is not None:
+                val = fv  # `const { url } = event`: the field carries the taint, not `event` itself
             v = assign_step(val, name, self.file, line, kind)
             self.state.set(sym, v, name)
             return v
@@ -2214,7 +2217,14 @@ class _JsAnalyzer:
         else:
             for b in _bind_names(name):
                 self._declare_in(b, target)
-            self._bind(name, val, target, _line(n), "destructuring")
+            # `const { url } = e` on a seeded object (e.g. a SvelteKit event): each bound name keeps
+            # the field's provenance (`e.url` is the request URL, `e.params` the route params)
+            rhs_sym = None
+            if value is not None and value.type == "identifier":
+                vsym = scope.resolve(_text(value))
+                if vsym is not None and any(k[0] == vsym for k in self.state.fields):
+                    rhs_sym = vsym
+            self._bind(name, val, target, _line(n), "destructuring", rhs_sym=rhs_sym)
 
     # --- expressions --------------------------------------------------------------------
     def eval(self, n: Node | None, scope: _JsScope) -> Val:

@@ -78,6 +78,9 @@ def _go_unescape(t: str) -> str:
         if n in _GO_SIMPLE_ESCAPES:
             out.append(_GO_SIMPLE_ESCAPES[n])
             i += 2
+        elif n in "01234567" and i + 3 < len(t) and re.fullmatch(r"[0-7]{3}", t[i + 1:i + 4]):
+            out.append(chr(int(t[i + 1:i + 4], 8)))  # `\160` -> 'p'
+            i += 4
         elif n == "x" and i + 3 < len(t) and re.fullmatch(r"[0-9a-fA-F]{2}", t[i + 2:i + 4]):
             out.append(chr(int(t[i + 2:i + 4], 16)))
             i += 4

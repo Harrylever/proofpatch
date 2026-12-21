@@ -317,3 +317,56 @@ def test_query_osv_merge_keeps_the_earliest_active_record_details():
     p = osv.LockedPackage("golang.org/x/net", "v0.25.0", "Go", False, "go.mod")
     row = osv.query_osv([p], fetch=fetch)["Go:golang.org/x/net@v0.25.0"][0]
     assert row["id"] == "A" and row["summary"] == "first active" and row["severity"] == "MEDIUM"
+
+
+def test_sveltekit_destructured_event_field_is_input():
+    sk = "src/routes/api/run/+server.ts"
+    srcs = {sk: b"""import { execSync } from 'child_process';
+export async function GET(e) { const { url } = e; return new Response(execSync(url.searchParams.get('c'))); }
+"""}
+    assert _shell(map_sources(srcs), "/api/run")[0].sink.tainted
+    srcs = {sk: b"""import { execSync } from 'child_process';
+export async function GET(e) {
+  const { url } = e;
+  const u = new URL('https://x.test/request');
+  return new Response(execSync(u.searchParams.get('c')));
+}
+"""}
+    hits = _shell(map_sources(srcs), "/api/run")
+    assert not hits or not hits[0].sink.tainted
+
+
+def test_nuxt_get_request_url_is_input():
+    nx = "server/api/run.get.ts"
+    srcs = {nx: b"""import { execSync } from 'child_process';
+export default defineEventHandler(event => execSync(getRequestURL(event).searchParams.get('c')).toString());
+"""}
+    assert _shell(map_sources(srcs), "/api/run")[0].sink.tainted
+    srcs = {nx: b"""import { execSync } from 'child_process';
+export default defineEventHandler(event => {
+  const u = new URL('https://x.test/request');
+  return execSync(u.searchParams.get('c')).toString();
+});
+"""}
+    hits = _shell(map_sources(srcs), "/api/run")
+    assert not hits or not hits[0].sink.tainted
+
+
+def test_query_osv_merge_picks_earliest_active_record_across_bridge():
+    from proofpatch.suites import osv
+    records = {
+        "A": {"id": "A", "aliases": ["X"], "summary": "withdrawn", "withdrawn": "2024-01-01T00:00:00Z"},
+        "B": {"id": "B", "aliases": ["Y"], "summary": "B active"},
+        "C": {"id": "C", "aliases": ["X"], "summary": "C active"},
+        "D": {"id": "D", "aliases": ["X", "Y"], "summary": "D active"},
+    }
+
+    def fetch(url, body=None):
+        if url.endswith("/v1/querybatch"):
+            return {"results": [{"vulns": [{"id": v} for v in records]}]}
+        return records[url.rsplit("/", 1)[-1]]
+
+    p = osv.LockedPackage("golang.org/x/net", "v0.25.0", "Go", False, "go.mod")
+    row = osv.query_osv([p], fetch=fetch)["Go:golang.org/x/net@v0.25.0"][0]
+    assert row["id"] == "A" and row["summary"] == "B active" and row["withdrawn"] is False
+    assert {"B", "C", "D", "X", "Y"} <= set(row["aliases"])

@@ -572,3 +572,14 @@ def test_go_sum_keeps_the_replacement_module_version(tmp_path):
         "example.com/fork v1.2.0 h1:b=\n")
     pr = lockfiles.parse_lockfile(tmp_path / "go.sum", tmp_path)
     assert {(p.name, p.version) for p in pr.packages} == {("example.com/fork", "v1.2.0")}
+
+
+def test_go_octal_escape_in_route_path():
+    from proofpatch.gomapper import _PARSER, _strval, _walk
+    root = _PARSER.parse(b'package main\nvar x = "/\\160ing"\n').root_node
+    assert _strval(next(n for n in _walk(root) if n.type == "interpreted_string_literal")) == "/ping"
+    src = {"main.go": b'''package main
+import "net/http"
+func main() { http.HandleFunc("/\\160ing", handler) }
+'''}
+    assert {(r.method, r.full_path) for r in go_routes(GoRepo(src))} == {("ANY", "/ping")}

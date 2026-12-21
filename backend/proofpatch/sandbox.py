@@ -1265,7 +1265,16 @@ def _manifest_copy_ok(ins: str, workdir: str) -> bool:
     if dest.endswith("/") or posixpath.basename(dest) in {".", ".."} or full == posixpath.normpath(workdir):
         return True  # a directory: every file keeps its own name
     name = posixpath.basename(full)
-    return name == "requirements" or any(fnmatch.fnmatch(name, pat) for pat in MANIFEST_PATTERNS)
+    if name == "requirements" or any(fnmatch.fnmatch(name, pat) for pat in MANIFEST_PATTERNS):
+        return True
+    # a requirements file copied to the same file name (`requirements/base.txt requirements/base.txt`)
+    if len(operands) == 2:
+        src = operands[0]
+        sbase = posixpath.basename(src.rstrip("/"))
+        if sbase == name and ("requirements" in src.split("/")[:-1]
+                              or fnmatch.fnmatch(sbase, "requirements*.txt")):
+            return True
+    return False
 
 
 def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | None = None) -> tuple[str, str] | None:

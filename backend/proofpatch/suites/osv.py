@@ -292,33 +292,37 @@ def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]
         out: dict[str, list[dict]] = {}
         for k, vs in hits.items():
             rows: list[dict] = []
-            for v in vs:
+            ords: list[int | None] = []  # position in `vs` of the earliest active record in each row
+            for pos, v in enumerate(vs):
                 adv = _to_advisory(recs[v], uniq[k])
                 names = {adv["id"], *adv["aliases"]}
                 # rows already recorded that this record connects through a shared alias; a record
                 # can bridge two earlier rows, so every overlapping row merges into the first
                 hits_idx = [i for i, row in enumerate(rows) if names & {row["id"], *row["aliases"]}]
+                my_ord = None if adv["withdrawn"] else pos
                 if hits_idx:
                     merged = set(names)
                     for i in hits_idx:
                         merged |= {rows[i]["id"], *rows[i]["aliases"]}
                     first = rows[hits_idx[0]]
-                    # the merged row is withdrawn only when every record in it is withdrawn, so an
-                    # active alias keeps the vulnerability reportable
-                    withdrawn = adv["withdrawn"] and all(rows[i]["withdrawn"] for i in hits_idx)
-                    active = None
-                    if not withdrawn:  # the earliest active record; an active first row keeps its own
-                        active = next(r for r in (*(rows[i] for i in hits_idx), adv) if not r["withdrawn"])
+                    active = [(ords[i], rows[i]) for i in hits_idx if ords[i] is not None]
+                    if my_ord is not None:
+                        active.append((my_ord, adv))
+                    # withdrawn only when every record in the merged row is; details come from the
+                    # earliest active record by original OSV order, under the kept (first) id
+                    earliest = min(active, key=lambda x: x[0]) if active else None
                     for i in reversed(hits_idx[1:]):
                         del rows[i]
+                        del ords[i]
+                    ords[hits_idx[0]] = earliest[0] if earliest else None
                     first["aliases"] = sorted(merged - {first["id"]})
-                    first["withdrawn"] = withdrawn
-                    if active is not None and active is not first:
-                        # descriptive fields come from the active constituent, under the kept id
+                    first["withdrawn"] = earliest is None
+                    if earliest is not None and earliest[1] is not first:
                         for field in ("summary", "severity", "cvss", "fixed", "url"):
-                            first[field] = active[field]
+                            first[field] = earliest[1][field]
                     continue
                 rows.append(adv)
+                ords.append(my_ord)
             out[k] = rows
         return out
     except OsvError:
