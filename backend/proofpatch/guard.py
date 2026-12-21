@@ -236,7 +236,7 @@ def extract_tarball(data: bytes, dest: Path) -> Path:
 def _lang_of(stack: dict) -> str:
     apps = stack.get("apps") or []
     lang = (apps[0].get("language") if apps else "") or ""
-    return {"Python": "python", "PHP": "php"}.get(lang, "js")
+    return {"Python": "python", "PHP": "php", "Go": "go"}.get(lang, "js")
 
 
 class SandboxRunner:

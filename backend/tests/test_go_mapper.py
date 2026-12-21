@@ -410,3 +410,165 @@ def test_go_targets_rebuild_the_binary_offline():
     for t in targets.ALLOWED:
         if t.key.startswith("vuln-go-"):
             assert "go build" in (t.compile or "") and t.prebuilt()["compile"] == t.compile
+
+
+# --- third CodeRabbit round ------------------------------------------------------------------
+
+def test_go_strings_preserve_unicode():
+    from proofpatch.gomapper import _PARSER, _strval, _walk
+    def sv(lit):
+        src = f'package main\nvar x = {lit}\n'.encode()
+        root = _PARSER.parse(src).root_node
+        node = next(n for n in _walk(root) if n.type == "interpreted_string_literal")
+        return _strval(node)
+    assert sv('"/café"') == "/café"
+    assert sv('"/caf\\u00e9"') == "/café"
+
+
+def test_go_package_qualified_handler_resolves_in_imported_dir():
+    src = {
+        "main.go": b'''package main
+import (
+    "example.com/app/handlers"
+    "net/http"
+)
+func main() {
+    http.HandleFunc("/ping", handlers.Ping)
+}
+''',
+        "handlers/ping.go": b'''package handlers
+import (
+    "net/http"
+    "os/exec"
+)
+func Ping(w http.ResponseWriter, r *http.Request) {
+    host := r.FormValue("host")
+    exec.Command("sh", "-c", "echo "+host).Run()
+}
+''',
+    }
+    assert {(r.method, r.full_path) for r in go_routes(GoRepo(src))} == {("ANY", "/ping")}
+    assert sink_for(map_go(src), "/ping", "shell").sink.tainted
+
+
+def test_gin_router_group_param_keeps_caller_prefix():
+    src = {"main.go": b'''package main
+import "github.com/gin-gonic/gin"
+func setup(g *gin.RouterGroup) {
+    g.GET("/x", h)
+}
+func main() {
+    r := gin.Default()
+    api := r.Group("/api")
+    setup(api)
+    r.GET("/root", h)
+}
+'''}
+    assert {(r.method, r.full_path) for r in go_routes(GoRepo(src))} == {
+        ("GET", "/api/x"), ("GET", "/root")}
+
+
+def test_gorilla_handlefunc_without_methods_is_any():
+    src = {"main.go": b'''package main
+import "github.com/gorilla/mux"
+func main() {
+    r := mux.NewRouter()
+    r.HandleFunc("/open", h)
+    r.HandleFunc("/gated", h).Methods("POST")
+}
+'''}
+    assert {(r.method, r.full_path) for r in go_routes(GoRepo(src))} == {
+        ("ANY", "/open"), ("POST", "/gated")}
+
+
+def test_go_shell_prefers_tainted_operand_and_passes_request_identity():
+    src = {"main.go": b'''package main
+import (
+    "net/http"
+    "os/exec"
+)
+func run(r *http.Request) {
+    exec.Command("sh", "-c", r.FormValue("cmd")).Run()
+}
+func handler(w http.ResponseWriter, r *http.Request) {
+    shell := "sh"
+    exec.Command(shell, "-c", r.FormValue("cmd")).Run()
+    run(r)
+}
+func main() { http.HandleFunc("/run", handler) }
+'''}
+    paths = map_go(src)
+    hits = [p for p in paths if p.route == "/run" and p.sink.kind == "shell"]
+    assert len(hits) == 2 and all(p.sink.tainted for p in hits)
+
+
+def test_go_local_replace_manifests_are_copied_before_download(tmp_path):
+    from proofpatch.sandbox import _go_dockerfile, split_dockerfile_for_deps
+    (tmp_path / "go.mod").write_text("module example.com/app\n\ngo 1.22\n\nrequire example.com/local v0.0.0\n"
+                                     "replace example.com/local => ./local\n")
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / "go.mod").write_text("module example.com/local\n\ngo 1.22\n")
+    df = _go_dockerfile(tmp_path)
+    assert "COPY local/go.mod local/go.mod" in df
+    assert df.index("COPY local/go.mod") < df.index("RUN go mod download")
+    assert split_dockerfile_for_deps(df, "d", tmp_path) is not None
+
+
+def test_go_sum_skips_versions_replaced_in_go_mod(tmp_path):
+    (tmp_path / "go.mod").write_text(
+        "module example.com/app\n\nrequire example.com/dep v1.0.0\n"
+        "replace example.com/dep => example.com/dep v1.2.0\n"
+        "replace example.com/local => ./local\n")
+    (tmp_path / "go.sum").write_text(
+        "example.com/dep v1.0.0/go.mod h1:a=\n"
+        "example.com/dep v1.2.0 h1:b=\n"
+        "example.com/local v1.0.0 h1:c=\n"
+        "example.com/transitive v0.1.0 h1:d=\n")
+    pr = lockfiles.parse_lockfile(tmp_path / "go.sum", tmp_path)
+    assert {(p.name, p.version) for p in pr.packages} == {
+        ("example.com/dep", "v1.2.0"), ("example.com/transitive", "v0.1.0")}
+
+
+def test_guard_maps_go_language():
+    from proofpatch.guard import _lang_of
+    assert _lang_of({"apps": [{"language": "Go"}]}) == "go"
+
+
+def test_gin_helper_routes_follow_each_router_argument():
+    head = b'package main\nimport "github.com/gin-gonic/gin"\n'
+    cases = {
+        b'func setup(g *gin.RouterGroup) { v := g.Group("/v1"); v.GET("/x", h) }\nfunc main() { r := gin.Default(); setup(r.Group("/api")) }':
+            {("GET", "/api/v1/x")},
+        b'func setup(g *gin.RouterGroup) { g.GET("/x", h) }\nfunc main() { r := gin.Default(); setup(r.Group("/a")); setup(r.Group("/b")) }':
+            {("GET", "/a/x"), ("GET", "/b/x")},
+        b'func inner(g *gin.RouterGroup) { g.GET("/x", h) }\nfunc outer(g *gin.RouterGroup) { inner(g.Group("/in")) }\nfunc main() { r := gin.Default(); outer(r.Group("/api")) }':
+            {("GET", "/api/in/x")},
+    }
+    for body, want in cases.items():
+        assert {(r.method, r.full_path) for r in go_routes(GoRepo({"main.go": head + body + b"\n"}))} == want, body
+
+
+def test_dependency_stage_rejects_paths_escaping_the_manifest_name(tmp_path):
+    from proofpatch.sandbox import split_dockerfile_for_deps
+    (tmp_path / "go.mod").write_text("module example.com/app\n")
+    (tmp_path / "go.sum").write_text("")
+    head, tail = "FROM golang:1.22-bookworm\n", "RUN go mod download\nCOPY . /app\n"
+    for body in ("WORKDIR /app\nCOPY go.sum ../usr/local/go/bin/go\n",
+                 "WORKDIR /app\nCOPY go.sum /app/../usr/local/go/bin/go\n",
+                 "WORKDIR /usr/local/go/bin\nCOPY go.sum go\n",
+                 "WORKDIR /app\nENV PATH=/app:$PATH\nCOPY go.sum ./go\n",
+                 "WORKDIR /\nADD go.sum ./\n",
+                 "WORKDIR /app\nCOPY go.sum ../../etc/x\n"):
+        assert split_dockerfile_for_deps(head + body + tail, "d", tmp_path) is None, body
+    assert split_dockerfile_for_deps(head + "WORKDIR /app\nCOPY package.json /app/package.json\n" + tail, "d", tmp_path) is not None
+
+
+def test_go_sum_keeps_the_replacement_module_version(tmp_path):
+    (tmp_path / "go.mod").write_text(
+        "module example.com/app\n\nrequire example.com/dep v1.0.0\n"
+        "replace example.com/dep => example.com/fork v1.2.0\n")
+    (tmp_path / "go.sum").write_text(
+        "example.com/dep v1.0.0/go.mod h1:a=\n"
+        "example.com/fork v1.2.0 h1:b=\n")
+    pr = lockfiles.parse_lockfile(tmp_path / "go.sum", tmp_path)
+    assert {(p.name, p.version) for p in pr.packages} == {("example.com/fork", "v1.2.0")}

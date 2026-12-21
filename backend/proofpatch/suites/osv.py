@@ -306,10 +306,17 @@ def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]
                     # the merged row is withdrawn only when every record in it is withdrawn, so an
                     # active alias keeps the vulnerability reportable
                     withdrawn = adv["withdrawn"] and all(rows[i]["withdrawn"] for i in hits_idx)
+                    active = None
+                    if not withdrawn:  # the earliest active record; an active first row keeps its own
+                        active = next(r for r in (*(rows[i] for i in hits_idx), adv) if not r["withdrawn"])
                     for i in reversed(hits_idx[1:]):
                         del rows[i]
                     first["aliases"] = sorted(merged - {first["id"]})
                     first["withdrawn"] = withdrawn
+                    if active is not None and active is not first:
+                        # descriptive fields come from the active constituent, under the kept id
+                        for field in ("summary", "severity", "cvss", "fixed", "url"):
+                            first[field] = active[field]
                     continue
                 rows.append(adv)
             out[k] = rows

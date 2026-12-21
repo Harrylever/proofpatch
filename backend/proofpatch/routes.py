@@ -1181,6 +1181,10 @@ class Discovery:
                     fields[_strval(k) if k.type in {"string", "property_identifier", "identifier"} else _text(k)] = v
             elif c.type == "shorthand_property_identifier":
                 fields[_text(c)] = self.syms[rel].funcs.get(_text(c), c)  # resolve `handler` to its function
+            elif c.type == "method_definition":
+                nm = c.child_by_field_name("name")
+                if nm is not None and _text(nm) == "handler":
+                    fields["handler"] = c  # `{ method, url, async handler(req, reply) { ... } }`
         url_n, handler = fields.get("url") or fields.get("path"), fields.get("handler")
         if url_n is None or handler is None:
             return
@@ -1689,7 +1693,8 @@ def discover_next(ri) -> list[FoundRoute]:
 
 # ----- Remix, SvelteKit and Nuxt: file-based server routes ------------------------------------
 SVELTEKIT_ROUTE = re.compile(r"(?:^|/)src/routes/(?:(.+)/)?\+server\.[cm]?[jt]sx?$")
-REMIX_ROUTE = re.compile(r"(?:^|/)app/routes/(.+)\.[cm]?[jt]sx?$")
+REMIX_ROUTE = re.compile(r"(?:^|/)app/routes/(.+?)(?:/route)?\.[cm]?[jt]sx?$")
+REMIX_FOLDER_ROUTE = re.compile(r"(?:^|/)app/routes/[^/]+/route\.[cm]?[jt]sx?$")
 NUXT_ROUTE = re.compile(r"(?:^|/)server/(api|routes)/(.+)\.[cm]?[jt]s$")
 NUXT_METHOD_SUFFIX = re.compile(r"^(.*)\.(get|post|put|patch|delete|head|options)$", re.I)
 NEXT_ROUTE_FILE = re.compile(r"(?:^|/)route\.[cm]?[jt]sx?$")
@@ -1697,6 +1702,10 @@ NEXT_ROUTE_FILE = re.compile(r"(?:^|/)route\.[cm]?[jt]sx?$")
 
 def framework_file(rel: str) -> str | None:
     """Which meta-framework's server-route convention this file follows, if any."""
+    if REMIX_FOLDER_ROUTE.search(rel):
+        # Remix's folder form; Next.js allows the same path, and discovery tells them apart by what
+        # the file exports (loader/action or GET/POST)
+        return "remix"
     if NEXT_APP_ROUTE.search(rel) or NEXT_PAGES_API.search(rel):
         return "next"
     if SVELTEKIT_ROUTE.search(rel):
@@ -1746,26 +1755,40 @@ def _exported_named_fns(sym: "_Syms", root: Node, wanted: set[str]) -> list[tupl
     return out
 
 
+_NUXT_WRAPPERS = {"defineEventHandler", "eventHandler", "defineLazyEventHandler", "defineCachedEventHandler"}
+
+
+def _nuxt_unwrap(sym: "_Syms", node: Node | None, seen: frozenset = frozenset()) -> Node | None:
+    """The handler function behind a Nuxt export: a function, an identifier (its function or
+    initializer, following the binding once per name), or a `defineEventHandler(...)` wrapper."""
+    if node is None or node.type == "identifier":
+        if node is None:
+            return None
+        name = _text(node)
+        if name in seen:
+            return None
+        if name in sym.funcs:
+            return sym.funcs[name]
+        return _nuxt_unwrap(sym, sym.bindings.get(name), seen | {name})
+    if node.type in FUNC_TYPES:
+        return node
+    if node.type == "call_expression":
+        fn, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
+        if fn is None or _text(fn) not in _NUXT_WRAPPERS or args is None or not args.named_children:
+            return None
+        return _nuxt_unwrap(sym, args.named_children[0], seen)
+    return None
+
+
 def _nuxt_handler(sym: "_Syms", root: Node) -> Node | None:
     """`export default defineEventHandler(async (event) => ...)`, unwrapped to the handler."""
-    wrappers = {"defineEventHandler", "eventHandler", "defineLazyEventHandler", "defineCachedEventHandler"}
     for n in root.named_children:
         if n.type != "export_statement" or not any(c.type == "default" for c in n.children):
             continue
         for c in n.named_children:
-            if c.type in FUNC_TYPES:
-                return c
-            if c.type == "identifier":
-                return sym.funcs.get(_text(c))
-            if c.type == "call_expression":
-                fn, args = c.child_by_field_name("function"), c.child_by_field_name("arguments")
-                if fn is None or _text(fn) not in wrappers or args is None or not args.named_children:
-                    continue
-                a = args.named_children[0]
-                if a.type in FUNC_TYPES:
-                    return a
-                if a.type == "identifier":
-                    return sym.funcs.get(_text(a))
+            fn = _nuxt_unwrap(sym, c)
+            if fn is not None:
+                return fn
     return None
 
 
@@ -1791,7 +1814,7 @@ def discover_remix(ri) -> list[FoundRoute]:
     out: list[FoundRoute] = []
     for rel in ri.idx:
         m = REMIX_ROUTE.search(rel)
-        if not m or NEXT_ROUTE_FILE.search(rel):
+        if not m or (NEXT_ROUTE_FILE.search(rel) and not REMIX_FOLDER_ROUTE.search(rel)):
             continue
         parts: list[str] = []
         for seg in m.group(1).split("."):

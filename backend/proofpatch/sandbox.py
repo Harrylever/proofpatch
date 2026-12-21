@@ -989,15 +989,41 @@ def go_spec(root: Path) -> TargetSpec:
                       lang="go")
 
 
+def _go_local_replace_dirs(root: Path) -> list[str]:
+    """Relative directories named by local `replace ... => ./x` directives whose go.mod exists in
+    the build context: Go reads those manifests while loading the module graph, so the dependency
+    stage needs them before `go mod download`."""
+    try:
+        text = (root / "go.mod").read_text(errors="replace")
+    except OSError:
+        return []
+    out: list[str] = []
+    for raw in text.splitlines():
+        code = raw.split("//", 1)[0]
+        if "=>" not in code:
+            continue
+        right = code.split("=>", 1)[1].strip().split()
+        if not right or not right[0].startswith(("./", "../")):
+            continue
+        norm = posixpath.normpath(right[0])
+        if norm.startswith("..") or norm in ("", "."):
+            continue  # outside the build context
+        if (root / norm / "go.mod").is_file():
+            out.append(norm)
+    return sorted(set(out))
+
+
 def _go_dockerfile(root: Path) -> str:
     if _go_module(root) is None:
         raise SandboxError("could not find go.mod in this repo to build the Go app")
     port = _go_port(root)
     sums = " go.sum" if (root / "go.sum").is_file() else ""
+    local = [f"COPY {d}/go.mod {d}/go.mod" for d in _go_local_replace_dirs(root)]
     lines = [f"FROM {GO_IMAGE}",
              "ENV CGO_ENABLED=0 GOTOOLCHAIN=local HOME=/tmp",
              "WORKDIR /app",
              f"COPY go.mod{sums} ./",
+             *local,
              "RUN go mod download",
              "COPY . /app",
              f"RUN go build -o /app/server {_go_main_package(root)}",
@@ -1215,6 +1241,33 @@ def _copy_flags_operands(parts: list[str]) -> tuple[list[str], list[str]]:
     return flags, parts[i:]
 
 
+SYSTEM_DIRS = ("/bin", "/sbin", "/lib", "/lib64", "/etc", "/usr", "/dev", "/proc", "/sys")
+
+
+def _manifest_copy_ok(ins: str, workdir: str) -> bool:
+    """May this COPY run in the network stage? The manifest must keep a manifest's file name and stay
+    out of system directories. Otherwise `COPY go.sum ../usr/local/go/bin/go`, or a rename to `go` in
+    a directory on PATH, would replace a tool that runs with network next."""
+    parts = ins.split()
+    flags, operands = _copy_flags_operands(parts)
+    if parts[0].upper() != "COPY" or len(operands) < 2:
+        return False  # ADD unpacks archives, whatever they are named
+    if any(f.startswith("--chmod") for f in flags):
+        return False
+    dest = operands[-1]
+    if re.search(r"""[$"'\\\[\]]""", dest):
+        return False  # not a literal path: cannot be checked
+    full = posixpath.normpath(posixpath.join(workdir, dest))
+    full = "/" + full.lstrip("/") if full.startswith("/") else full
+    if full != "/usr/src" and not full.startswith("/usr/src/") \
+            and any(full == d or full.startswith(d + "/") for d in SYSTEM_DIRS):
+        return False
+    if dest.endswith("/") or posixpath.basename(dest) in {".", ".."} or full == posixpath.normpath(workdir):
+        return True  # a directory: every file keeps its own name
+    name = posixpath.basename(full)
+    return name == "requirements" or any(fnmatch.fnmatch(name, pat) for pat in MANIFEST_PATTERNS)
+
+
 def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | None = None) -> tuple[str, str] | None:
     """Split a single-stage Dockerfile into (manifest-only dependency fetch, offline app build).
 
@@ -1273,19 +1326,12 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
             deps_lines.append(ins)
             args_lines.append(ins)
         elif cmd == "WORKDIR":
-            workdir = ins.split(None, 1)[1].strip() if len(ins.split(None, 1)) > 1 else workdir
+            workdir = posixpath.join(workdir, ins.split(None, 1)[1].strip().strip("'\""))
             deps_lines.append(ins)
         elif cmd in {"COPY", "ADD"}:
-            # a manifest may only land in the workdir: `COPY --chmod=755 go.sum /usr/local/go/bin/go`
-            # would otherwise replace a trusted executable that runs with network next
             flags, operands = _copy_flags_operands(ins.split())
-            if flags == [COMPOSER_COPY_FLAG] and operands == COMPOSER_COPY_OPERANDS:
-                deps_lines.append(ins)  # the harness's own composer binary copy
-                continue
-            wd = workdir.rstrip("/")
-            dest = operands[-1] if operands else ""
-            outside = dest.startswith("/") and dest != wd and not dest.startswith(wd + "/")
-            if any(f.startswith("--chmod") for f in flags) or outside:
+            harness_copy = flags == [COMPOSER_COPY_FLAG] and operands == COMPOSER_COPY_OPERANDS
+            if not harness_copy and not _manifest_copy_ok(ins, workdir):
                 return None
             deps_lines.append(ins)
         elif cmd in {"FROM", "ENV", "LABEL"}:
