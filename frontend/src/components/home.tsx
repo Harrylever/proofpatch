@@ -145,11 +145,27 @@ export function Home() {
               <a href="#pricing" className="transition-colors hover:text-[#fbfaf9]">Pricing</a>
               <a href={`${REPO_URL}#readme`} target="_blank" rel="noreferrer" className="transition-colors hover:text-[#fbfaf9]">Docs</a>
             </nav>
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-5">
+              {/* Status is ambient context, not an action: smallest and quietest, first in the row. */}
+              <p
+                className="hidden items-center gap-2 text-xs whitespace-nowrap text-[#fbfaf9]/50 lg:flex"
+                aria-live="polite"
+                title={status.full || undefined}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "inline-block size-1.5 shrink-0",
+                    workerDown || (health && !health.sandbox) ? "bg-fail" : health ? "bg-pass" : "border border-[#fbfaf9]/50",
+                  )}
+                />
+                <span className="sr-only">{status.full}</span>
+                <span aria-hidden>{status.short.split(" · ")[0]}</span>
+              </p>
               <Show when="signed-out">
                 <Link
                   href="/sign-in"
-                  className="hidden text-[15px] text-[#fbfaf9]/75 transition-colors hover:text-[#fbfaf9] sm:inline"
+                  className="hidden h-10 items-center border border-[#fbfaf9]/35 px-5 text-[15px] text-[#fbfaf9] transition-colors hover:border-[#fbfaf9] hover:bg-[#fbfaf9] hover:text-ink sm:inline-flex"
                 >
                   Sign in
                 </Link>
@@ -158,21 +174,6 @@ export function Home() {
                 <OrganizationSwitcher hidePersonal />
                 <UserButton />
               </Show>
-              <p
-                className="hidden items-center gap-2 text-right text-sm whitespace-nowrap text-[#fbfaf9]/60 lg:flex"
-                aria-live="polite"
-                title={status.full || undefined}
-              >
-                <span aria-hidden className={cn("inline-block size-1.5 shrink-0", workerDown || (health && !health.sandbox) ? "bg-fail" : health ? "bg-pass" : "border border-[#fbfaf9]/50")} />
-                <span className="sr-only">{status.full}</span>
-                <span aria-hidden>{status.short.split(" · ")[0]}</span>
-              </p>
-              <a
-                href="#run"
-                className="hidden h-10 items-center border border-[#fbfaf9]/35 px-5 text-[15px] text-[#fbfaf9] transition-colors hover:bg-[#fbfaf9] hover:text-ink sm:inline-flex"
-              >
-                Run a proof
-              </a>
             </div>
           </header>
 
