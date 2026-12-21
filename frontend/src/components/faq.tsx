@@ -1,9 +1,14 @@
+"use client";
+
 import Link from "next/link";
+import { useState } from "react";
+import { cn } from "@/lib/utils";
 
 /*
-  Common questions, on the landing page. Native <details> so every answer is in the HTML and works
-  without JavaScript. Answers mirror README.md and /docs; keep them in step when the pipeline or
-  PR Guard changes.
+  Common questions, on the landing page. A button + region per item (not <details>) so the answer
+  can animate open *and* closed: the panel transitions grid-template-rows 0fr → 1fr over 700ms,
+  with the plus turning into a close mark on the same clock. Answers stay in the HTML. Reduced
+  motion turns the transitions off. Answers mirror README.md and /docs; keep them in step.
 */
 
 const CONTAINER = "mx-auto w-full max-w-[1120px] px-5 sm:px-8";
@@ -107,6 +112,56 @@ const ITEMS: QA[] = [
   },
 ];
 
+function FaqItem({ item, index }: { item: QA; index: number }) {
+  const [open, setOpen] = useState(false);
+  const panelId = `faq-panel-${index}`;
+  return (
+    <div className="border-b border-hairline">
+      <h3 className="m-0">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen((v) => !v)}
+          className="flex w-full cursor-pointer items-baseline justify-between gap-6 py-6 text-left text-[19px] font-medium tracking-[-0.015em] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <span>{item.q}</span>
+          <span
+            aria-hidden
+            className={cn(
+              "shrink-0 font-mono text-[20px] leading-none font-normal text-quiet transition-transform duration-700 motion-reduce:transition-none",
+              open && "rotate-45",
+            )}
+          >
+            +
+          </span>
+        </button>
+      </h3>
+      <div
+        id={panelId}
+        role="region"
+        aria-hidden={!open}
+        inert={!open}
+        className={cn(
+          "grid transition-[grid-template-rows] duration-700 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+          open ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+        )}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div
+            className={cn(
+              "max-w-[68ch] pr-8 pb-7 text-[16px] leading-[1.75] text-quiet transition-opacity duration-700 motion-reduce:transition-none",
+              open ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {item.a}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Faq() {
   return (
     <section id="faq" aria-labelledby="faq-title" className={`${CONTAINER} scroll-mt-8 py-20 sm:py-28`}>
@@ -128,19 +183,8 @@ export function Faq() {
       </div>
 
       <div className="mt-12 border-t border-hairline sm:mt-16">
-        {ITEMS.map(({ q, a }) => (
-          <details key={q} className="group border-b border-hairline">
-            <summary className="flex cursor-pointer list-none items-baseline justify-between gap-6 py-6 text-[19px] font-medium tracking-[-0.015em] text-ink marker:content-none [&::-webkit-details-marker]:hidden">
-              <span>{q}</span>
-              <span
-                aria-hidden
-                className="shrink-0 font-mono text-[20px] leading-none font-normal text-quiet transition-transform duration-200 group-open:rotate-45"
-              >
-                +
-              </span>
-            </summary>
-            <div className="max-w-[68ch] pr-8 pb-7 text-[16px] leading-[1.75] text-quiet">{a}</div>
-          </details>
+        {ITEMS.map((item, i) => (
+          <FaqItem key={item.q} item={item} index={i} />
         ))}
       </div>
     </section>
