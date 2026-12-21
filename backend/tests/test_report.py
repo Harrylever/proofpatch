@@ -42,7 +42,7 @@ PROSE = {"summary": "Login could be bypassed; now fixed.", "what_was_wrong": "In
 
 
 def test_every_mapper_kind_has_cwe_and_asvs_tags():
-    assert set(STANDARDS) == SINK_KINDS
+    assert set(STANDARDS) == SINK_KINDS | {"dep_cve"}  # dep_cve is emitted by the dependency suite, not the mapper
     for kind in SINK_KINDS:
         t = tags_for(kind)
         assert t["cwe"]["id"].startswith("CWE-") and t["cwe"]["url"].endswith(t["cwe"]["id"][4:] + ".html")

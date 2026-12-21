@@ -102,3 +102,18 @@ def test_card_keeps_listed_fields():
     assert c == {"id": f["id"], "type": f["type"], "family": f["family"], "title": "t",
                  "subject": f["subject"], "severity": "unknown", "evidence_state": "confirmed",
                  "oracle_kind": "advisory", "detail": "d", "reachability": None}
+
+
+def test_dep_cve_standards_entry():
+    import re
+    from proofpatch import standards
+    tags = standards.tags_for("dep_cve")
+    assert tags is not None
+    assert tags["title"]
+    assert tags["cwe"]["id"] == "CWE-1104"
+    assert tags["cwe"]["name"] == "Use of Unmaintained Third Party Components"
+    assert tags["cwe"]["url"] == "https://cwe.mitre.org/data/definitions/1104.html"
+    assert re.fullmatch(r"v5\.0\.0-\d+\.\d+\.\d+", tags["asvs"]["id"])
+    assert tags["asvs"]["text"]
+    assert tags["asvs"]["url"].startswith("https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/")
+    assert tags["explanation"]
