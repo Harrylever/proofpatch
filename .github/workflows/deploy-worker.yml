@@ -110,8 +110,8 @@ jobs:
 
       - name: Write PR Guard settings to the worker sandbox
         env:
-          GUARD_APP_KEY: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
-          GUARD_WEBHOOK_SECRET: ${{ secrets.GITHUB_WEBHOOK_SECRET }}
+          GUARD_APP_KEY: ${{ secrets.GUARD_APP_PRIVATE_KEY }}
+          GUARD_WEBHOOK_SECRET: ${{ secrets.GUARD_WEBHOOK_SECRET }}
           GUARD_APP_ID: ${{ vars.GITHUB_APP_ID || '6327833' }}
         run: |
           # PR Guard is on when the App private key, the webhook secret, the App id and the
@@ -122,7 +122,7 @@ jobs:
             DB_URL=$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("DATABASE_URL","") if isinstance(d,dict) else "")')
           fi
           if [ -z "$GUARD_APP_KEY" ] || [ -z "$GUARD_WEBHOOK_SECRET" ] || [ -z "$DB_URL" ]; then
-            echo "PR Guard stays off: add the GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET repository secrets, and apply guard-db (railway config apply)."
+            echo "PR Guard stays off: add the GUARD_APP_PRIVATE_KEY and GUARD_WEBHOOK_SECRET repository secrets, and apply guard-db (railway config apply)."
             CMD='rm -f /root/github_app.pem /root/.github_webhook_secret /root/.github_app_id /root/.database_url'
           else
             echo "PR Guard: settings present, writing them to the worker sandbox"
