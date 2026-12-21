@@ -80,7 +80,8 @@ const LANGUAGE: Record<string, SimpleIcon> = {
 };
 
 export const SUPPORT: Record<string, { text: string; dot: string; tone: string }> = {
-  full: { text: "Proven and fixed in a sandbox", dot: "bg-fixed", tone: "text-fixed" },
+  // what proofpatch can do with this framework (the run's own outcome is shown separately above)
+  full: { text: "Fully supported", dot: "bg-fixed", tone: "text-fixed" },
   map: { text: "Found, not yet proven", dot: "border border-foreground/60", tone: "text-foreground/80" },
   none: { text: "Not supported yet", dot: "bg-muted-foreground/50", tone: "text-muted-foreground" },
 };

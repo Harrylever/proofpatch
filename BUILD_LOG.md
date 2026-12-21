@@ -143,3 +143,4 @@ Add a line here for every user-visible change (see CONTRIBUTING.md).
 - pricing section: the heading carries the lede "Built for small teams that ship fast."
 - run page proof receipt: long values (the target path, file paths) wrap inside the card instead of spilling past its right edge (`minmax(0,1fr)` value column, `wrap-anywhere`).
 - run page: the coloured mark is removed from the status line ("Proven and fixed"), so it no longer sits beside the header mark; the line keeps its colour.
+- run page: the framework badge reads "Fully supported" instead of "Proven and fixed in a sandbox", so it no longer repeats the run's own "Proven and fixed" status line.
