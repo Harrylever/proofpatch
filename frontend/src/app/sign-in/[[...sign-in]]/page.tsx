@@ -2,8 +2,8 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { auth } from "@clerk/nextjs/server";
-import { SignIn } from "@clerk/nextjs";
 import { AuthShell } from "@/components/auth-shell";
+import { SignInForm } from "@/components/auth-forms";
 
 // Clerk reads the request, so render this route at request time.
 async function RequestTime() {
@@ -18,14 +18,14 @@ async function Guard() {
   return null;
 }
 
-export default function SignInPage() {
+export default function AuthPage() {
   return (
     <AuthShell title="Sign in to proofpatch">
       <Suspense>
         <Guard />
       </Suspense>
       <Suspense>
-        <SignIn />
+        <SignInForm />
       </Suspense>
       <Suspense fallback={null}>
         <RequestTime />
