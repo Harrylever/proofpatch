@@ -1,5 +1,45 @@
 {
   "entries": {
+    "npm:@borewit/text-codec@0.2.3": [],
+    "npm:@cspotcode/source-map-support@0.8.1": [],
+    "npm:@cypress/listr-verbose-renderer@0.4.1": [],
+    "npm:@cypress/xvfb@1.2.4": [],
+    "npm:@jridgewell/resolve-uri@3.1.3": [],
+    "npm:@jridgewell/sourcemap-codec@1.6.0": [],
+    "npm:@jridgewell/trace-mapping@0.3.9": [],
+    "npm:@lukeed/csprng@1.1.0": [],
+    "npm:@nestjs/common@10.4.22": [],
+    "npm:@nestjs/core@10.4.22": [
+      {
+        "aliases": [
+          "CVE-2026-35515"
+        ],
+        "cvss": 6.1,
+        "fixed": "11.1.18",
+        "id": "GHSA-36xv-jgw5-4q75",
+        "severity": "MEDIUM",
+        "summary": "@nestjs/core Improperly Neutralizes Special Elements in Output Used by a Downstream Component ('Injection')",
+        "url": "https://osv.dev/vulnerability/GHSA-36xv-jgw5-4q75",
+        "withdrawn": false
+      }
+    ],
+    "npm:@nestjs/platform-express@10.4.22": [],
+    "npm:@nuxtjs/opencollective@0.3.2": [],
+    "npm:@tokenizer/inflate@0.2.7": [],
+    "npm:@tokenizer/token@0.3.0": [],
+    "npm:@tsconfig/node10@1.0.14": [],
+    "npm:@tsconfig/node12@1.0.11": [],
+    "npm:@tsconfig/node14@1.0.3": [],
+    "npm:@tsconfig/node16@1.0.4": [],
+    "npm:@types/node@10.12.18": [],
+    "npm:@types/node@26.6.12": [],
+    "npm:@types/semver@5.5.0": [],
+    "npm:abbrev@1.0.9": [],
+    "npm:abbrev@1.1.1": [],
+    "npm:accepts@1.3.5": [],
+    "npm:accepts@1.3.9": [],
+    "npm:acorn-walk@8.3.5": [],
+    "npm:acorn@8.19.2": [],
     "npm:adm-zip@0.4.4": [
       {
         "aliases": [
@@ -104,7 +144,7 @@
           "CVE-2025-69873"
         ],
         "cvss": null,
-        "fixed": "8.18.0",
+        "fixed": "6.14.0",
         "id": "GHSA-2g4f-4pwh-qvx6",
         "severity": "MEDIUM",
         "summary": "ajv has ReDoS when using `$data` option",
@@ -124,13 +164,20 @@
         "withdrawn": false
       }
     ],
+    "npm:align-text@0.1.4": [],
+    "npm:amdefine@1.0.0": [],
+    "npm:amdefine@1.0.1": [],
+    "npm:ansi-align@2.0.0": [],
+    "npm:ansi-escapes@1.4.0": [],
+    "npm:ansi-regex@2.0.0": [],
+    "npm:ansi-regex@2.1.1": [],
     "npm:ansi-regex@3.0.0": [
       {
         "aliases": [
           "CVE-2021-3807"
         ],
         "cvss": 7.5,
-        "fixed": "6.0.1",
+        "fixed": "3.0.1",
         "id": "GHSA-93q8-gq69-wqmw",
         "severity": "HIGH",
         "summary": "Inefficient Regular Expression Complexity in chalk/ansi-regex",
@@ -138,13 +185,57 @@
         "withdrawn": false
       }
     ],
+    "npm:ansi-styles@2.2.1": [],
+    "npm:ansi-styles@3.2.1": [],
+    "npm:ansi-styles@4.3.0": [],
+    "npm:ansicolors@0.3.2": [],
+    "npm:ansistyles@0.1.3": [],
+    "npm:anymatch@2.0.0": [],
+    "npm:append-field@1.0.0": [],
+    "npm:append-transform@0.3.0": [],
+    "npm:aproba@1.0.4": [],
+    "npm:aproba@1.2.0": [],
+    "npm:arch@2.1.1": [],
+    "npm:archy@1.0.0": [],
+    "npm:are-we-there-yet@1.1.2": [],
+    "npm:are-we-there-yet@1.1.5": [],
+    "npm:arg@4.1.3": [],
+    "npm:argparse@1.0.10": [],
+    "npm:arr-diff@2.0.0": [],
+    "npm:arr-diff@4.0.0": [],
+    "npm:arr-flatten@1.0.1": [],
+    "npm:arr-flatten@1.1.0": [],
+    "npm:arr-union@3.1.0": [],
+    "npm:array-each@1.0.1": [],
+    "npm:array-filter@1.0.0": [],
+    "npm:array-find-index@1.0.2": [],
+    "npm:array-flatten@1.1.1": [],
+    "npm:array-index@1.0.0": [],
+    "npm:array-slice@1.1.0": [],
+    "npm:array-unique@0.2.1": [],
+    "npm:array-unique@0.3.2": [],
+    "npm:arrify@1.0.1": [],
+    "npm:asap@2.0.5": [],
+    "npm:asap@2.0.6": [],
+    "npm:asn1@0.1.11": [],
+    "npm:asn1@0.2.3": [],
+    "npm:asn1@0.2.4": [],
+    "npm:assert-plus@0.1.5": [],
+    "npm:assert-plus@0.2.0": [],
+    "npm:assert-plus@1.0.0": [],
+    "npm:assign-symbols@1.0.0": [],
+    "npm:async-each@1.0.3": [],
+    "npm:async@0.2.10": [],
+    "npm:async@0.2.9": [],
+    "npm:async@0.9.2": [],
+    "npm:async@1.5.2": [],
     "npm:async@2.6.1": [
       {
         "aliases": [
           "CVE-2021-43138"
         ],
         "cvss": 7.8,
-        "fixed": "3.2.2",
+        "fixed": "2.6.4",
         "id": "GHSA-fwr7-v2mv-hh25",
         "severity": "HIGH",
         "summary": "Prototype Pollution in async",
@@ -152,13 +243,26 @@
         "withdrawn": false
       }
     ],
+    "npm:asynckit@0.4.0": [],
+    "npm:atob@2.1.2": [],
+    "npm:available-typed-arrays@1.0.2": [],
+    "npm:aws-sign2@0.5.0": [],
+    "npm:aws-sign2@0.6.0": [],
+    "npm:aws-sign2@0.7.0": [],
+    "npm:aws4@1.4.1": [],
+    "npm:aws4@1.8.0": [],
+    "npm:babel-code-frame@6.11.0": [],
+    "npm:babel-generator@6.11.4": [],
+    "npm:babel-messages@6.8.0": [],
+    "npm:babel-runtime@6.9.2": [],
+    "npm:babel-template@6.9.0": [],
     "npm:babel-traverse@6.11.4": [
       {
         "aliases": [
           "CVE-2023-45133"
         ],
         "cvss": 9.3,
-        "fixed": "7.23.2",
+        "fixed": null,
         "id": "GHSA-67hx-6x53-jw92",
         "severity": "CRITICAL",
         "summary": "Babel vulnerable to arbitrary code execution when compiling specifically crafted malicious code",
@@ -166,6 +270,18 @@
         "withdrawn": false
       }
     ],
+    "npm:babel-types@6.11.1": [],
+    "npm:babylon@6.8.4": [],
+    "npm:balanced-match@0.4.2": [],
+    "npm:balanced-match@1.0.0": [],
+    "npm:base64-js@1.5.1": [],
+    "npm:base@0.11.2": [],
+    "npm:bcrypt-nodejs@0.0.3": [],
+    "npm:bcrypt-pbkdf@1.0.0": [],
+    "npm:bcrypt-pbkdf@1.0.2": [],
+    "npm:better-sqlite3@11.10.0": [],
+    "npm:binary-extensions@1.13.1": [],
+    "npm:bindings@1.5.0": [],
     "npm:bl@1.0.3": [
       {
         "aliases": [
@@ -194,13 +310,17 @@
         "withdrawn": false
       }
     ],
+    "npm:bl@4.1.0": [],
+    "npm:block-stream@0.0.8": [],
+    "npm:bluebird@3.5.0": [],
+    "npm:bluebird@3.5.3": [],
     "npm:body-parser@1.18.3": [
       {
         "aliases": [
           "CVE-2026-111181"
         ],
         "cvss": 7.5,
-        "fixed": "2.4.0",
+        "fixed": "1.20.9",
         "id": "GHSA-27r3-jxmh-p828",
         "severity": "HIGH",
         "summary": "body-parser vulnerable to Denial of Service via trailing bytes after a compressed request body",
@@ -232,13 +352,43 @@
         "withdrawn": false
       }
     ],
+    "npm:body-parser@1.20.4": [
+      {
+        "aliases": [
+          "CVE-2026-111181"
+        ],
+        "cvss": 7.5,
+        "fixed": "1.20.9",
+        "id": "GHSA-27r3-jxmh-p828",
+        "severity": "HIGH",
+        "summary": "body-parser vulnerable to Denial of Service via trailing bytes after a compressed request body",
+        "url": "https://osv.dev/vulnerability/GHSA-27r3-jxmh-p828",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-12590"
+        ],
+        "cvss": 3.7,
+        "fixed": "1.20.6",
+        "id": "GHSA-v422-hmwv-36x6",
+        "severity": "LOW",
+        "summary": "body-parser vulnerable to denial of service when invalid limit value silently disables size enforcement",
+        "url": "https://osv.dev/vulnerability/GHSA-v422-hmwv-36x6",
+        "withdrawn": false
+      }
+    ],
+    "npm:body@5.1.0": [],
+    "npm:boom@0.4.2": [],
+    "npm:boom@2.10.1": [],
+    "npm:boxen@1.3.0": [],
     "npm:brace-expansion@1.1.11": [
       {
         "aliases": [
           "CVE-2026-13149"
         ],
         "cvss": 5.3,
-        "fixed": "5.0.7",
+        "fixed": "1.1.16",
         "id": "GHSA-3jxr-9vmj-r5cp",
         "severity": "HIGH",
         "summary": "brace-expansion: DoS via exponential-time expansion of consecutive non-expanding {} groups",
@@ -250,7 +400,7 @@
           "CVE-2026-102276"
         ],
         "cvss": 7.5,
-        "fixed": "5.0.10",
+        "fixed": "1.1.19",
         "id": "GHSA-6j4f-fj2g-mc7p",
         "severity": "HIGH",
         "summary": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion",
@@ -262,7 +412,7 @@
           "CVE-2026-33750"
         ],
         "cvss": 6.5,
-        "fixed": "5.0.5",
+        "fixed": "1.1.13",
         "id": "GHSA-f886-m6hf-6m8v",
         "severity": "MEDIUM",
         "summary": "brace-expansion: Zero-step sequence causes process hang and memory exhaustion",
@@ -274,7 +424,7 @@
           "CVE-2026-14257"
         ],
         "cvss": 7.5,
-        "fixed": "5.0.8",
+        "fixed": "1.1.17",
         "id": "GHSA-mh99-v99m-4gvg",
         "severity": "HIGH",
         "summary": "brace-expansion: DoS via unbounded expansion length causing an out-of-memory process crash",
@@ -286,7 +436,7 @@
           "CVE-2026-102277"
         ],
         "cvss": 5.3,
-        "fixed": "5.0.12",
+        "fixed": "1.1.21",
         "id": "GHSA-q2hr-2g5m-vwhr",
         "severity": "MEDIUM",
         "summary": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service",
@@ -298,7 +448,7 @@
           "CVE-2026-102278"
         ],
         "cvss": 7.5,
-        "fixed": "5.0.11",
+        "fixed": "1.1.20",
         "id": "GHSA-qhr7-859c-m2p7",
         "severity": "HIGH",
         "summary": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion",
@@ -322,7 +472,7 @@
           "CVE-2025-5889"
         ],
         "cvss": 3.1,
-        "fixed": "2.0.2",
+        "fixed": "1.1.12",
         "id": "GHSA-v6h2-p8h4-qcjw",
         "severity": "LOW",
         "summary": "brace-expansion Regular Expression Denial of Service vulnerability",
@@ -336,7 +486,7 @@
           "CVE-2026-13149"
         ],
         "cvss": 5.3,
-        "fixed": "5.0.7",
+        "fixed": "1.1.16",
         "id": "GHSA-3jxr-9vmj-r5cp",
         "severity": "HIGH",
         "summary": "brace-expansion: DoS via exponential-time expansion of consecutive non-expanding {} groups",
@@ -348,7 +498,7 @@
           "CVE-2026-102276"
         ],
         "cvss": 7.5,
-        "fixed": "5.0.10",
+        "fixed": "1.1.19",
         "id": "GHSA-6j4f-fj2g-mc7p",
         "severity": "HIGH",
         "summary": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion",
@@ -372,7 +522,7 @@
           "CVE-2026-33750"
         ],
         "cvss": 6.5,
-        "fixed": "5.0.5",
+        "fixed": "1.1.13",
         "id": "GHSA-f886-m6hf-6m8v",
         "severity": "MEDIUM",
         "summary": "brace-expansion: Zero-step sequence causes process hang and memory exhaustion",
@@ -384,7 +534,7 @@
           "CVE-2026-14257"
         ],
         "cvss": 7.5,
-        "fixed": "5.0.8",
+        "fixed": "1.1.17",
         "id": "GHSA-mh99-v99m-4gvg",
         "severity": "HIGH",
         "summary": "brace-expansion: DoS via unbounded expansion length causing an out-of-memory process crash",
@@ -396,7 +546,7 @@
           "CVE-2026-102277"
         ],
         "cvss": 5.3,
-        "fixed": "5.0.12",
+        "fixed": "1.1.21",
         "id": "GHSA-q2hr-2g5m-vwhr",
         "severity": "MEDIUM",
         "summary": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service",
@@ -408,7 +558,7 @@
           "CVE-2026-102278"
         ],
         "cvss": 7.5,
-        "fixed": "5.0.11",
+        "fixed": "1.1.20",
         "id": "GHSA-qhr7-859c-m2p7",
         "severity": "HIGH",
         "summary": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion",
@@ -432,7 +582,7 @@
           "CVE-2025-5889"
         ],
         "cvss": 3.1,
-        "fixed": "2.0.2",
+        "fixed": "1.1.12",
         "id": "GHSA-v6h2-p8h4-qcjw",
         "severity": "LOW",
         "summary": "brace-expansion Regular Expression Denial of Service vulnerability",
@@ -468,6 +618,7 @@
         "withdrawn": false
       }
     ],
+    "npm:broadway@0.3.6": [],
     "npm:bson@1.0.9": [
       {
         "aliases": [
@@ -495,6 +646,39 @@
         "withdrawn": false
       }
     ],
+    "npm:buffer-crc32@0.2.13": [],
+    "npm:buffer-from@1.1.1": [],
+    "npm:buffer-from@1.1.2": [],
+    "npm:buffer-shims@1.0.0": [],
+    "npm:buffer@5.7.1": [],
+    "npm:builtin-modules@1.1.1": [],
+    "npm:builtins@0.0.7": [],
+    "npm:busboy@1.6.0": [],
+    "npm:bytes@1.0.0": [],
+    "npm:bytes@3.0.0": [],
+    "npm:bytes@3.1.2": [],
+    "npm:cache-base@1.0.1": [],
+    "npm:cachedir@1.3.0": [],
+    "npm:caching-transform@1.0.1": [],
+    "npm:call-bind-apply-helpers@1.0.2": [],
+    "npm:call-bound@1.0.4": [],
+    "npm:caller@0.0.1": [],
+    "npm:camelcase-keys@2.1.0": [],
+    "npm:camelcase@1.2.1": [],
+    "npm:camelcase@2.1.1": [],
+    "npm:camelcase@3.0.0": [],
+    "npm:camelcase@4.1.0": [],
+    "npm:camelize@1.0.0": [],
+    "npm:capture-stack-trace@1.0.1": [],
+    "npm:caseless@0.11.0": [],
+    "npm:caseless@0.12.0": [],
+    "npm:center-align@0.1.3": [],
+    "npm:chalk@1.1.3": [],
+    "npm:chalk@2.4.2": [],
+    "npm:chalk@4.1.2": [],
+    "npm:check-more-types@2.24.0": [],
+    "npm:chokidar@2.1.6": [],
+    "npm:chokidar@2.1.8": [],
     "npm:chownr@1.0.1": [
       {
         "aliases": [
@@ -509,6 +693,70 @@
         "withdrawn": false
       }
     ],
+    "npm:chownr@1.1.1": [],
+    "npm:chownr@1.1.4": [],
+    "npm:ci-info@1.6.0": [],
+    "npm:class-utils@0.3.6": [],
+    "npm:clean-yaml-object@0.1.0": [],
+    "npm:cli-boxes@1.0.0": [],
+    "npm:cli-cursor@1.0.2": [],
+    "npm:cli-spinners@0.1.2": [],
+    "npm:cli-truncate@0.2.1": [],
+    "npm:cli@1.0.1": [],
+    "npm:cliff@0.1.10": [],
+    "npm:cliff@0.1.9": [],
+    "npm:cliui@2.1.0": [],
+    "npm:cliui@3.2.0": [],
+    "npm:clone@1.0.2": [],
+    "npm:clone@2.1.2": [],
+    "npm:cmd-shim@2.0.2": [],
+    "npm:code-point-at@1.0.0": [],
+    "npm:code-point-at@1.1.0": [],
+    "npm:coffeescript@1.10.0": [],
+    "npm:collection-visit@1.0.0": [],
+    "npm:color-convert@1.9.3": [],
+    "npm:color-convert@2.0.1": [],
+    "npm:color-name@1.1.3": [],
+    "npm:color-name@1.1.4": [],
+    "npm:color-support@1.1.3": [],
+    "npm:colors@0.6.2": [],
+    "npm:colors@1.0.3": [],
+    "npm:colors@1.1.2": [],
+    "npm:colors@1.4.0": [],
+    "npm:columnify@1.5.4": [],
+    "npm:combined-stream@0.0.7": [],
+    "npm:combined-stream@1.0.5": [],
+    "npm:combined-stream@1.0.7": [],
+    "npm:commander@0.6.1": [],
+    "npm:commander@2.15.1": [],
+    "npm:commander@2.19.0": [],
+    "npm:commander@2.3.0": [],
+    "npm:commander@2.5.1": [],
+    "npm:commander@2.9.0": [],
+    "npm:common-tags@1.8.0": [],
+    "npm:commondir@1.0.1": [],
+    "npm:component-emitter@1.2.1": [],
+    "npm:concat-map@0.0.1": [],
+    "npm:concat-stream@1.5.2": [],
+    "npm:concat-stream@1.6.2": [],
+    "npm:concat-stream@2.0.0": [],
+    "npm:config-chain@1.1.11": [],
+    "npm:config-chain@1.1.12": [],
+    "npm:configstore@3.1.2": [],
+    "npm:connect@3.4.1": [],
+    "npm:consola@2.15.3": [],
+    "npm:console-browserify@1.1.0": [],
+    "npm:console-control-strings@1.1.0": [],
+    "npm:consolidate@0.14.5": [],
+    "npm:content-disposition@0.5.2": [],
+    "npm:content-disposition@0.5.4": [],
+    "npm:content-security-policy-builder@1.0.0": [],
+    "npm:content-type@1.0.4": [],
+    "npm:content-type@1.0.5": [],
+    "npm:continuable-cache@0.3.1": [],
+    "npm:convert-source-map@1.3.0": [],
+    "npm:cookie-signature@1.0.6": [],
+    "npm:cookie-signature@1.0.7": [],
     "npm:cookie@0.3.1": [
       {
         "aliases": [
@@ -523,13 +771,23 @@
         "withdrawn": false
       }
     ],
+    "npm:cookie@0.7.2": [],
+    "npm:copy-descriptor@0.1.1": [],
+    "npm:core-js@2.4.1": [],
+    "npm:core-util-is@1.0.2": [],
+    "npm:cors@2.8.5": [],
+    "npm:coveralls@2.13.3": [],
+    "npm:crc@3.4.4": [],
+    "npm:create-error-class@3.0.2": [],
+    "npm:create-require@1.1.1": [],
+    "npm:cross-env@7.0.2": [],
     "npm:cross-spawn@4.0.0": [
       {
         "aliases": [
           "CVE-2024-21538"
         ],
         "cvss": 7.5,
-        "fixed": "7.0.5",
+        "fixed": "6.0.6",
         "id": "GHSA-3xgq-45jj-v275",
         "severity": "HIGH",
         "summary": "Regular Expression Denial of Service (ReDoS) in cross-spawn",
@@ -541,7 +799,7 @@
           "CVE-2026-137199"
         ],
         "cvss": null,
-        "fixed": "7.1.0",
+        "fixed": "6.0.7",
         "id": "GHSA-ghv9-86vm-4v8m",
         "severity": "CRITICAL",
         "summary": "cross-spawn: Command injection on Windows when spawning batch files",
@@ -553,7 +811,7 @@
           "CVE-2026-137197"
         ],
         "cvss": 8.1,
-        "fixed": "7.1.1",
+        "fixed": "6.0.8",
         "id": "GHSA-w3gc-668g-rf8f",
         "severity": "HIGH",
         "summary": "cross-spawn: Command injection on Windows when the command is not a plain program name or path",
@@ -567,7 +825,7 @@
           "CVE-2024-21538"
         ],
         "cvss": 7.5,
-        "fixed": "7.0.5",
+        "fixed": "6.0.6",
         "id": "GHSA-3xgq-45jj-v275",
         "severity": "HIGH",
         "summary": "Regular Expression Denial of Service (ReDoS) in cross-spawn",
@@ -579,7 +837,7 @@
           "CVE-2026-137199"
         ],
         "cvss": null,
-        "fixed": "7.1.0",
+        "fixed": "6.0.7",
         "id": "GHSA-ghv9-86vm-4v8m",
         "severity": "CRITICAL",
         "summary": "cross-spawn: Command injection on Windows when spawning batch files",
@@ -591,7 +849,7 @@
           "CVE-2026-137197"
         ],
         "cvss": 8.1,
-        "fixed": "7.1.1",
+        "fixed": "6.0.8",
         "id": "GHSA-w3gc-668g-rf8f",
         "severity": "HIGH",
         "summary": "cross-spawn: Command injection on Windows when the command is not a plain program name or path",
@@ -605,7 +863,7 @@
           "CVE-2024-21538"
         ],
         "cvss": 7.5,
-        "fixed": "7.0.5",
+        "fixed": "6.0.6",
         "id": "GHSA-3xgq-45jj-v275",
         "severity": "HIGH",
         "summary": "Regular Expression Denial of Service (ReDoS) in cross-spawn",
@@ -617,7 +875,7 @@
           "CVE-2026-137199"
         ],
         "cvss": null,
-        "fixed": "7.1.0",
+        "fixed": "6.0.7",
         "id": "GHSA-ghv9-86vm-4v8m",
         "severity": "CRITICAL",
         "summary": "cross-spawn: Command injection on Windows when spawning batch files",
@@ -629,7 +887,7 @@
           "CVE-2026-137197"
         ],
         "cvss": 8.1,
-        "fixed": "7.1.1",
+        "fixed": "6.0.8",
         "id": "GHSA-w3gc-668g-rf8f",
         "severity": "HIGH",
         "summary": "cross-spawn: Command injection on Windows when the command is not a plain program name or path",
@@ -643,7 +901,7 @@
           "CVE-2024-21538"
         ],
         "cvss": 7.5,
-        "fixed": "7.0.5",
+        "fixed": "6.0.6",
         "id": "GHSA-3xgq-45jj-v275",
         "severity": "HIGH",
         "summary": "Regular Expression Denial of Service (ReDoS) in cross-spawn",
@@ -655,7 +913,7 @@
           "CVE-2026-137199"
         ],
         "cvss": null,
-        "fixed": "7.1.0",
+        "fixed": "6.0.7",
         "id": "GHSA-ghv9-86vm-4v8m",
         "severity": "CRITICAL",
         "summary": "cross-spawn: Command injection on Windows when spawning batch files",
@@ -667,7 +925,7 @@
           "CVE-2026-137197"
         ],
         "cvss": 8.1,
-        "fixed": "7.1.1",
+        "fixed": "6.0.8",
         "id": "GHSA-w3gc-668g-rf8f",
         "severity": "HIGH",
         "summary": "cross-spawn: Command injection on Windows when the command is not a plain program name or path",
@@ -713,13 +971,29 @@
         "withdrawn": false
       }
     ],
+    "npm:cryptiles@0.2.2": [],
+    "npm:cryptiles@2.0.5": [],
+    "npm:crypto-random-string@1.0.0": [],
+    "npm:csrf@3.0.6": [],
+    "npm:csurf@1.9.0": [],
+    "npm:ctype@0.5.3": [],
+    "npm:currently-unhandled@0.4.1": [],
+    "npm:cycle@1.0.3": [],
+    "npm:cypress@3.3.1": [],
+    "npm:d@0.1.1": [],
+    "npm:dashdash@1.14.0": [],
+    "npm:dashdash@1.14.1": [],
+    "npm:dashify@0.2.2": [],
+    "npm:date-fns@1.30.1": [],
+    "npm:date-now@0.1.4": [],
+    "npm:dateformat@1.0.12": [],
     "npm:debug@2.2.0": [
       {
         "aliases": [
           "CVE-2017-20165"
         ],
         "cvss": 7.5,
-        "fixed": "3.1.0",
+        "fixed": "2.6.9",
         "id": "GHSA-9vvw-cc9w-f27h",
         "severity": "HIGH",
         "summary": "debug Inefficient Regular Expression Complexity vulnerability",
@@ -739,13 +1013,14 @@
         "withdrawn": false
       }
     ],
+    "npm:debug@2.6.9": [],
     "npm:debug@3.2.6": [
       {
         "aliases": [
           "CVE-2017-16137"
         ],
         "cvss": 3.7,
-        "fixed": "2.6.9",
+        "fixed": "3.2.7",
         "id": "GHSA-gxpj-cx7g-858c",
         "severity": "LOW",
         "summary": "Regular Expression Denial of Service in debug",
@@ -759,7 +1034,7 @@
           "CVE-2017-16137"
         ],
         "cvss": 3.7,
-        "fixed": "2.6.9",
+        "fixed": "4.3.1",
         "id": "GHSA-gxpj-cx7g-858c",
         "severity": "LOW",
         "summary": "Regular Expression Denial of Service in debug",
@@ -767,6 +1042,9 @@
         "withdrawn": false
       }
     ],
+    "npm:debug@4.4.3": [],
+    "npm:debuglog@1.0.1": [],
+    "npm:decamelize@1.2.0": [],
     "npm:decode-uri-component@0.2.0": [
       {
         "aliases": [
@@ -805,13 +1083,39 @@
         "withdrawn": false
       }
     ],
+    "npm:decompress-response@6.0.0": [],
+    "npm:deep-equal@0.1.2": [],
+    "npm:deep-equal@0.2.2": [],
+    "npm:deep-equal@2.0.2": [],
+    "npm:deep-extend@0.6.0": [],
+    "npm:deeper@2.1.0": [],
+    "npm:default-require-extensions@1.0.0": [],
+    "npm:defaults@1.0.3": [],
+    "npm:define-properties@1.1.3": [],
+    "npm:define-property@0.2.5": [],
+    "npm:define-property@1.0.0": [],
+    "npm:define-property@2.0.2": [],
+    "npm:defined@0.0.0": [],
+    "npm:delayed-stream@0.0.5": [],
+    "npm:delayed-stream@1.0.0": [],
+    "npm:delegates@1.0.0": [],
+    "npm:depd@1.1.0": [],
+    "npm:depd@1.1.2": [],
+    "npm:depd@2.0.0": [],
+    "npm:destroy@1.0.4": [],
+    "npm:destroy@1.2.0": [],
+    "npm:detect-file@1.0.0": [],
+    "npm:detect-indent@3.0.1": [],
+    "npm:detect-libc@1.0.3": [],
+    "npm:detect-libc@2.1.2": [],
+    "npm:dezalgo@1.0.3": [],
     "npm:diff@1.4.0": [
       {
         "aliases": [
           "CVE-2026-24001"
         ],
         "cvss": null,
-        "fixed": "8.0.3",
+        "fixed": "3.5.1",
         "id": "GHSA-73rr-hh4g-fpgx",
         "severity": "LOW",
         "summary": "jsdiff has a Denial of Service vulnerability in parsePatch and applyPatch",
@@ -829,6 +1133,15 @@
         "withdrawn": false
       }
     ],
+    "npm:diff@4.0.4": [],
+    "npm:director@1.2.7": [],
+    "npm:dns-prefetch-control@0.1.0": [],
+    "npm:dom-serializer@0.2.2": [],
+    "npm:domelementtype@1.3.1": [],
+    "npm:domelementtype@2.3.0": [],
+    "npm:domhandler@2.3.0": [],
+    "npm:domutils@1.5.1": [],
+    "npm:dont-sniff-mimetype@1.0.0": [],
     "npm:dot-prop@4.2.0": [
       {
         "aliases": [
@@ -843,6 +1156,30 @@
         "withdrawn": false
       }
     ],
+    "npm:dunder-proto@1.0.1": [],
+    "npm:duplexer3@0.1.4": [],
+    "npm:duplexify@3.6.1": [],
+    "npm:ecc-jsbn@0.1.1": [],
+    "npm:ecc-jsbn@0.1.2": [],
+    "npm:editor@1.0.0": [],
+    "npm:editorconfig@0.15.2": [],
+    "npm:ee-first@1.1.1": [],
+    "npm:elegant-spinner@1.0.1": [],
+    "npm:encodeurl@1.0.2": [],
+    "npm:encodeurl@2.0.3": [],
+    "npm:end-of-stream@1.4.1": [],
+    "npm:end-of-stream@1.4.5": [],
+    "npm:entities@1.0.0": [],
+    "npm:entities@2.2.0": [],
+    "npm:error-ex@1.3.0": [],
+    "npm:error-ex@1.3.2": [],
+    "npm:error@7.0.2": [],
+    "npm:es-abstract@1.17.5": [],
+    "npm:es-define-property@1.0.1": [],
+    "npm:es-errors@1.3.0": [],
+    "npm:es-get-iterator@1.1.0": [],
+    "npm:es-object-atoms@1.1.2": [],
+    "npm:es-to-primitive@1.2.1": [],
     "npm:es5-ext@0.10.12": [
       {
         "aliases": [
@@ -857,6 +1194,29 @@
         "withdrawn": false
       }
     ],
+    "npm:es6-iterator@2.0.0": [],
+    "npm:es6-promise@3.2.1": [],
+    "npm:es6-symbol@3.1.0": [],
+    "npm:escape-html@1.0.3": [],
+    "npm:escape-string-regexp@1.0.2": [],
+    "npm:escape-string-regexp@1.0.5": [],
+    "npm:esprima@2.7.3": [],
+    "npm:esutils@2.0.2": [],
+    "npm:etag@1.8.1": [],
+    "npm:event-stream@0.5.3": [],
+    "npm:eventemitter2@0.4.14": [],
+    "npm:events-to-array@1.1.2": [],
+    "npm:execa@0.10.0": [],
+    "npm:execa@0.7.0": [],
+    "npm:executable@4.1.1": [],
+    "npm:exit-hook@1.1.1": [],
+    "npm:exit@0.1.2": [],
+    "npm:expand-brackets@0.1.5": [],
+    "npm:expand-brackets@2.1.4": [],
+    "npm:expand-range@1.8.2": [],
+    "npm:expand-template@2.0.3": [],
+    "npm:expand-tilde@2.0.2": [],
+    "npm:express-session@1.15.6": [],
     "npm:express@4.16.4": [
       {
         "aliases": [
@@ -883,6 +1243,9 @@
         "withdrawn": false
       }
     ],
+    "npm:express@4.22.1": [],
+    "npm:extend-shallow@2.0.1": [],
+    "npm:extend-shallow@3.0.2": [],
     "npm:extend@3.0.0": [
       {
         "aliases": [
@@ -897,6 +1260,9 @@
         "withdrawn": false
       }
     ],
+    "npm:extend@3.0.2": [],
+    "npm:extglob@0.3.2": [],
+    "npm:extglob@2.0.4": [],
     "npm:extract-zip@1.6.7": [
       {
         "aliases": [
@@ -923,6 +1289,68 @@
         "withdrawn": false
       }
     ],
+    "npm:extsprintf@1.0.2": [],
+    "npm:extsprintf@1.3.0": [],
+    "npm:eyes@0.1.8": [],
+    "npm:fast-deep-equal@2.0.1": [],
+    "npm:fast-json-stable-stringify@2.0.0": [],
+    "npm:fast-safe-stringify@2.1.1": [],
+    "npm:faye-websocket@0.10.0": [],
+    "npm:fd-slicer@1.0.1": [],
+    "npm:fd-slicer@1.1.0": [],
+    "npm:fflate@0.8.4": [],
+    "npm:figures@1.7.0": [],
+    "npm:file-type@20.4.1": [
+      {
+        "aliases": [
+          "CVE-2026-31808"
+        ],
+        "cvss": 5.3,
+        "fixed": "21.3.1",
+        "id": "GHSA-5v7r-6r5c-r473",
+        "severity": "MEDIUM",
+        "summary": "file-type affected by infinite loop in ASF parser on malformed input with zero-size sub-header",
+        "url": "https://osv.dev/vulnerability/GHSA-5v7r-6r5c-r473",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-32630"
+        ],
+        "cvss": 5.3,
+        "fixed": "21.3.2",
+        "id": "GHSA-j47w-4g3g-c36v",
+        "severity": "MEDIUM",
+        "summary": "file-type: ZIP Decompression Bomb DoS via [Content_Types].xml entry",
+        "url": "https://osv.dev/vulnerability/GHSA-j47w-4g3g-c36v",
+        "withdrawn": false
+      }
+    ],
+    "npm:file-uri-to-path@1.0.0": [],
+    "npm:filename-regex@2.0.0": [],
+    "npm:fill-range@2.2.3": [],
+    "npm:fill-range@4.0.0": [],
+    "npm:finalhandler@0.4.1": [],
+    "npm:finalhandler@1.1.1": [],
+    "npm:finalhandler@1.3.2": [],
+    "npm:find-cache-dir@0.1.1": [],
+    "npm:find-up@1.1.2": [],
+    "npm:findup-sync@0.3.0": [],
+    "npm:findup-sync@2.0.0": [],
+    "npm:fined@1.1.1": [],
+    "npm:flagged-respawn@1.0.1": [],
+    "npm:flatiron@0.4.3": [],
+    "npm:for-in@0.1.5": [],
+    "npm:for-in@1.0.2": [],
+    "npm:for-own@0.1.4": [],
+    "npm:for-own@1.0.0": [],
+    "npm:foreach@2.0.5": [],
+    "npm:foreground-child@1.5.3": [],
+    "npm:foreground-child@1.5.6": [],
+    "npm:forever-agent@0.5.2": [],
+    "npm:forever-agent@0.6.1": [],
+    "npm:forever-monitor@2.0.0": [],
+    "npm:forever@2.0.0": [],
     "npm:form-data@0.1.4": [
       {
         "aliases": [
@@ -1053,6 +1481,17 @@
         "withdrawn": false
       }
     ],
+    "npm:forwarded@0.1.2": [],
+    "npm:forwarded@0.2.0": [],
+    "npm:fragment-cache@0.2.1": [],
+    "npm:frameguard@2.0.0": [],
+    "npm:fresh@0.5.2": [],
+    "npm:fs-constants@1.0.0": [],
+    "npm:fs-extra@4.0.1": [],
+    "npm:fs-minipass@1.2.5": [],
+    "npm:fs-vacuum@1.2.9": [],
+    "npm:fs-write-stream-atomic@1.0.8": [],
+    "npm:fs.realpath@1.0.0": [],
     "npm:fsevents@1.2.9": [
       {
         "aliases": [
@@ -1079,6 +1518,8 @@
         "withdrawn": false
       }
     ],
+    "npm:fstream-ignore@1.0.5": [],
+    "npm:fstream-npm@1.2.0": [],
     "npm:fstream@1.0.10": [
       {
         "aliases": [
@@ -1093,6 +1534,20 @@
         "withdrawn": false
       }
     ],
+    "npm:function-bind@1.1.1": [],
+    "npm:function-bind@1.1.2": [],
+    "npm:gauge@2.6.0": [],
+    "npm:gauge@2.7.4": [],
+    "npm:gaze@1.1.3": [],
+    "npm:generate-function@2.0.0": [],
+    "npm:generate-function@2.3.1": [],
+    "npm:generate-object-property@1.2.0": [],
+    "npm:get-caller-file@1.0.1": [],
+    "npm:get-intrinsic@1.3.0": [],
+    "npm:get-proto@1.0.1": [],
+    "npm:get-stdin@4.0.1": [],
+    "npm:get-stream@3.0.0": [],
+    "npm:get-value@2.0.6": [],
     "npm:getobject@0.1.0": [
       {
         "aliases": [
@@ -1107,6 +1562,13 @@
         "withdrawn": false
       }
     ],
+    "npm:getos@3.1.1": [],
+    "npm:getpass@0.1.6": [],
+    "npm:getpass@0.1.7": [],
+    "npm:github-from-package@0.0.0": [],
+    "npm:glob-base@0.3.0": [],
+    "npm:glob-parent@2.0.0": [],
+    "npm:glob-parent@3.1.0": [],
     "npm:glob@3.2.11": [
       {
         "aliases": [
@@ -1205,13 +1667,19 @@
         "withdrawn": false
       }
     ],
+    "npm:global-dirs@0.1.1": [],
+    "npm:global-modules@1.0.0": [],
+    "npm:global-prefix@1.0.2": [],
+    "npm:globals@8.18.0": [],
+    "npm:globule@1.2.1": [],
+    "npm:gopd@1.2.0": [],
     "npm:got@6.7.1": [
       {
         "aliases": [
           "CVE-2022-33987"
         ],
         "cvss": 5.3,
-        "fixed": "12.1.0",
+        "fixed": "11.8.5",
         "id": "GHSA-pfrx-2q88-qq97",
         "severity": "MEDIUM",
         "summary": "Got allows a redirect to a UNIX socket",
@@ -1219,6 +1687,10 @@
         "withdrawn": false
       }
     ],
+    "npm:graceful-fs@4.1.15": [],
+    "npm:graceful-fs@4.1.4": [],
+    "npm:graceful-fs@4.1.9": [],
+    "npm:graceful-readlink@1.0.1": [],
     "npm:growl@1.9.2": [
       {
         "aliases": [
@@ -1233,6 +1705,24 @@
         "withdrawn": false
       }
     ],
+    "npm:grunt-cli@1.2.0": [],
+    "npm:grunt-cli@1.3.2": [],
+    "npm:grunt-concurrent@2.3.1": [],
+    "npm:grunt-contrib-clean@1.1.0": [],
+    "npm:grunt-contrib-jshint@1.1.0": [],
+    "npm:grunt-contrib-jshint@3.2.0": [],
+    "npm:grunt-contrib-nodeunit@1.0.0": [],
+    "npm:grunt-contrib-watch@1.1.0": [],
+    "npm:grunt-env@1.0.1": [],
+    "npm:grunt-if@0.2.0": [],
+    "npm:grunt-jsbeautifier@0.2.13": [],
+    "npm:grunt-known-options@1.1.1": [],
+    "npm:grunt-legacy-log-utils@2.0.1": [],
+    "npm:grunt-legacy-log@2.0.0": [],
+    "npm:grunt-legacy-util@1.1.1": [],
+    "npm:grunt-mocha-test@0.12.7": [],
+    "npm:grunt-npm-install@0.3.1": [],
+    "npm:grunt-retire@0.3.12": [],
     "npm:grunt@1.0.3": [
       {
         "aliases": [
@@ -1275,7 +1765,7 @@
       {
         "aliases": [],
         "cvss": 7.3,
-        "fixed": "3.0.8",
+        "fixed": "4.5.2",
         "id": "GHSA-2cf5-4w76-r9qv",
         "severity": "HIGH",
         "summary": "Arbitrary Code Execution in handlebars",
@@ -1312,7 +1802,7 @@
           "SNYK-JS-HANDLEBARS-534478"
         ],
         "cvss": 8.1,
-        "fixed": "3.0.8",
+        "fixed": "4.5.3",
         "id": "GHSA-3cqr-58rm-57f8",
         "severity": "HIGH",
         "summary": "Arbitrary Code Execution in Handlebars",
@@ -1415,7 +1905,7 @@
       {
         "aliases": [],
         "cvss": null,
-        "fixed": "3.0.8",
+        "fixed": "4.5.3",
         "id": "GHSA-g9r4-xpmj-mj65",
         "severity": "HIGH",
         "summary": "Prototype Pollution in handlebars",
@@ -1437,7 +1927,7 @@
       {
         "aliases": [],
         "cvss": null,
-        "fixed": "3.0.8",
+        "fixed": "4.5.3",
         "id": "GHSA-q2c6-c6pm-g3gh",
         "severity": "HIGH",
         "summary": "Arbitrary Code Execution in handlebars",
@@ -1447,7 +1937,7 @@
       {
         "aliases": [],
         "cvss": 7.3,
-        "fixed": "4.1.2",
+        "fixed": "4.0.14",
         "id": "GHSA-q42p-pg8m-cqh6",
         "severity": "HIGH",
         "summary": "Prototype Pollution in handlebars",
@@ -1503,6 +1993,23 @@
         "withdrawn": false
       }
     ],
+    "npm:har-schema@2.0.0": [],
+    "npm:har-validator@2.0.6": [],
+    "npm:har-validator@5.1.3": [],
+    "npm:has-ansi@2.0.0": [],
+    "npm:has-color@0.1.7": [],
+    "npm:has-flag@1.0.0": [],
+    "npm:has-flag@3.0.0": [],
+    "npm:has-flag@4.0.0": [],
+    "npm:has-symbols@1.0.1": [],
+    "npm:has-symbols@1.1.0": [],
+    "npm:has-unicode@2.0.1": [],
+    "npm:has-value@0.3.1": [],
+    "npm:has-value@1.0.0": [],
+    "npm:has-values@0.1.4": [],
+    "npm:has-values@1.0.0": [],
+    "npm:has@1.0.3": [],
+    "npm:hasown@2.0.4": [],
     "npm:hawk@1.0.0": [
       {
         "aliases": [
@@ -1521,7 +2028,7 @@
           "CVE-2016-2515"
         ],
         "cvss": 7.5,
-        "fixed": "4.1.1",
+        "fixed": "3.1.3",
         "id": "GHSA-jcpv-g9rr-qxrc",
         "severity": "HIGH",
         "summary": "Regular Expression Denial of Service in hawk",
@@ -1555,13 +2062,15 @@
         "withdrawn": false
       }
     ],
+    "npm:helmet@2.3.0": [],
+    "npm:hide-powered-by@1.0.0": [],
     "npm:hoek@0.9.1": [
       {
         "aliases": [
           "CVE-2020-36604"
         ],
         "cvss": 8.1,
-        "fixed": "8.5.1",
+        "fixed": null,
         "id": "GHSA-c429-5p7v-vgjp",
         "severity": "HIGH",
         "summary": "hoek subject to prototype pollution via the clone function.",
@@ -1573,7 +2082,7 @@
           "CVE-2018-3728"
         ],
         "cvss": 8.8,
-        "fixed": "5.0.3",
+        "fixed": "4.2.1",
         "id": "GHSA-jp4x-w63m-7wgm",
         "severity": "HIGH",
         "summary": "Prototype Pollution in hoek",
@@ -1587,7 +2096,7 @@
           "CVE-2020-36604"
         ],
         "cvss": 8.1,
-        "fixed": "8.5.1",
+        "fixed": null,
         "id": "GHSA-c429-5p7v-vgjp",
         "severity": "HIGH",
         "summary": "hoek subject to prototype pollution via the clone function.",
@@ -1599,7 +2108,7 @@
           "CVE-2018-3728"
         ],
         "cvss": 8.8,
-        "fixed": "5.0.3",
+        "fixed": "4.2.1",
         "id": "GHSA-jp4x-w63m-7wgm",
         "severity": "HIGH",
         "summary": "Prototype Pollution in hoek",
@@ -1607,6 +2116,8 @@
         "withdrawn": false
       }
     ],
+    "npm:homedir-polyfill@1.0.1": [],
+    "npm:hooker@0.2.3": [],
     "npm:hosted-git-info@2.1.5": [
       {
         "aliases": [
@@ -1635,6 +2146,16 @@
         "withdrawn": false
       }
     ],
+    "npm:hpkp@1.2.0": [],
+    "npm:hsts@1.0.0": [],
+    "npm:htmlparser2@3.8.3": [],
+    "npm:http-errors@1.5.1": [],
+    "npm:http-errors@1.6.3": [],
+    "npm:http-errors@2.0.1": [],
+    "npm:http-parser-js@0.5.0": [],
+    "npm:http-signature@0.10.1": [],
+    "npm:http-signature@1.1.1": [],
+    "npm:http-signature@1.2.0": [],
     "npm:i@0.3.6": [
       {
         "aliases": [
@@ -1649,6 +2170,22 @@
         "withdrawn": false
       }
     ],
+    "npm:iconv-lite@0.4.23": [],
+    "npm:iconv-lite@0.4.24": [],
+    "npm:ieee754@1.2.1": [],
+    "npm:ienoopen@1.0.0": [],
+    "npm:iferr@0.1.5": [],
+    "npm:ignore-by-default@1.0.1": [],
+    "npm:ignore-walk@3.0.1": [],
+    "npm:import-lazy@2.1.0": [],
+    "npm:imurmurhash@0.1.4": [],
+    "npm:indent-string@2.1.0": [],
+    "npm:indent-string@3.2.0": [],
+    "npm:inflight@1.0.5": [],
+    "npm:inflight@1.0.6": [],
+    "npm:inherits@2.0.1": [],
+    "npm:inherits@2.0.3": [],
+    "npm:inherits@2.0.4": [],
     "npm:ini@1.3.4": [
       {
         "aliases": [
@@ -1679,6 +2216,47 @@
         "withdrawn": false
       }
     ],
+    "npm:ini@1.3.8": [],
+    "npm:init-package-json@1.9.4": [],
+    "npm:interpret@1.1.0": [],
+    "npm:invariant@2.2.1": [],
+    "npm:invert-kv@1.0.0": [],
+    "npm:ipaddr.js@1.8.0": [],
+    "npm:ipaddr.js@1.9.1": [],
+    "npm:is-absolute@1.0.0": [],
+    "npm:is-accessor-descriptor@0.1.6": [],
+    "npm:is-accessor-descriptor@1.0.0": [],
+    "npm:is-arguments@1.0.4": [],
+    "npm:is-arrayish@0.2.1": [],
+    "npm:is-bigint@1.0.0": [],
+    "npm:is-binary-path@1.0.1": [],
+    "npm:is-boolean-object@1.0.1": [],
+    "npm:is-buffer@1.1.3": [],
+    "npm:is-buffer@1.1.6": [],
+    "npm:is-builtin-module@1.0.0": [],
+    "npm:is-callable@1.1.5": [],
+    "npm:is-ci@1.2.1": [],
+    "npm:is-data-descriptor@0.1.4": [],
+    "npm:is-data-descriptor@1.0.0": [],
+    "npm:is-date-object@1.0.2": [],
+    "npm:is-descriptor@0.1.6": [],
+    "npm:is-descriptor@1.0.2": [],
+    "npm:is-dotfile@1.0.2": [],
+    "npm:is-equal-shallow@0.1.3": [],
+    "npm:is-extendable@0.1.1": [],
+    "npm:is-extendable@1.0.1": [],
+    "npm:is-extglob@1.0.0": [],
+    "npm:is-extglob@2.1.1": [],
+    "npm:is-finite@1.0.1": [],
+    "npm:is-finite@1.0.2": [],
+    "npm:is-fullwidth-code-point@1.0.0": [],
+    "npm:is-fullwidth-code-point@2.0.0": [],
+    "npm:is-glob@2.0.1": [],
+    "npm:is-glob@3.1.0": [],
+    "npm:is-glob@4.0.1": [],
+    "npm:is-installed-globally@0.1.0": [],
+    "npm:is-map@2.0.1": [],
+    "npm:is-my-ip-valid@1.0.0": [],
     "npm:is-my-json-valid@2.15.0": [
       {
         "aliases": [
@@ -1693,13 +2271,61 @@
         "withdrawn": false
       }
     ],
+    "npm:is-my-json-valid@2.19.0": [],
+    "npm:is-npm@1.0.0": [],
+    "npm:is-number-object@1.0.4": [],
+    "npm:is-number@2.1.0": [],
+    "npm:is-number@3.0.0": [],
+    "npm:is-obj@1.0.1": [],
+    "npm:is-path-inside@1.0.1": [],
+    "npm:is-plain-object@2.0.4": [],
+    "npm:is-posix-bracket@0.1.1": [],
+    "npm:is-primitive@2.0.0": [],
+    "npm:is-promise@2.1.0": [],
+    "npm:is-property@1.0.2": [],
+    "npm:is-redirect@1.0.0": [],
+    "npm:is-regex@1.0.5": [],
+    "npm:is-relative@1.0.0": [],
+    "npm:is-retry-allowed@1.1.0": [],
+    "npm:is-set@2.0.1": [],
+    "npm:is-stream@1.1.0": [],
+    "npm:is-string@1.0.5": [],
+    "npm:is-symbol@1.0.3": [],
+    "npm:is-typed-array@1.1.3": [],
+    "npm:is-typedarray@1.0.0": [],
+    "npm:is-unc-path@1.0.0": [],
+    "npm:is-utf8@0.2.1": [],
+    "npm:is-weakmap@2.0.1": [],
+    "npm:is-weakset@2.0.1": [],
+    "npm:is-windows@1.0.2": [],
+    "npm:isarray@0.0.1": [],
+    "npm:isarray@1.0.0": [],
+    "npm:isarray@2.0.5": [],
+    "npm:isexe@1.1.2": [],
+    "npm:isexe@2.0.0": [],
+    "npm:isobject@2.1.0": [],
+    "npm:isobject@3.0.1": [],
+    "npm:isstream@0.1.2": [],
+    "npm:istanbul-lib-coverage@1.0.0-alpha.4": [],
+    "npm:istanbul-lib-hook@1.0.0-alpha.4": [],
+    "npm:istanbul-lib-instrument@1.1.0-alpha.4": [],
+    "npm:istanbul-lib-report@1.0.0-alpha.3": [],
+    "npm:istanbul-lib-source-maps@1.0.0-alpha.10": [],
+    "npm:istanbul-reports@1.0.0-alpha.8": [],
+    "npm:iterare@1.2.1": [],
+    "npm:jade@0.26.3": [],
+    "npm:jju@1.3.0": [],
+    "npm:jodid25519@1.0.2": [],
+    "npm:js-beautify@1.8.9": [],
+    "npm:js-tokens@1.0.3": [],
+    "npm:js-tokens@2.0.0": [],
     "npm:js-yaml@3.5.5": [
       {
         "aliases": [
           "CVE-2026-84375"
         ],
         "cvss": 7.5,
-        "fixed": "4.3.2",
+        "fixed": "3.15.2",
         "id": "GHSA-2883-xcg3-v3hh",
         "severity": "HIGH",
         "summary": "js-yaml: maxTotalMergeKeys does not limit CPU use for empty merge sources",
@@ -1731,7 +2357,7 @@
       {
         "aliases": [],
         "cvss": 7.5,
-        "fixed": "4.3.1",
+        "fixed": "3.15.1",
         "id": "GHSA-5p4m-2wfm-xmqj",
         "severity": "HIGH",
         "summary": "JS-YAML: Quadratic CPU consumption in !!omap resolution (3.x and 4.x) \u2014 CVE-2026-59870 fix not backported",
@@ -1753,7 +2379,7 @@
           "CVE-2026-53550"
         ],
         "cvss": 5.3,
-        "fixed": "4.2.0",
+        "fixed": "3.15.0",
         "id": "GHSA-h67p-54hq-rp68",
         "severity": "MEDIUM",
         "summary": "JS-YAML: Quadratic-complexity DoS in merge key handling via repeated aliases",
@@ -1765,7 +2391,7 @@
           "CVE-2025-64718"
         ],
         "cvss": 5.3,
-        "fixed": "4.1.1",
+        "fixed": "3.14.2",
         "id": "GHSA-mh29-5h37-fv8m",
         "severity": "MEDIUM",
         "summary": "js-yaml has prototype pollution in merge (<<)",
@@ -1779,7 +2405,7 @@
           "CVE-2026-84375"
         ],
         "cvss": 7.5,
-        "fixed": "4.3.2",
+        "fixed": "3.15.2",
         "id": "GHSA-2883-xcg3-v3hh",
         "severity": "HIGH",
         "summary": "js-yaml: maxTotalMergeKeys does not limit CPU use for empty merge sources",
@@ -1811,7 +2437,7 @@
       {
         "aliases": [],
         "cvss": 7.5,
-        "fixed": "4.3.1",
+        "fixed": "3.15.1",
         "id": "GHSA-5p4m-2wfm-xmqj",
         "severity": "HIGH",
         "summary": "JS-YAML: Quadratic CPU consumption in !!omap resolution (3.x and 4.x) \u2014 CVE-2026-59870 fix not backported",
@@ -1833,7 +2459,7 @@
           "CVE-2026-53550"
         ],
         "cvss": 5.3,
-        "fixed": "4.2.0",
+        "fixed": "3.15.0",
         "id": "GHSA-h67p-54hq-rp68",
         "severity": "MEDIUM",
         "summary": "JS-YAML: Quadratic-complexity DoS in merge key handling via repeated aliases",
@@ -1845,7 +2471,7 @@
           "CVE-2025-64718"
         ],
         "cvss": 5.3,
-        "fixed": "4.1.1",
+        "fixed": "3.14.2",
         "id": "GHSA-mh29-5h37-fv8m",
         "severity": "MEDIUM",
         "summary": "js-yaml has prototype pollution in merge (<<)",
@@ -1853,6 +2479,14 @@
         "withdrawn": false
       }
     ],
+    "npm:jsbn@0.1.0": [],
+    "npm:jsbn@0.1.1": [],
+    "npm:jshint@2.12.0": [],
+    "npm:jshint@2.13.6": [],
+    "npm:jshint@2.9.7": [],
+    "npm:json-parse-better-errors@1.0.2": [],
+    "npm:json-parse-helpfulerror@1.0.3": [],
+    "npm:json-schema-traverse@0.4.1": [],
     "npm:json-schema@0.2.3": [
       {
         "aliases": [
@@ -1867,6 +2501,9 @@
         "withdrawn": false
       }
     ],
+    "npm:json-stringify-safe@5.0.1": [],
+    "npm:jsonfile@3.0.1": [],
+    "npm:jsonify@0.0.0": [],
     "npm:jsonpointer@4.0.0": [
       {
         "aliases": [
@@ -1895,6 +2532,12 @@
         "withdrawn": false
       }
     ],
+    "npm:jsprim@1.3.1": [],
+    "npm:jsprim@1.4.1": [],
+    "npm:kind-of@3.0.3": [],
+    "npm:kind-of@3.2.2": [],
+    "npm:kind-of@4.0.0": [],
+    "npm:kind-of@5.1.0": [],
     "npm:kind-of@6.0.2": [
       {
         "aliases": [
@@ -1909,6 +2552,38 @@
         "withdrawn": false
       }
     ],
+    "npm:latest-version@3.1.0": [],
+    "npm:lazy-ass@1.6.0": [],
+    "npm:lazy-cache@1.0.4": [],
+    "npm:lazy@1.0.11": [],
+    "npm:lcid@1.0.0": [],
+    "npm:lcov-parse@0.0.10": [],
+    "npm:liftoff@2.5.0": [],
+    "npm:listr-silent-renderer@1.1.1": [],
+    "npm:listr-update-renderer@0.2.0": [],
+    "npm:listr-verbose-renderer@0.4.1": [],
+    "npm:listr@0.12.0": [],
+    "npm:livereload-js@2.4.0": [],
+    "npm:load-json-file@1.1.0": [],
+    "npm:lockfile@1.0.2": [],
+    "npm:lodash._baseindexof@3.1.0": [],
+    "npm:lodash._baseuniq@4.6.0": [],
+    "npm:lodash._bindcallback@3.0.1": [],
+    "npm:lodash._cacheindexof@3.0.2": [],
+    "npm:lodash._createcache@3.1.2": [],
+    "npm:lodash._createset@4.0.3": [],
+    "npm:lodash._getnative@3.9.1": [],
+    "npm:lodash._root@3.0.1": [],
+    "npm:lodash.assign@4.0.9": [],
+    "npm:lodash.clonedeep@4.5.0": [],
+    "npm:lodash.keys@4.0.7": [],
+    "npm:lodash.once@4.1.1": [],
+    "npm:lodash.reduce@4.5.0": [],
+    "npm:lodash.rest@4.0.3": [],
+    "npm:lodash.restparam@3.6.1": [],
+    "npm:lodash.union@4.6.0": [],
+    "npm:lodash.uniq@4.5.0": [],
+    "npm:lodash.without@4.4.0": [],
     "npm:lodash@2.4.2": [
       {
         "aliases": [
@@ -2223,6 +2898,23 @@
         "withdrawn": false
       }
     ],
+    "npm:log-driver@1.2.5": [],
+    "npm:log-symbols@1.0.2": [],
+    "npm:log-symbols@2.2.0": [],
+    "npm:log-update@1.0.2": [],
+    "npm:longest@1.0.1": [],
+    "npm:loose-envify@1.2.0": [],
+    "npm:loud-rejection@1.6.0": [],
+    "npm:lowercase-keys@1.0.1": [],
+    "npm:lru-cache@2.7.3": [],
+    "npm:lru-cache@4.0.1": [],
+    "npm:lru-cache@4.1.5": [],
+    "npm:make-dir@1.3.0": [],
+    "npm:make-error@1.3.6": [],
+    "npm:make-iterator@1.0.1": [],
+    "npm:map-cache@0.2.2": [],
+    "npm:map-obj@1.0.1": [],
+    "npm:map-visit@1.0.0": [],
     "npm:marked@0.3.5": [
       {
         "aliases": [
@@ -2297,6 +2989,14 @@
         "withdrawn": false
       }
     ],
+    "npm:math-intrinsics@1.1.0": [],
+    "npm:md5-hex@1.3.0": [],
+    "npm:md5-o-matic@0.1.1": [],
+    "npm:media-typer@0.3.0": [],
+    "npm:meow@3.7.0": [],
+    "npm:merge-descriptors@1.0.1": [],
+    "npm:merge-descriptors@1.0.3": [],
+    "npm:methods@1.1.2": [],
     "npm:micromatch@2.3.11": [
       {
         "aliases": [
@@ -2325,13 +3025,19 @@
         "withdrawn": false
       }
     ],
+    "npm:mime-db@1.24.0": [],
+    "npm:mime-db@1.37.0": [],
+    "npm:mime-db@1.52.0": [],
+    "npm:mime-types@2.1.12": [],
+    "npm:mime-types@2.1.21": [],
+    "npm:mime-types@2.1.35": [],
     "npm:mime@1.2.11": [
       {
         "aliases": [
           "CVE-2017-16138"
         ],
         "cvss": 7.5,
-        "fixed": "2.0.3",
+        "fixed": "1.4.1",
         "id": "GHSA-wrvr-8mpx-r7pp",
         "severity": "HIGH",
         "summary": "mime Regular Expression Denial of Service when MIME lookup performed on untrusted user input",
@@ -2339,13 +3045,16 @@
         "withdrawn": false
       }
     ],
+    "npm:mime@1.4.1": [],
+    "npm:mime@1.6.0": [],
+    "npm:mimic-response@3.1.0": [],
     "npm:minimatch@0.3.0": [
       {
         "aliases": [
           "CVE-2026-27904"
         ],
         "cvss": 7.5,
-        "fixed": "10.2.3",
+        "fixed": "3.1.4",
         "id": "GHSA-23c5-xmqv-rm74",
         "severity": "HIGH",
         "summary": "minimatch ReDoS: nested *() extglobs generate catastrophically backtracking regular expressions",
@@ -2357,7 +3066,7 @@
           "CVE-2026-26996"
         ],
         "cvss": null,
-        "fixed": "10.2.1",
+        "fixed": "3.1.3",
         "id": "GHSA-3ppc-4f35-3m26",
         "severity": "HIGH",
         "summary": "minimatch has a ReDoS via repeated wildcards with non-matching literal in pattern",
@@ -2369,7 +3078,7 @@
           "CVE-2026-27903"
         ],
         "cvss": 7.5,
-        "fixed": "10.2.3",
+        "fixed": "3.1.3",
         "id": "GHSA-7r86-cg39-jmmj",
         "severity": "HIGH",
         "summary": "minimatch has ReDoS: matchOne() combinatorial backtracking via multiple non-adjacent GLOBSTAR segments",
@@ -2407,7 +3116,7 @@
           "CVE-2026-27904"
         ],
         "cvss": 7.5,
-        "fixed": "10.2.3",
+        "fixed": "3.1.4",
         "id": "GHSA-23c5-xmqv-rm74",
         "severity": "HIGH",
         "summary": "minimatch ReDoS: nested *() extglobs generate catastrophically backtracking regular expressions",
@@ -2419,7 +3128,7 @@
           "CVE-2026-26996"
         ],
         "cvss": null,
-        "fixed": "10.2.1",
+        "fixed": "3.1.3",
         "id": "GHSA-3ppc-4f35-3m26",
         "severity": "HIGH",
         "summary": "minimatch has a ReDoS via repeated wildcards with non-matching literal in pattern",
@@ -2431,7 +3140,7 @@
           "CVE-2026-27903"
         ],
         "cvss": 7.5,
-        "fixed": "10.2.3",
+        "fixed": "3.1.3",
         "id": "GHSA-7r86-cg39-jmmj",
         "severity": "HIGH",
         "summary": "minimatch has ReDoS: matchOne() combinatorial backtracking via multiple non-adjacent GLOBSTAR segments",
@@ -2457,7 +3166,7 @@
           "CVE-2026-27904"
         ],
         "cvss": 7.5,
-        "fixed": "10.2.3",
+        "fixed": "3.1.4",
         "id": "GHSA-23c5-xmqv-rm74",
         "severity": "HIGH",
         "summary": "minimatch ReDoS: nested *() extglobs generate catastrophically backtracking regular expressions",
@@ -2469,7 +3178,7 @@
           "CVE-2026-26996"
         ],
         "cvss": null,
-        "fixed": "10.2.1",
+        "fixed": "3.1.3",
         "id": "GHSA-3ppc-4f35-3m26",
         "severity": "HIGH",
         "summary": "minimatch has a ReDoS via repeated wildcards with non-matching literal in pattern",
@@ -2481,7 +3190,7 @@
           "CVE-2026-27903"
         ],
         "cvss": 7.5,
-        "fixed": "10.2.3",
+        "fixed": "3.1.3",
         "id": "GHSA-7r86-cg39-jmmj",
         "severity": "HIGH",
         "summary": "minimatch has ReDoS: matchOne() combinatorial backtracking via multiple non-adjacent GLOBSTAR segments",
@@ -2507,7 +3216,7 @@
           "CVE-2026-27904"
         ],
         "cvss": 7.5,
-        "fixed": "10.2.3",
+        "fixed": "3.1.4",
         "id": "GHSA-23c5-xmqv-rm74",
         "severity": "HIGH",
         "summary": "minimatch ReDoS: nested *() extglobs generate catastrophically backtracking regular expressions",
@@ -2519,7 +3228,7 @@
           "CVE-2026-26996"
         ],
         "cvss": null,
-        "fixed": "10.2.1",
+        "fixed": "3.1.3",
         "id": "GHSA-3ppc-4f35-3m26",
         "severity": "HIGH",
         "summary": "minimatch has a ReDoS via repeated wildcards with non-matching literal in pattern",
@@ -2531,7 +3240,7 @@
           "CVE-2026-27903"
         ],
         "cvss": 7.5,
-        "fixed": "10.2.3",
+        "fixed": "3.1.3",
         "id": "GHSA-7r86-cg39-jmmj",
         "severity": "HIGH",
         "summary": "minimatch has ReDoS: matchOne() combinatorial backtracking via multiple non-adjacent GLOBSTAR segments",
@@ -2569,7 +3278,7 @@
           "CVE-2021-44906"
         ],
         "cvss": 9.8,
-        "fixed": "1.2.6",
+        "fixed": "0.2.4",
         "id": "GHSA-xvch-5gv4-984h",
         "severity": "CRITICAL",
         "summary": "Prototype Pollution in minimist",
@@ -2595,7 +3304,7 @@
           "CVE-2021-44906"
         ],
         "cvss": 9.8,
-        "fixed": "1.2.6",
+        "fixed": "0.2.4",
         "id": "GHSA-xvch-5gv4-984h",
         "severity": "CRITICAL",
         "summary": "Prototype Pollution in minimist",
@@ -2609,7 +3318,7 @@
           "CVE-2020-7598"
         ],
         "cvss": 5.6,
-        "fixed": "0.2.1",
+        "fixed": "1.2.3",
         "id": "GHSA-vh95-rmgr-6w4m",
         "severity": "MEDIUM",
         "summary": "Prototype Pollution in minimist",
@@ -2643,6 +3352,9 @@
         "withdrawn": false
       }
     ],
+    "npm:minimist@1.2.8": [],
+    "npm:minipass@2.3.5": [],
+    "npm:minizlib@1.2.1": [],
     "npm:mixin-deep@1.3.1": [
       {
         "aliases": [
@@ -2658,6 +3370,11 @@
         "withdrawn": false
       }
     ],
+    "npm:mkdirp-classic@0.5.3": [],
+    "npm:mkdirp@0.3.0": [],
+    "npm:mkdirp@0.5.1": [],
+    "npm:mkdirp@0.5.6": [],
+    "npm:mocha@2.5.3": [],
     "npm:moment@2.24.0": [
       {
         "aliases": [
@@ -2684,6 +3401,7 @@
         "withdrawn": false
       }
     ],
+    "npm:mongodb-core@2.1.20": [],
     "npm:mongodb@2.2.36": [
       {
         "aliases": [],
@@ -2710,6 +3428,125 @@
         "withdrawn": false
       }
     ],
+    "npm:ms@2.0.0": [],
+    "npm:ms@2.1.1": [],
+    "npm:ms@2.1.2": [],
+    "npm:ms@2.1.3": [],
+    "npm:multer@2.0.2": [
+      {
+        "aliases": [
+          "CVE-2026-5038"
+        ],
+        "cvss": 5.3,
+        "fixed": "2.2.0",
+        "id": "GHSA-3p4h-7m6x-2hcm",
+        "severity": "MEDIUM",
+        "summary": "Multer vulnerable to Denial of Service via incomplete cleanup of aborted uploads",
+        "url": "https://osv.dev/vulnerability/GHSA-3p4h-7m6x-2hcm",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-82333"
+        ],
+        "cvss": 7.5,
+        "fixed": "2.3.0",
+        "id": "GHSA-535w-7cp7-47q4",
+        "severity": "HIGH",
+        "summary": "multer vulnerable to Denial of Service via oversized array index in field names",
+        "url": "https://osv.dev/vulnerability/GHSA-535w-7cp7-47q4",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-3520"
+        ],
+        "cvss": null,
+        "fixed": "2.1.1",
+        "id": "GHSA-5528-5vmv-3xc2",
+        "severity": "HIGH",
+        "summary": "Multer Vulnerable to Denial of Service via Uncontrolled Recursion",
+        "url": "https://osv.dev/vulnerability/GHSA-5528-5vmv-3xc2",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-5079"
+        ],
+        "cvss": 7.5,
+        "fixed": "2.2.0",
+        "id": "GHSA-72gw-mp4g-v24j",
+        "severity": "HIGH",
+        "summary": "Multer vulnerable to Denial of Service via deeply nested field names",
+        "url": "https://osv.dev/vulnerability/GHSA-72gw-mp4g-v24j",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-113872"
+        ],
+        "cvss": 7.5,
+        "fixed": "2.5.0",
+        "id": "GHSA-q7qp-rjg7-q26m",
+        "severity": "HIGH",
+        "summary": "multer vulnerable to Denial of Service via a pending asynchronous fileFilter after request teardown",
+        "url": "https://osv.dev/vulnerability/GHSA-q7qp-rjg7-q26m",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-77063"
+        ],
+        "cvss": 3.7,
+        "fixed": "2.3.0",
+        "id": "GHSA-qvfw-j98x-7q72",
+        "severity": "LOW",
+        "summary": "multer vulnerable to file size limit bypass via async fileFilter race condition",
+        "url": "https://osv.dev/vulnerability/GHSA-qvfw-j98x-7q72",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-2359"
+        ],
+        "cvss": null,
+        "fixed": "2.1.0",
+        "id": "GHSA-v52c-386h-88mc",
+        "severity": "HIGH",
+        "summary": "Multer vulnerable to Denial of Service via resource exhaustion",
+        "url": "https://osv.dev/vulnerability/GHSA-v52c-386h-88mc",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-77078"
+        ],
+        "cvss": 7.5,
+        "fixed": "2.3.0",
+        "id": "GHSA-wc9g-mqfw-jrwm",
+        "severity": "HIGH",
+        "summary": "multer vulnerable to Denial of Service via crafted multipart field names",
+        "url": "https://osv.dev/vulnerability/GHSA-wc9g-mqfw-jrwm",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-3304"
+        ],
+        "cvss": null,
+        "fixed": "2.1.0",
+        "id": "GHSA-xf7r-hgr6-v32p",
+        "severity": "HIGH",
+        "summary": "Multer vulnerable to Denial of Service via incomplete cleanup",
+        "url": "https://osv.dev/vulnerability/GHSA-xf7r-hgr6-v32p",
+        "withdrawn": false
+      }
+    ],
+    "npm:mute-stream@0.0.5": [],
+    "npm:mute-stream@0.0.8": [],
+    "npm:nan@2.14.0": [],
+    "npm:nanomatch@1.2.13": [],
+    "npm:napi-build-utils@2.0.0": [],
     "npm:nconf@0.10.0": [
       {
         "aliases": [
@@ -2738,6 +3575,40 @@
         "withdrawn": false
       }
     ],
+    "npm:ncp@0.4.2": [],
+    "npm:ncp@1.0.1": [],
+    "npm:needle@2.2.4": [],
+    "npm:needle@2.3.0": [],
+    "npm:negotiator@0.6.1": [],
+    "npm:negotiator@0.6.5": [],
+    "npm:nice-try@1.0.5": [],
+    "npm:nocache@1.0.1": [],
+    "npm:node-abi@3.104.0": [],
+    "npm:node-esapi@0.0.1": [],
+    "npm:node-eta@0.1.1": [],
+    "npm:node-fetch@2.7.0": [],
+    "npm:node-gyp@3.4.0": [],
+    "npm:node-pre-gyp@0.12.0": [],
+    "npm:node-uuid@1.4.7": [],
+    "npm:node-uuid@1.4.8": [],
+    "npm:nodemon@1.19.1": [],
+    "npm:nodeunit@0.9.5": [],
+    "npm:nopt@1.0.10": [],
+    "npm:nopt@3.0.6": [],
+    "npm:nopt@4.0.1": [],
+    "npm:normalize-git-url@3.0.2": [],
+    "npm:normalize-package-data@2.3.5": [],
+    "npm:normalize-package-data@2.4.0": [],
+    "npm:normalize-path@2.0.1": [],
+    "npm:normalize-path@2.1.1": [],
+    "npm:normalize-path@3.0.0": [],
+    "npm:npm-bundled@1.0.6": [],
+    "npm:npm-cache-filename@1.0.2": [],
+    "npm:npm-install-checks@3.0.0": [],
+    "npm:npm-package-arg@4.2.0": [],
+    "npm:npm-packlist@1.4.1": [],
+    "npm:npm-registry-client@7.2.1": [],
+    "npm:npm-run-path@2.0.2": [],
     "npm:npm-user-validate@0.1.5": [
       {
         "aliases": [
@@ -2828,6 +3699,31 @@
         "withdrawn": false
       }
     ],
+    "npm:npmlog@3.1.2": [],
+    "npm:npmlog@4.0.0": [],
+    "npm:npmlog@4.1.2": [],
+    "npm:nssocket@0.6.0": [],
+    "npm:number-is-nan@1.0.0": [],
+    "npm:number-is-nan@1.0.1": [],
+    "npm:nyc@7.1.0": [],
+    "npm:oauth-sign@0.3.0": [],
+    "npm:oauth-sign@0.8.2": [],
+    "npm:oauth-sign@0.9.0": [],
+    "npm:object-assign@4.1.0": [],
+    "npm:object-assign@4.1.1": [],
+    "npm:object-copy@0.1.0": [],
+    "npm:object-inspect@1.14.0": [],
+    "npm:object-inspect@1.7.0": [],
+    "npm:object-is@1.0.2": [],
+    "npm:object-keys@1.1.1": [],
+    "npm:object-visit@1.0.1": [],
+    "npm:object.assign@4.1.0": [],
+    "npm:object.defaults@1.1.0": [],
+    "npm:object.map@1.0.1": [],
+    "npm:object.omit@2.0.0": [],
+    "npm:object.pick@1.3.0": [],
+    "npm:on-finished@2.3.0": [],
+    "npm:on-finished@2.4.2": [],
     "npm:on-headers@1.0.1": [
       {
         "aliases": [
@@ -2842,6 +3738,44 @@
         "withdrawn": false
       }
     ],
+    "npm:once@1.3.3": [],
+    "npm:once@1.4.0": [],
+    "npm:onetime@1.1.0": [],
+    "npm:only-shallow@1.2.0": [],
+    "npm:opener@1.4.2": [],
+    "npm:opener@1.5.1": [],
+    "npm:optimist@0.2.8": [],
+    "npm:optimist@0.6.0": [],
+    "npm:optimist@0.6.1": [],
+    "npm:options@0.0.6": [],
+    "npm:ora@0.2.3": [],
+    "npm:os-homedir@1.0.1": [],
+    "npm:os-homedir@1.0.2": [],
+    "npm:os-locale@1.4.0": [],
+    "npm:os-tmpdir@1.0.1": [],
+    "npm:os-tmpdir@1.0.2": [],
+    "npm:osenv@0.1.3": [],
+    "npm:osenv@0.1.5": [],
+    "npm:p-finally@1.0.0": [],
+    "npm:p-map@1.2.0": [],
+    "npm:package-json@4.0.1": [],
+    "npm:pad-stream@1.2.0": [],
+    "npm:parse-filepath@1.0.2": [],
+    "npm:parse-glob@3.0.4": [],
+    "npm:parse-json@2.2.0": [],
+    "npm:parse-passwd@1.0.0": [],
+    "npm:parseurl@1.3.2": [],
+    "npm:parseurl@1.3.3": [],
+    "npm:pascalcase@0.1.1": [],
+    "npm:path-array@1.0.1": [],
+    "npm:path-dirname@1.0.2": [],
+    "npm:path-exists@2.1.0": [],
+    "npm:path-is-absolute@1.0.0": [],
+    "npm:path-is-absolute@1.0.1": [],
+    "npm:path-is-absolute@2.0.0": [],
+    "npm:path-is-inside@1.0.2": [],
+    "npm:path-key@2.0.1": [],
+    "npm:path-key@3.1.1": [],
     "npm:path-parse@1.0.5": [
       {
         "aliases": [
@@ -2856,6 +3790,9 @@
         "withdrawn": false
       }
     ],
+    "npm:path-root-regex@0.1.2": [],
+    "npm:path-root@0.1.1": [],
+    "npm:path-to-regexp@0.1.13": [],
     "npm:path-to-regexp@0.1.7": [
       {
         "aliases": [
@@ -2878,7 +3815,7 @@
           "GHSA-37ch-88jc-xwx2"
         ],
         "cvss": 7.5,
-        "fixed": "1.9.0",
+        "fixed": "0.1.10",
         "id": "GHSA-9wv6-86v2-598j",
         "severity": "HIGH",
         "summary": "path-to-regexp outputs backtracking regular expressions",
@@ -2898,6 +3835,28 @@
         "withdrawn": false
       }
     ],
+    "npm:path-to-regexp@3.3.0": [],
+    "npm:path-type@1.1.0": [],
+    "npm:pend@1.2.0": [],
+    "npm:performance-now@2.1.0": [],
+    "npm:pify@2.3.0": [],
+    "npm:pify@3.0.0": [],
+    "npm:pinkie-promise@2.0.1": [],
+    "npm:pinkie@2.0.4": [],
+    "npm:pkg-dir@1.0.0": [],
+    "npm:pkg-up@1.0.0": [],
+    "npm:pkginfo@0.3.1": [],
+    "npm:platform@1.3.1": [],
+    "npm:posix-character-classes@0.1.1": [],
+    "npm:prebuild-install@7.1.3": [],
+    "npm:prepend-http@1.0.4": [],
+    "npm:preserve@0.2.0": [],
+    "npm:prettyjson@1.2.1": [],
+    "npm:process-nextick-args@1.0.7": [],
+    "npm:process-nextick-args@2.0.0": [],
+    "npm:prompt@0.2.14": [],
+    "npm:promzard@0.3.0": [],
+    "npm:proto-list@1.2.4": [],
     "npm:proxy-addr@2.0.4": [
       {
         "aliases": [
@@ -2912,6 +3871,18 @@
         "withdrawn": false
       }
     ],
+    "npm:proxy-addr@2.0.8": [],
+    "npm:ps-tree@0.0.3": [],
+    "npm:pseudomap@1.0.2": [],
+    "npm:psl@1.1.32": [],
+    "npm:pstree.remy@1.1.7": [],
+    "npm:pump@2.0.1": [],
+    "npm:pump@3.0.4": [],
+    "npm:pumpify@1.5.1": [],
+    "npm:punycode@1.3.2": [],
+    "npm:punycode@1.4.1": [],
+    "npm:punycode@2.1.1": [],
+    "npm:q@1.5.1": [],
     "npm:qs@0.6.6": [
       {
         "aliases": [
@@ -2954,7 +3925,7 @@
           "CVE-2022-24999"
         ],
         "cvss": 7.5,
-        "fixed": "6.10.3",
+        "fixed": "6.2.4",
         "id": "GHSA-hrpp-h998-j3pp",
         "severity": "HIGH",
         "summary": "qs vulnerable to Prototype Pollution",
@@ -3016,11 +3987,61 @@
           "CVE-2022-24999"
         ],
         "cvss": 7.5,
-        "fixed": "6.10.3",
+        "fixed": "6.2.4",
         "id": "GHSA-hrpp-h998-j3pp",
         "severity": "HIGH",
         "summary": "qs vulnerable to Prototype Pollution",
         "url": "https://osv.dev/vulnerability/GHSA-hrpp-h998-j3pp",
+        "withdrawn": false
+      }
+    ],
+    "npm:qs@6.14.4": [
+      {
+        "aliases": [
+          "CVE-2026-82417"
+        ],
+        "cvss": 5.3,
+        "fixed": "6.16.0",
+        "id": "GHSA-4mjr-xmp4-gh2g",
+        "severity": "MEDIUM",
+        "summary": "qs: Denial of Service via Attacker Controlled isBuffer",
+        "url": "https://osv.dev/vulnerability/GHSA-4mjr-xmp4-gh2g",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-110816"
+        ],
+        "cvss": 5.3,
+        "fixed": "6.16.1",
+        "id": "GHSA-6pq8-jhm2-2vcw",
+        "severity": "MEDIUM",
+        "summary": "qs : qs.stringify with arrayFormat 'comma' throws an uncaught TypeError on array elements carrying a non-callable own toString (DoS)",
+        "url": "https://osv.dev/vulnerability/GHSA-6pq8-jhm2-2vcw",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-8723"
+        ],
+        "cvss": 5.3,
+        "fixed": "6.15.2",
+        "id": "GHSA-q8mj-m7cp-5q26",
+        "severity": "MEDIUM",
+        "summary": "qs has a remotely triggerable DoS: qs.stringify crashes with TypeError on null/undefined entries in comma-format arrays when encodeValuesOnly is set",
+        "url": "https://osv.dev/vulnerability/GHSA-q8mj-m7cp-5q26",
+        "withdrawn": false
+      },
+      {
+        "aliases": [
+          "CVE-2026-82562"
+        ],
+        "cvss": 3.7,
+        "fixed": "6.16.0",
+        "id": "GHSA-x5fp-wj9c-mxmx",
+        "severity": "MEDIUM",
+        "summary": "qs array-limit bypass via bracket-key comma parsing",
+        "url": "https://osv.dev/vulnerability/GHSA-x5fp-wj9c-mxmx",
         "withdrawn": false
       }
     ],
@@ -3054,7 +4075,7 @@
           "CVE-2017-1000048"
         ],
         "cvss": 7.5,
-        "fixed": "6.0.4",
+        "fixed": "6.2.3",
         "id": "GHSA-gqgv-6jq5-jjj9",
         "severity": "HIGH",
         "summary": "Prototype Pollution Protection Bypass in qs",
@@ -3066,7 +4087,7 @@
           "CVE-2022-24999"
         ],
         "cvss": 7.5,
-        "fixed": "6.10.3",
+        "fixed": "6.2.4",
         "id": "GHSA-hrpp-h998-j3pp",
         "severity": "HIGH",
         "summary": "qs vulnerable to Prototype Pollution",
@@ -3104,7 +4125,7 @@
           "CVE-2022-24999"
         ],
         "cvss": 7.5,
-        "fixed": "6.10.3",
+        "fixed": "6.3.3",
         "id": "GHSA-hrpp-h998-j3pp",
         "severity": "HIGH",
         "summary": "qs vulnerable to Prototype Pollution",
@@ -3142,7 +4163,7 @@
           "CVE-2022-24999"
         ],
         "cvss": 7.5,
-        "fixed": "6.10.3",
+        "fixed": "6.5.3",
         "id": "GHSA-hrpp-h998-j3pp",
         "severity": "HIGH",
         "summary": "qs vulnerable to Prototype Pollution",
@@ -3150,6 +4171,9 @@
         "withdrawn": false
       }
     ],
+    "npm:querystring@0.2.0": [],
+    "npm:ramda@0.24.1": [],
+    "npm:random-bytes@1.0.0": [],
     "npm:randomatic@1.1.5": [
       {
         "aliases": [
@@ -3164,6 +4188,47 @@
         "withdrawn": false
       }
     ],
+    "npm:range-parser@1.2.0": [],
+    "npm:range-parser@1.2.1": [],
+    "npm:raw-body@1.1.7": [],
+    "npm:raw-body@2.3.3": [],
+    "npm:raw-body@2.5.3": [],
+    "npm:rc@1.2.8": [],
+    "npm:read-cmd-shim@1.0.1": [],
+    "npm:read-installed@4.0.3": [],
+    "npm:read-package-json@2.0.13": [],
+    "npm:read-package-json@2.0.4": [],
+    "npm:read-package-tree@5.1.5": [],
+    "npm:read-pkg-up@1.0.1": [],
+    "npm:read-pkg@1.1.0": [],
+    "npm:read@1.0.7": [],
+    "npm:readable-stream@1.1.14": [],
+    "npm:readable-stream@2.0.6": [],
+    "npm:readable-stream@2.1.5": [],
+    "npm:readable-stream@2.2.7": [],
+    "npm:readable-stream@2.3.6": [],
+    "npm:readable-stream@3.6.2": [],
+    "npm:readdir-scoped-modules@1.0.2": [],
+    "npm:readdirp@2.2.1": [],
+    "npm:realize-package-specifier@3.0.3": [],
+    "npm:rechoir@0.6.2": [],
+    "npm:redent@1.0.0": [],
+    "npm:referrer-policy@1.0.0": [],
+    "npm:reflect-metadata@0.2.2": [],
+    "npm:regenerator-runtime@0.9.5": [],
+    "npm:regex-cache@0.4.3": [],
+    "npm:regex-not@1.0.2": [],
+    "npm:regexp.prototype.flags@1.3.0": [],
+    "npm:registry-auth-token@3.4.0": [],
+    "npm:registry-url@3.1.0": [],
+    "npm:remove-trailing-separator@1.1.0": [],
+    "npm:repeat-element@1.1.2": [],
+    "npm:repeat-element@1.1.3": [],
+    "npm:repeat-string@1.5.4": [],
+    "npm:repeat-string@1.6.1": [],
+    "npm:repeating@1.1.3": [],
+    "npm:repeating@2.0.1": [],
+    "npm:request-progress@0.4.0": [],
     "npm:request@2.36.0": [
       {
         "aliases": [
@@ -3182,7 +4247,7 @@
           "CVE-2023-28155"
         ],
         "cvss": 6.1,
-        "fixed": "3.0.0",
+        "fixed": null,
         "id": "GHSA-p8p7-x288-28g6",
         "severity": "MEDIUM",
         "summary": "Server-Side Request Forgery in Request",
@@ -3208,7 +4273,7 @@
           "CVE-2023-28155"
         ],
         "cvss": 6.1,
-        "fixed": "3.0.0",
+        "fixed": null,
         "id": "GHSA-p8p7-x288-28g6",
         "severity": "MEDIUM",
         "summary": "Server-Side Request Forgery in Request",
@@ -3222,7 +4287,7 @@
           "CVE-2023-28155"
         ],
         "cvss": 6.1,
-        "fixed": "3.0.0",
+        "fixed": null,
         "id": "GHSA-p8p7-x288-28g6",
         "severity": "MEDIUM",
         "summary": "Server-Side Request Forgery in Request",
@@ -3236,7 +4301,7 @@
           "CVE-2023-28155"
         ],
         "cvss": 6.1,
-        "fixed": "3.0.0",
+        "fixed": null,
         "id": "GHSA-p8p7-x288-28g6",
         "severity": "MEDIUM",
         "summary": "Server-Side Request Forgery in Request",
@@ -3250,7 +4315,7 @@
           "CVE-2023-28155"
         ],
         "cvss": 6.1,
-        "fixed": "3.0.0",
+        "fixed": null,
         "id": "GHSA-p8p7-x288-28g6",
         "severity": "MEDIUM",
         "summary": "Server-Side Request Forgery in Request",
@@ -3258,13 +4323,43 @@
         "withdrawn": false
       }
     ],
+    "npm:require-directory@2.1.1": [],
+    "npm:require-main-filename@1.0.1": [],
+    "npm:require_optional@1.0.1": [],
+    "npm:resolve-dir@1.0.1": [],
+    "npm:resolve-from@2.0.0": [],
+    "npm:resolve-url@0.2.1": [],
+    "npm:resolve@1.1.7": [],
+    "npm:restore-cursor@1.0.1": [],
+    "npm:resumer@0.0.0": [],
+    "npm:ret@0.1.15": [],
+    "npm:retire@1.1.6": [],
+    "npm:retry@0.10.0": [],
+    "npm:revalidator@0.1.8": [],
+    "npm:right-align@0.1.3": [],
+    "npm:rimraf@2.5.4": [],
+    "npm:rimraf@2.6.3": [],
+    "npm:rndm@1.2.0": [],
+    "npm:rxjs@5.5.12": [],
+    "npm:rxjs@7.8.2": [],
+    "npm:safe-buffer@5.1.1": [],
+    "npm:safe-buffer@5.1.2": [],
+    "npm:safe-buffer@5.2.1": [],
+    "npm:safe-json-parse@1.0.1": [],
+    "npm:safe-regex@1.1.0": [],
+    "npm:safer-buffer@2.1.2": [],
+    "npm:sax@0.6.1": [],
+    "npm:sax@1.2.4": [],
+    "npm:secure-keys@1.0.0": [],
+    "npm:selenium-webdriver@2.53.3": [],
+    "npm:semver-diff@2.1.0": [],
     "npm:semver@5.3.0": [
       {
         "aliases": [
           "CVE-2022-25883"
         ],
         "cvss": 7.5,
-        "fixed": "7.5.2",
+        "fixed": "5.7.2",
         "id": "GHSA-c2qf-rxjj-qqgw",
         "severity": "HIGH",
         "summary": "semver vulnerable to Regular Expression Denial of Service",
@@ -3290,7 +4385,7 @@
           "CVE-2022-25883"
         ],
         "cvss": 7.5,
-        "fixed": "7.5.2",
+        "fixed": "5.7.2",
         "id": "GHSA-c2qf-rxjj-qqgw",
         "severity": "HIGH",
         "summary": "semver vulnerable to Regular Expression Denial of Service",
@@ -3316,7 +4411,7 @@
           "CVE-2022-25883"
         ],
         "cvss": 7.5,
-        "fixed": "7.5.2",
+        "fixed": "5.7.2",
         "id": "GHSA-c2qf-rxjj-qqgw",
         "severity": "HIGH",
         "summary": "semver vulnerable to Regular Expression Denial of Service",
@@ -3336,6 +4431,7 @@
         "withdrawn": false
       }
     ],
+    "npm:semver@7.8.6": [],
     "npm:send@0.16.2": [
       {
         "aliases": [
@@ -3350,6 +4446,8 @@
         "withdrawn": false
       }
     ],
+    "npm:send@0.19.2": [],
+    "npm:serve-favicon@2.5.0": [],
     "npm:serve-static@1.13.2": [
       {
         "aliases": [
@@ -3364,6 +4462,8 @@
         "withdrawn": false
       }
     ],
+    "npm:serve-static@1.16.3": [],
+    "npm:set-blocking@2.0.0": [],
     "npm:set-value@0.4.3": [
       {
         "aliases": [
@@ -3383,7 +4483,7 @@
           "CVE-2021-23440"
         ],
         "cvss": 7.3,
-        "fixed": "4.0.1",
+        "fixed": "2.0.1",
         "id": "GHSA-4jqc-8m5r-9rpr",
         "severity": "HIGH",
         "summary": "Prototype Pollution in set-value",
@@ -3410,7 +4510,7 @@
           "CVE-2021-23440"
         ],
         "cvss": 7.3,
-        "fixed": "4.0.1",
+        "fixed": "2.0.1",
         "id": "GHSA-4jqc-8m5r-9rpr",
         "severity": "HIGH",
         "summary": "Prototype Pollution in set-value",
@@ -3418,6 +4518,14 @@
         "withdrawn": false
       }
     ],
+    "npm:setprototypeof@1.0.2": [],
+    "npm:setprototypeof@1.1.0": [],
+    "npm:setprototypeof@1.2.0": [],
+    "npm:sha@2.0.1": [],
+    "npm:shebang-command@1.2.0": [],
+    "npm:shebang-command@2.0.0": [],
+    "npm:shebang-regex@1.0.0": [],
+    "npm:shebang-regex@3.0.0": [],
     "npm:shelljs@0.3.0": [
       {
         "aliases": [
@@ -3442,6 +4550,52 @@
         "withdrawn": false
       }
     ],
+    "npm:should-equal@0.8.0": [],
+    "npm:should-format@0.3.2": [],
+    "npm:should-type@0.2.0": [],
+    "npm:should@8.4.0": [],
+    "npm:shush@1.0.0": [],
+    "npm:side-channel-list@1.0.1": [],
+    "npm:side-channel-map@1.0.1": [],
+    "npm:side-channel-weakmap@1.0.2": [],
+    "npm:side-channel@1.0.2": [],
+    "npm:side-channel@1.1.1": [],
+    "npm:sigmund@1.0.1": [],
+    "npm:signal-exit@2.1.2": [],
+    "npm:signal-exit@3.0.0": [],
+    "npm:signal-exit@3.0.2": [],
+    "npm:simple-concat@1.0.1": [],
+    "npm:simple-get@4.0.1": [],
+    "npm:slash@1.0.0": [],
+    "npm:slice-ansi@0.0.4": [],
+    "npm:slide@1.1.6": [],
+    "npm:snapdragon-node@2.1.1": [],
+    "npm:snapdragon-util@3.0.1": [],
+    "npm:snapdragon@0.8.2": [],
+    "npm:sntp@0.2.4": [],
+    "npm:sntp@1.0.9": [],
+    "npm:sorted-object@2.0.1": [],
+    "npm:source-map-resolve@0.5.2": [],
+    "npm:source-map-url@0.4.0": [],
+    "npm:source-map@0.1.34": [],
+    "npm:source-map@0.4.4": [],
+    "npm:source-map@0.5.6": [],
+    "npm:source-map@0.5.7": [],
+    "npm:spawn-wrap@1.2.4": [],
+    "npm:spdx-correct@1.0.2": [],
+    "npm:spdx-correct@3.1.0": [],
+    "npm:spdx-exceptions@1.0.4": [],
+    "npm:spdx-exceptions@1.0.5": [],
+    "npm:spdx-exceptions@2.2.0": [],
+    "npm:spdx-expression-parse@1.0.2": [],
+    "npm:spdx-expression-parse@3.0.0": [],
+    "npm:spdx-license-ids@1.2.0": [],
+    "npm:spdx-license-ids@1.2.1": [],
+    "npm:spdx-license-ids@3.0.3": [],
+    "npm:split-string@3.1.0": [],
+    "npm:split2@1.1.1": [],
+    "npm:sprintf-js@1.0.3": [],
+    "npm:sprintf-js@1.1.2": [],
     "npm:sshpk@1.10.1": [
       {
         "aliases": [
@@ -3456,6 +4610,28 @@
         "withdrawn": false
       }
     ],
+    "npm:sshpk@1.16.0": [],
+    "npm:stack-trace@0.0.10": [],
+    "npm:stack-utils@0.4.0": [],
+    "npm:static-extend@0.1.2": [],
+    "npm:statuses@1.4.0": [],
+    "npm:statuses@1.5.0": [],
+    "npm:statuses@2.0.2": [],
+    "npm:stream-shift@1.0.0": [],
+    "npm:stream-to-observable@0.1.0": [],
+    "npm:streamsearch@1.1.0": [],
+    "npm:string-template@0.2.1": [],
+    "npm:string-width@1.0.1": [],
+    "npm:string-width@1.0.2": [],
+    "npm:string-width@2.1.1": [],
+    "npm:string.prototype.trimend@1.0.0": [],
+    "npm:string.prototype.trimleft@2.1.2": [],
+    "npm:string.prototype.trimright@2.1.2": [],
+    "npm:string.prototype.trimstart@1.0.0": [],
+    "npm:string_decoder@0.10.31": [],
+    "npm:string_decoder@1.0.3": [],
+    "npm:string_decoder@1.1.1": [],
+    "npm:string_decoder@1.4.0": [],
     "npm:stringstream@0.0.5": [
       {
         "aliases": [
@@ -3470,6 +4646,21 @@
         "withdrawn": false
       }
     ],
+    "npm:stringstream@0.0.6": [],
+    "npm:strip-ansi@3.0.1": [],
+    "npm:strip-ansi@4.0.0": [],
+    "npm:strip-bom@2.0.0": [],
+    "npm:strip-eof@1.0.0": [],
+    "npm:strip-indent@1.0.1": [],
+    "npm:strip-json-comments@0.1.3": [],
+    "npm:strip-json-comments@1.0.4": [],
+    "npm:strip-json-comments@2.0.1": [],
+    "npm:strtok3@10.10.0": [],
+    "npm:supports-color@1.2.0": [],
+    "npm:supports-color@2.0.0": [],
+    "npm:supports-color@3.1.2": [],
+    "npm:supports-color@5.5.0": [],
+    "npm:supports-color@7.2.0": [],
     "npm:swig@1.4.2": [
       {
         "aliases": [
@@ -3484,6 +4675,13 @@
         "withdrawn": false
       }
     ],
+    "npm:symbol-observable@1.0.1": [],
+    "npm:tap-mocha-reporter@2.0.1": [],
+    "npm:tap-parser@2.2.3": [],
+    "npm:tap@7.1.2": [],
+    "npm:tape@2.3.3": [],
+    "npm:tar-fs@2.1.6": [],
+    "npm:tar-stream@2.2.0": [],
     "npm:tar@2.2.1": [
       {
         "aliases": [
@@ -3706,7 +4904,7 @@
           "CVE-2018-20834"
         ],
         "cvss": 7.5,
-        "fixed": "4.4.2",
+        "fixed": "2.2.2",
         "id": "GHSA-j44m-qm6p-hp7m",
         "severity": "HIGH",
         "summary": "Arbitrary File Overwrite in tar",
@@ -3876,7 +5074,7 @@
           "CVE-2021-32804"
         ],
         "cvss": 8.2,
-        "fixed": "3.2.2",
+        "fixed": "4.4.14",
         "id": "GHSA-3jfq-g458-7qm9",
         "severity": "HIGH",
         "summary": "Arbitrary File Creation/Overwrite due to insufficient absolute path sanitization",
@@ -4140,7 +5338,7 @@
           "CVE-2021-32803"
         ],
         "cvss": 8.2,
-        "fixed": "3.2.3",
+        "fixed": "4.4.15",
         "id": "GHSA-r628-mhmh-qjhw",
         "severity": "HIGH",
         "summary": "Arbitrary File Creation/Overwrite via insufficient symlink protection due to directory cache poisoning",
@@ -4208,6 +5406,15 @@
         "withdrawn": false
       }
     ],
+    "npm:term-size@1.2.0": [],
+    "npm:test-exclude@1.1.0": [],
+    "npm:text-table@0.2.0": [],
+    "npm:throttleit@0.0.2": [],
+    "npm:through2@2.0.5": [],
+    "npm:through@2.3.8": [],
+    "npm:timed-out@4.0.1": [],
+    "npm:tiny-lr@1.1.1": [],
+    "npm:tmatch@2.0.1": [],
     "npm:tmp@0.0.24": [
       {
         "aliases": [
@@ -4260,6 +5467,14 @@
         "withdrawn": false
       }
     ],
+    "npm:to-fast-properties@1.0.2": [],
+    "npm:to-iso-string@0.0.2": [],
+    "npm:to-object-path@0.3.0": [],
+    "npm:to-regex-range@2.1.1": [],
+    "npm:to-regex@3.0.2": [],
+    "npm:toidentifier@1.0.1": [],
+    "npm:token-types@6.2.0": [],
+    "npm:touch@3.1.0": [],
     "npm:tough-cookie@2.2.2": [
       {
         "aliases": [
@@ -4352,6 +5567,7 @@
         "withdrawn": false
       }
     ],
+    "npm:tr46@0.0.3": [],
     "npm:trim-newlines@1.0.0": [
       {
         "aliases": [
@@ -4366,6 +5582,9 @@
         "withdrawn": false
       }
     ],
+    "npm:ts-node@10.9.2": [],
+    "npm:tslib@2.8.1": [],
+    "npm:tsscmp@1.0.5": [],
     "npm:tunnel-agent@0.4.3": [
       {
         "aliases": [],
@@ -4378,6 +5597,13 @@
         "withdrawn": false
       }
     ],
+    "npm:tunnel-agent@0.6.0": [],
+    "npm:tweetnacl@0.14.3": [],
+    "npm:tweetnacl@0.14.5": [],
+    "npm:type-is@1.6.16": [],
+    "npm:type-is@1.6.18": [],
+    "npm:typedarray@0.0.6": [],
+    "npm:typescript@5.9.3": [],
     "npm:uglify-js@2.4.24": [
       {
         "aliases": [
@@ -4392,6 +5618,16 @@
         "withdrawn": false
       }
     ],
+    "npm:uglify-js@2.7.0": [],
+    "npm:uglify-to-browserify@1.0.2": [],
+    "npm:uid-number@0.0.6": [],
+    "npm:uid-safe@2.1.4": [],
+    "npm:uid-safe@2.1.5": [],
+    "npm:uid@2.0.2": [],
+    "npm:uint8array-extras@1.6.0": [],
+    "npm:ultron@1.0.2": [],
+    "npm:umask@1.1.0": [],
+    "npm:unc-path-regex@0.1.2": [],
     "npm:undefsafe@2.0.2": [
       {
         "aliases": [
@@ -4407,6 +5643,7 @@
         "withdrawn": false
       }
     ],
+    "npm:underscore.string@3.3.5": [],
     "npm:underscore@1.8.3": [
       {
         "aliases": [
@@ -4459,6 +5696,29 @@
         "withdrawn": false
       }
     ],
+    "npm:undici-types@8.9.0": [],
+    "npm:unicode-length@1.0.3": [],
+    "npm:union-value@1.0.0": [],
+    "npm:unique-filename@1.1.0": [],
+    "npm:unique-slug@2.0.0": [],
+    "npm:unique-string@1.0.0": [],
+    "npm:universalify@0.1.2": [],
+    "npm:unpipe@1.0.0": [],
+    "npm:unset-value@1.0.0": [],
+    "npm:unzip-response@2.0.1": [],
+    "npm:upath@1.1.2": [],
+    "npm:update-notifier@2.5.0": [],
+    "npm:uri-js@4.2.2": [],
+    "npm:urix@0.1.0": [],
+    "npm:url-parse-lax@1.0.0": [],
+    "npm:url@0.11.0": [],
+    "npm:use@3.1.1": [],
+    "npm:util-deprecate@1.0.2": [],
+    "npm:util-extend@1.0.3": [],
+    "npm:utile@0.2.1": [],
+    "npm:utile@0.3.0": [],
+    "npm:utils-merge@1.0.0": [],
+    "npm:utils-merge@1.0.1": [],
     "npm:uuid@3.3.2": [
       {
         "aliases": [
@@ -4474,6 +5734,17 @@
         "withdrawn": false
       }
     ],
+    "npm:v8-compile-cache-lib@3.0.1": [],
+    "npm:v8flags@3.1.2": [],
+    "npm:validate-npm-package-license@3.0.1": [],
+    "npm:validate-npm-package-license@3.0.4": [],
+    "npm:validate-npm-package-name@2.2.2": [],
+    "npm:vary@1.1.2": [],
+    "npm:verror@1.10.0": [],
+    "npm:verror@1.3.6": [],
+    "npm:walkdir@0.0.7": [],
+    "npm:wcwidth@1.0.0": [],
+    "npm:webidl-conversions@3.0.1": [],
     "npm:websocket-driver@0.7.0": [
       {
         "aliases": [
@@ -4611,6 +5882,31 @@
         "withdrawn": false
       }
     ],
+    "npm:whatwg-url@5.0.0": [],
+    "npm:which-boxed-primitive@1.0.1": [],
+    "npm:which-collection@1.0.1": [],
+    "npm:which-module@1.0.0": [],
+    "npm:which-typed-array@1.1.1": [],
+    "npm:which@1.2.10": [],
+    "npm:which@1.2.11": [],
+    "npm:which@1.3.1": [],
+    "npm:which@2.0.2": [],
+    "npm:wide-align@1.1.0": [],
+    "npm:wide-align@1.1.3": [],
+    "npm:widest-line@2.0.1": [],
+    "npm:window-size@0.1.0": [],
+    "npm:window-size@0.1.4": [],
+    "npm:window-size@0.2.0": [],
+    "npm:winston@0.8.0": [],
+    "npm:winston@0.8.3": [],
+    "npm:wordwrap@0.0.2": [],
+    "npm:wordwrap@0.0.3": [],
+    "npm:wrap-ansi@2.0.0": [],
+    "npm:wrap-ansi@2.1.0": [],
+    "npm:wrappy@1.0.2": [],
+    "npm:write-file-atomic@1.1.4": [],
+    "npm:write-file-atomic@1.2.0": [],
+    "npm:write-file-atomic@2.4.3": [],
     "npm:ws@1.1.5": [
       {
         "aliases": [
@@ -4637,6 +5933,8 @@
         "withdrawn": false
       }
     ],
+    "npm:x-xss-protection@1.0.0": [],
+    "npm:xdg-basedir@3.0.0": [],
     "npm:xml2js@0.4.4": [
       {
         "aliases": [
@@ -4651,6 +5949,9 @@
         "withdrawn": false
       }
     ],
+    "npm:xmlbuilder@10.1.1": [],
+    "npm:xtend@4.0.1": [],
+    "npm:xtend@4.0.2": [],
     "npm:y18n@3.2.1": [
       {
         "aliases": [
@@ -4665,6 +5966,9 @@
         "withdrawn": false
       }
     ],
+    "npm:yallist@2.0.0": [],
+    "npm:yallist@2.1.2": [],
+    "npm:yallist@3.0.3": [],
     "npm:yargs-parser@2.4.1": [
       {
         "aliases": [
@@ -4672,14 +5976,22 @@
           "SNYK-JS-YARGSPARSER-560381"
         ],
         "cvss": 5.3,
-        "fixed": "13.1.2",
+        "fixed": "5.0.1",
         "id": "GHSA-p9pc-299p-vxgp",
         "severity": "MEDIUM",
         "summary": "yargs-parser Vulnerable to Prototype Pollution",
         "url": "https://osv.dev/vulnerability/GHSA-p9pc-299p-vxgp",
         "withdrawn": false
       }
-    ]
+    ],
+    "npm:yargs@3.10.0": [],
+    "npm:yargs@3.32.0": [],
+    "npm:yargs@3.5.4": [],
+    "npm:yargs@4.8.1": [],
+    "npm:yauzl@2.10.0": [],
+    "npm:yauzl@2.4.1": [],
+    "npm:yn@3.1.1": [],
+    "npm:zaproxy@0.2.0": []
   },
-  "generated_at": "2026-12-21T06:12:26+00:00"
+  "generated_at": "2026-12-21T06:33:00+00:00"
 }

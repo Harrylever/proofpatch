@@ -1,13 +1,19 @@
-"""OSV advisory lookup against a checked-in snapshot, plus a refresh path to api.osv.dev.
+"""OSV advisory lookup: a checked-in snapshot first, then a live api.osv.dev query for the rest.
 
-Scans read only the snapshot (offline, deterministic). Only ``refresh`` touches the network.
+The snapshot holds an entry for every package it was refreshed with (``[]`` = checked, no
+advisory). Packages it does not cover are looked up live at scan time unless ``OSV_OFFLINE=1``
+(tests, CI); a package that could not be looked up is reported as unchecked, never as clean.
 """
 from __future__ import annotations
 
 import json
 import math
 import os
+import re
+import threading
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,10 +23,33 @@ SNAPSHOT_PATH = Path(__file__).resolve().parent.parent / "advisories" / "osv_sna
 BATCH_URL = "https://api.osv.dev/v1/querybatch"
 VULN_URL = "https://api.osv.dev/v1/vulns/{id}"
 BATCH_SIZE = 1000
+MAX_PAGES = 20  # follow-up pages per batch for packages with more advisories than one page holds
+FETCH_WORKERS = 8
+LIVE_TTL_S = 24 * 3600
 
 
 class OsvError(RuntimeError):
     pass
+
+
+# Strict version grammars: only a plain release/pre-release number is ever sent to OSV.
+_VERSION_RE = {
+    "npm": re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+                      r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"),
+    "PyPI": re.compile(r"^(?:\d+!)?\d+(?:\.\d+)*(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?\d*)?"
+                       r"(?:[-_.]?(?:post|rev|r)[-_.]?\d*|-\d+)?(?:[-_.]?dev[-_.]?\d*)?"
+                       r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$", re.IGNORECASE),
+    "Packagist": re.compile(r"^\d+(?:\.\d+){0,3}(?:-?(?:alpha|beta|rc|patch|pl|p)[.-]?\d*)?$", re.IGNORECASE),
+}
+
+
+def valid_version(ecosystem: str, version: str) -> bool:
+    pat = _VERSION_RE.get(ecosystem)
+    return bool(pat and isinstance(version, str) and len(version) <= 64 and pat.fullmatch(version))
+
+
+def offline() -> bool:
+    return os.environ.get("OSV_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _empty() -> dict:
@@ -43,10 +72,31 @@ def load_snapshot(path: Path | None = None) -> dict:
     return data
 
 
+BANDS = ("critical", "high", "medium", "low", "unknown")
+_LABEL_BAND = {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium", "MODERATE": "medium", "LOW": "low"}
+
+
+def band(adv: dict) -> str:
+    """Severity band from the CVSS score, else from the advisory's own label, else 'unknown'."""
+    cvss = adv.get("cvss")
+    if isinstance(cvss, (int, float)) and not isinstance(cvss, bool):
+        return "critical" if cvss >= 9 else "high" if cvss >= 7 else "medium" if cvss >= 4 else "low"
+    return _LABEL_BAND.get(str(adv.get("severity") or "").upper(), "unknown")
+
+
+def rank(adv: dict) -> tuple:
+    """Sort key: severity band first, then CVSS descending, then id."""
+    cvss = adv.get("cvss")
+    score = cvss if isinstance(cvss, (int, float)) and not isinstance(cvss, bool) else -1.0
+    return (BANDS.index(band(adv)), -score, adv.get("id", ""))
+
+
+def active(advisories: list[dict]) -> list[dict]:
+    return sorted((a for a in advisories or [] if not a.get("withdrawn")), key=rank)
+
+
 def advisories_for(pkg: LockedPackage, snapshot: dict) -> list[dict]:
-    entries = snapshot.get("entries", {}).get(key(pkg.ecosystem, pkg.name, pkg.version), [])
-    active = [a for a in entries if not a.get("withdrawn")]
-    return sorted(active, key=lambda a: (-(a.get("cvss") or 0), a.get("id", "")))
+    return active(snapshot.get("entries", {}).get(key(pkg.ecosystem, pkg.name, pkg.version), []))
 
 
 def _default_fetch(url: str, body: dict | None = None) -> dict:
@@ -87,7 +137,78 @@ def cvss3_score(vector: str) -> float | None:
     return _roundup(min(1.08 * total, 10) if changed else min(total, 10))
 
 
-def _to_advisory(rec: dict) -> dict:
+# ---------------------------------------------------------------- version ranges
+def _vkey(version: str, ecosystem: str) -> tuple | None:
+    """A comparable key for an npm (semver), PyPI (PEP 440-ish) or Packagist version; None if unparseable."""
+    s = str(version).strip().lstrip("vV").split("+", 1)[0]
+    m = re.match(r"^(?:(\d+)!)?(\d+(?:\.\d+)*)(.*)$", s)
+    if not m:
+        return None
+    rel = [int(x) for x in m.group(2).split(".")]
+    while len(rel) > 1 and rel[-1] == 0:
+        rel.pop()
+    rest = m.group(3).lstrip(".-_").lower()
+    if not rest:
+        phase = 1  # a final release sorts after its pre-releases
+    elif ecosystem == "PyPI" and re.match(r"(?:post|rev|r)?\d|post|rev", rest):
+        phase = 2  # post-release
+    elif ecosystem == "PyPI" and rest.startswith("dev"):
+        phase = -1
+    else:
+        phase = 0  # pre-release (semver: anything after '-')
+    toks = tuple((0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|[a-z]+", rest))
+    return (int(m.group(1) or 0), tuple(rel), phase, toks)
+
+
+def _norm(ecosystem: str, name: str) -> str:
+    if ecosystem == "PyPI":
+        return re.sub(r"[-_.]+", "-", name).lower()
+    return name.lower() if ecosystem == "Packagist" else name
+
+
+def fixed_for(rec: dict, pkg: LockedPackage) -> str | None:
+    """The fixed version for the range that contains the installed version, from the ``affected``
+    entry for this package. Never a version at or below the installed one; None when no fix applies."""
+    cur = _vkey(pkg.version, pkg.ecosystem)
+    if cur is None:
+        return None
+    above: list[tuple] = []
+    unfixed = False
+    for aff in rec.get("affected") or []:
+        p = aff.get("package") or {}
+        if p and (p.get("ecosystem") != pkg.ecosystem
+                  or _norm(pkg.ecosystem, str(p.get("name") or "")) != _norm(pkg.ecosystem, pkg.name)):
+            continue
+        for rng in aff.get("ranges") or []:
+            if rng.get("type") not in ("SEMVER", "ECOSYSTEM"):
+                continue
+            evs = []
+            for i, ev in enumerate(rng.get("events") or []):
+                for kind in ("introduced", "fixed", "last_affected"):
+                    if kind in ev:
+                        k = _vkey(ev[kind], pkg.ecosystem)
+                        if k is not None:
+                            evs.append((k, i, kind, str(ev[kind])))
+            evs.sort(key=lambda e: (e[0], e[1]))
+            start = None
+            for k, _, kind, raw in evs:
+                if kind == "introduced":
+                    start = k if start is None else start
+                    continue
+                if kind == "fixed" and k > cur:
+                    above.append((k, raw))
+                if start is not None and start <= cur:
+                    if kind == "fixed" and cur < k:
+                        return raw
+                    if kind == "last_affected" and cur <= k:
+                        unfixed = True
+                start = None
+    if unfixed or not above:
+        return None
+    return min(above)[1]
+
+
+def _to_advisory(rec: dict, pkg: LockedPackage | None = None) -> dict:
     cvss = None
     for entry in rec.get("severity") or []:
         score = entry.get("score")
@@ -102,54 +223,127 @@ def _to_advisory(rec: dict) -> dict:
     label = str((rec.get("database_specific") or {}).get("severity") or "").upper()
     if label == "MODERATE":
         label = "MEDIUM"
-    fixed = None
-    for aff in rec.get("affected") or []:
-        for rng in aff.get("ranges") or []:
-            for ev in rng.get("events") or []:
-                if ev.get("fixed"):
-                    fixed = ev["fixed"]
-                    break
-            if fixed:
-                break
-        if fixed:
-            break
     return {
         "id": rec.get("id", ""),
         "aliases": list(rec.get("aliases") or []),
         "summary": rec.get("summary") or "",
         "severity": label,
         "cvss": cvss,
-        "fixed": fixed,
+        "fixed": fixed_for(rec, pkg) if pkg is not None else None,
         "url": f"https://osv.dev/vulnerability/{rec.get('id', '')}",
         "withdrawn": bool(rec.get("withdrawn")),
     }
 
 
+# ---------------------------------------------------------------- queries
+def _query(p: LockedPackage, page_token: str | None) -> dict:
+    q = {"package": {"ecosystem": p.ecosystem, "name": p.name}, "version": p.version}
+    if page_token:
+        q["page_token"] = page_token
+    return q
+
+
 def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]]:
+    """Advisories for every queried package key; a checked package with none maps to ``[]``.
+    Packages whose version fails the strict grammar are not queried (and so not in the result).
+    Raises OsvError on any network/HTTP/JSON failure or an answer that does not cover every query."""
     fetch = fetch or _default_fetch
     uniq: dict[str, LockedPackage] = {}
     for p in packages:
-        uniq.setdefault(key(p.ecosystem, p.name, p.version), p)
+        if valid_version(p.ecosystem, p.version):
+            uniq.setdefault(key(p.ecosystem, p.name, p.version), p)
+    hits: dict[str, list[str]] = {k: [] for k in uniq}
     items = list(uniq.items())
-    hits: dict[str, list[str]] = {}
     try:
         for i in range(0, len(items), BATCH_SIZE):
-            chunk = items[i:i + BATCH_SIZE]
-            body = {"queries": [{"package": {"ecosystem": p.ecosystem, "name": p.name},
-                                 "version": p.version} for _, p in chunk]}
-            results = (fetch(BATCH_URL, body) or {}).get("results") or []
-            for (k, _), res in zip(chunk, results):
-                ids = [v["id"] for v in (res or {}).get("vulns") or [] if v.get("id")]
-                if ids:
-                    hits[k] = list(dict.fromkeys(ids))
-        records: dict[str, dict] = {}
-        for vid in dict.fromkeys(v for ids in hits.values() for v in ids):
-            records[vid] = _to_advisory(fetch(VULN_URL.format(id=vid), None))
+            pending = [(k, p, None) for k, p in items[i:i + BATCH_SIZE]]
+            for _page in range(MAX_PAGES):
+                body = {"queries": [_query(p, tok) for _, p, tok in pending]}
+                results = (fetch(BATCH_URL, body) or {}).get("results")
+                if not isinstance(results, list) or len(results) != len(pending):
+                    got = len(results) if isinstance(results, list) else 0
+                    raise OsvError(f"OSV answered {got} results for {len(pending)} queries")
+                nxt = []
+                for (k, p, _), res in zip(pending, results):
+                    res = res or {}
+                    for v in res.get("vulns") or []:
+                        if v.get("id") and v["id"] not in hits[k]:
+                            hits[k].append(v["id"])
+                    if res.get("next_page_token"):
+                        nxt.append((k, p, res["next_page_token"]))
+                pending = nxt
+                if not pending:
+                    break
+            else:
+                raise OsvError(f"OSV results still paginated after {MAX_PAGES} pages")
+        ids = list(dict.fromkeys(v for vs in hits.values() for v in vs))
+        with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+            recs = dict(zip(ids, pool.map(lambda vid: fetch(VULN_URL.format(id=vid), None), ids)))
+        for vid, rec in recs.items():
+            if not isinstance(rec, dict):
+                raise OsvError(f"OSV returned no record for {vid}")
     except OsvError:
         raise
     except Exception as exc:  # network, HTTP, JSON
-        raise OsvError(f"OSV query failed: {exc}") from exc
-    return {k: [records[v] for v in ids] for k, ids in hits.items()}
+        raise OsvError(f"OSV query failed: {type(exc).__name__}: {exc}"[:300]) from exc
+    return {k: [_to_advisory(recs[v], uniq[k]) for v in vs] for k, vs in hits.items()}
+
+
+_live_cache: dict[str, tuple[float, list[dict]]] = {}
+_live_lock = threading.Lock()
+
+
+def lookup(packages: list[LockedPackage], snapshot: dict, fetch=None) -> tuple[dict[str, list[dict]], dict]:
+    """Advisory data per package key: the snapshot first, then a live OSV query for the rest.
+
+    Returns (entries, info). A key is in ``entries`` only if it was actually checked (``[]`` =
+    checked, no advisory). Live lookup is skipped when ``OSV_OFFLINE=1`` and no ``fetch`` is
+    injected; a live failure is recorded in ``info['live_error']`` and never raised. Real network
+    answers are cached in-process for a day (the worker serves many runs)."""
+    snap = snapshot.get("entries", {}) if isinstance(snapshot, dict) else {}
+    found: dict[str, list[dict]] = {}
+    missing: list[LockedPackage] = []
+    info = {"from_snapshot": 0, "live_checked": 0, "live_error": "", "invalid_versions": 0, "offline": False}
+    for p in packages:
+        k = key(p.ecosystem, p.name, p.version)
+        if k in found:
+            continue
+        if k in snap:
+            found[k] = snap[k]
+            info["from_snapshot"] += 1
+        elif not valid_version(p.ecosystem, p.version):
+            info["invalid_versions"] += 1
+        else:
+            missing.append(p)
+    if not missing:
+        return found, info
+    if fetch is None and offline():
+        info["offline"] = True
+        return found, info
+    now = time.time()
+    todo: list[LockedPackage] = []
+    with _live_lock:
+        for p in missing:
+            k = key(p.ecosystem, p.name, p.version)
+            hit = _live_cache.get(k) if fetch is None else None
+            if hit and now - hit[0] < LIVE_TTL_S:
+                found[k] = hit[1]
+                info["live_checked"] += 1
+            else:
+                todo.append(p)
+    if todo:
+        try:
+            got = query_osv(todo, fetch=fetch)
+        except OsvError as exc:
+            info["live_error"] = str(exc)[:300]
+        else:
+            if fetch is None:
+                with _live_lock:
+                    for k, advs in got.items():
+                        _live_cache[k] = (now, advs)
+            found.update(got)
+            info["live_checked"] += len(got)
+    return found, info
 
 
 def refresh(packages: list[LockedPackage], snapshot_path: Path, fetch=None) -> dict:

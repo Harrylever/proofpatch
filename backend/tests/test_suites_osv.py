@@ -44,12 +44,15 @@ def fake_fetch(calls):
     def fetch(url, body=None):
         calls.append((url, body))
         if url.endswith("/v1/querybatch"):
-            return {"results": [{"vulns": [{"id": "GHSA-a"}, {"id": "GHSA-w"}]}, {}, {"vulns": [{"id": "GHSA-a"}]}]}
+            canned = {"lodash@4.17.20": {"vulns": [{"id": "GHSA-a"}, {"id": "GHSA-w"}]},
+                      "lodash@4.17.19": {"vulns": [{"id": "GHSA-a"}]}}
+            return {"results": [canned.get(f"{q['package']['name']}@{q['version']}", {}) for q in body["queries"]]}
         if url.endswith("GHSA-a"):
             return {"id": "GHSA-a", "aliases": ["CVE-1"], "summary": "s",
                     "severity": [{"type": "CVSS_V3", "score": "7.4"}],
                     "database_specific": {"severity": "HIGH"},
-                    "affected": [{"ranges": [{"events": [{"introduced": "0"}, {"fixed": "4.17.21"}]}]}]}
+                    "affected": [{"package": {"ecosystem": "npm", "name": "lodash"},
+                                  "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "4.17.21"}]}]}]}
         return {"id": "GHSA-w", "withdrawn": "2024-01-01T00:00:00Z", "summary": "w"}
     return fetch
 
@@ -66,7 +69,7 @@ def test_query_osv_maps_records():
     assert first["GHSA-a"]["withdrawn"] is False
     assert first["GHSA-a"]["aliases"] == ["CVE-1"]
     assert first["GHSA-w"]["withdrawn"] is True
-    assert "other" not in str(out.keys())
+    assert out["npm:other@1.0.0"] == []  # checked and clean is recorded, not dropped
     assert [a["id"] for a in out["npm:lodash@4.17.19"]] == ["GHSA-a"]
 
 
@@ -77,12 +80,149 @@ def test_query_osv_network_error():
         osv.query_osv([pkg()], fetch=boom)
 
 
+def test_query_osv_result_count_mismatch_raises():
+    def short(url, body=None):
+        return {"results": [{}]}  # two queries, one answer: never zip-truncate silently
+    with pytest.raises(osv.OsvError, match="1 results for 2 queries"):
+        osv.query_osv([pkg(), pkg("other", "1.0.0")], fetch=short)
+    with pytest.raises(osv.OsvError):
+        osv.query_osv([pkg()], fetch=lambda url, body=None: {})
+
+
+def test_query_osv_follows_next_page_token():
+    bodies = []
+
+    def paged(url, body=None):
+        if url.endswith("/v1/querybatch"):
+            bodies.append(body)
+            q = body["queries"]
+            if len(bodies) == 1:
+                return {"results": [{"vulns": [{"id": "GHSA-1"}], "next_page_token": "T"}, {}]}
+            assert q == [{"package": {"ecosystem": "npm", "name": "lodash"}, "version": "4.17.20",
+                          "page_token": "T"}]
+            return {"results": [{"vulns": [{"id": "GHSA-2"}]}]}
+        return {"id": url.rsplit("/", 1)[1]}
+    out = osv.query_osv([pkg(), pkg("other", "1.0.0")], fetch=paged)
+    assert [a["id"] for a in out["npm:lodash@4.17.20"]] == ["GHSA-1", "GHSA-2"]
+    assert out["npm:other@1.0.0"] == [] and len(bodies) == 2
+
+
+def test_query_osv_endless_pagination_raises(monkeypatch):
+    monkeypatch.setattr(osv, "MAX_PAGES", 3)
+
+    def forever(url, body=None):
+        return {"results": [{"vulns": [], "next_page_token": "again"}]}
+    with pytest.raises(osv.OsvError, match="paginated"):
+        osv.query_osv([pkg()], fetch=forever)
+
+
+def test_query_osv_skips_invalid_versions():
+    calls = []
+    out = osv.query_osv([pkg("x", "1.2.3 || >=2"), pkg("y", "file:../y"), pkg("z", "1.2.3\n")],
+                        fetch=fake_fetch(calls))
+    assert out == {} and calls == []
+
+
+def test_valid_version_is_strict():
+    ok = [("npm", "1.2.3"), ("npm", "1.0.0-beta.1"), ("npm", "1.0.0+build.5"), ("PyPI", "2.0.1rc1"),
+          ("PyPI", "1.0.post1"), ("PyPI", "2!1.0"), ("Packagist", "5.4.1"), ("Packagist", "1.0.0-beta2")]
+    bad = [("npm", "1.2"), ("npm", "1.2.3 || 2"), ("npm", "1.2.3/../x"), ("npm", "1.2.3\n"), ("npm", ""),
+           ("PyPI", "1.0; rm -rf"), ("Packagist", "dev-main"), ("Cargo", "1.0.0"), ("npm", "1." + "1" * 80 + ".0")]
+    assert all(osv.valid_version(e, v) for e, v in ok)
+    assert not any(osv.valid_version(e, v) for e, v in bad)
+
+
+DEBUG_REC = {"id": "GHSA-gxpj-cx7g-858c", "affected": [
+    {"package": {"ecosystem": "npm", "name": "other-pkg"},
+     "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "0.0.1"}]}]},
+    {"package": {"ecosystem": "npm", "name": "debug"},
+     "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "2.6.9"}, {"introduced": "3.0.0"},
+                                              {"fixed": "3.1.0"}, {"introduced": "4.0.0"}, {"fixed": "4.3.1"}]}]}]}
+
+
+def test_fixed_is_from_the_range_containing_the_installed_version():
+    def fixed(v):
+        return osv.fixed_for(DEBUG_REC, pkg("debug", v))
+    assert fixed("4.1.1") == "4.3.1"  # the first fixed event (2.6.9) would be a downgrade
+    assert fixed("2.0.0") == "2.6.9"
+    assert fixed("3.0.5") == "3.1.0"
+    assert fixed("4.3.1-beta.1") == "4.3.1"
+    assert fixed("9.0.0") is None  # never a version at or below the installed one
+    assert osv._to_advisory(DEBUG_REC, pkg("debug", "4.1.1"))["fixed"] == "4.3.1"
+
+
+def test_fixed_matches_package_and_ecosystem_and_handles_last_affected():
+    rec = {"affected": [{"package": {"ecosystem": "PyPI", "name": "Django_Thing"},
+                         "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}, {"fixed": "1.0.post2"}]}]},
+                        {"package": {"ecosystem": "npm", "name": "django-thing"},
+                         "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "9.9.9"}]}]}]}
+    assert osv.fixed_for(rec, pkg("django-thing", "1.0", "PyPI")) == "1.0.post2"
+    # no range contains it: the smallest fix above the installed version, from this package only (never 9.9.9)
+    assert osv.fixed_for(rec, pkg("django-thing", "1.0rc1", "PyPI")) == "1.0.post2"
+    assert osv.fixed_for(rec, pkg("django-thing", "2.0", "PyPI")) is None
+    last = {"affected": [{"package": {"ecosystem": "npm", "name": "q"},
+                          "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.0.0"},
+                                                                    {"introduced": "2.0.0"}, {"last_affected": "2.5.0"}]}]}]}
+    assert osv.fixed_for(last, pkg("q", "2.3.0")) is None
+    assert osv.fixed_for(last, pkg("q", "0.5.0")) == "1.0.0"
+    git = {"affected": [{"package": {"ecosystem": "npm", "name": "q"},
+                         "ranges": [{"type": "GIT", "events": [{"introduced": "0"}, {"fixed": "abc"}]}]}]}
+    assert osv.fixed_for(git, pkg("q", "1.0.0")) is None
+
+
+def test_band_falls_back_to_label_and_rank_orders_by_band_then_cvss():
+    assert osv.band({"cvss": None, "severity": "CRITICAL"}) == "critical"
+    assert osv.band({"cvss": None, "severity": "MODERATE"}) == "medium"
+    assert osv.band({"cvss": 7.5, "severity": "LOW"}) == "high"
+    assert osv.band({"cvss": None, "severity": ""}) == "unknown"
+    advs = [{"id": "M", "cvss": 5.0}, {"id": "Cl", "cvss": None, "severity": "CRITICAL"},
+            {"id": "U", "cvss": None}, {"id": "C", "cvss": 9.1}, {"id": "H", "cvss": None, "severity": "HIGH"}]
+    assert [a["id"] for a in osv.active(advs)] == ["C", "Cl", "H", "M", "U"]
+
+
+def test_lookup_snapshot_then_offline_marks_unchecked():
+    snap = osv.load_snapshot(FIX)
+    entries, info = osv.lookup([pkg(), pkg("express", "4.18.2"), pkg("bad", "1.2")], snap)
+    assert set(entries) == {"npm:lodash@4.17.20"}
+    assert info["offline"] is True and info["invalid_versions"] == 1 and info["live_checked"] == 0
+
+
+def test_lookup_live_for_packages_missing_from_snapshot():
+    calls = []
+    snap = osv.load_snapshot(FIX)
+    entries, info = osv.lookup([pkg(), pkg("lodash", "4.17.19"), pkg("other", "1.0.0")], snap,
+                               fetch=fake_fetch(calls))
+    assert [q["package"]["name"] + "@" + q["version"] for q in calls[0][1]["queries"]] == \
+        ["lodash@4.17.19", "other@1.0.0"]  # the snapshot hit is not re-queried
+    assert entries["npm:other@1.0.0"] == [] and entries["npm:lodash@4.17.19"][0]["id"] == "GHSA-a"
+    assert info["live_checked"] == 2 and info["from_snapshot"] == 1 and not info["live_error"]
+
+
+def test_lookup_live_failure_is_recorded_not_raised():
+    def boom(url, body=None):
+        raise OSError("ssl eof")
+    entries, info = osv.lookup([pkg("other", "1.0.0")], {"entries": {}}, fetch=boom)
+    assert entries == {} and "ssl eof" in info["live_error"]
+
+
+def test_lookup_caches_real_network_answers(monkeypatch):
+    calls = []
+    monkeypatch.delenv("OSV_OFFLINE", raising=False)
+    monkeypatch.setattr(osv, "_default_fetch", fake_fetch(calls))
+    monkeypatch.setattr(osv, "_live_cache", {})
+    for _ in range(2):
+        entries, info = osv.lookup([pkg("other", "1.0.0")], {"entries": {}})
+        assert entries == {"npm:other@1.0.0": []} and info["live_checked"] == 1
+    assert len(calls) == 1
+
+
 def test_refresh_merges(tmp_path):
     path = tmp_path / "snap.json"
     path.write_text(FIX.read_text())
-    snap = osv.refresh([pkg("lodash", "4.17.19")], path, fetch=fake_fetch([]))
+    snap = osv.refresh([pkg("lodash", "4.17.19"), pkg("clean", "1.0.0")], path, fetch=fake_fetch([]))
     assert "npm:lodash@4.17.20" in snap["entries"]
     assert "npm:lodash@4.17.19" in snap["entries"]
+    assert snap["entries"]["npm:clean@1.0.0"] == []
     assert snap["generated_at"]
     assert json.loads(path.read_text()) == snap
 

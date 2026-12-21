@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Refresh the checked-in OSV snapshot for the lockfiles in a repo: refresh_advisories.py <repo-dir>."""
+"""Refresh the checked-in OSV snapshot for the lockfiles in a repo: refresh_advisories.py <repo-dir>.
+
+Every queried package gets an entry (``[]`` = checked, no advisory), so a scan can tell "clean" from
+"never checked". Packages the snapshot lacks are looked up live at scan time unless OSV_OFFLINE=1."""
 import sys
 from pathlib import Path
 
@@ -22,8 +25,9 @@ def main() -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     n = sum(1 for p in packages if osv.advisories_for(p, snap))
+    clean = sum(1 for v in snap["entries"].values() if v == [])
     print(f"checked {len(packages)} packages; {n} with active advisories; "
-          f"{len(snap['entries'])} snapshot entries")
+          f"{len(snap['entries'])} snapshot entries ({clean} clean)")
     return 0
 
 
