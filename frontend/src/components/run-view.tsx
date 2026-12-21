@@ -313,11 +313,11 @@ export function RunReceipt({
         <h2 className="m-0 text-[15px] font-medium font-semibold">Proof receipt</h2>
         <span className="text-xs text-quiet">not signed yet</span>
       </div>
-      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 px-5 py-4 font-mono text-xs leading-5">
+      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 px-5 py-4 font-mono text-xs leading-5">
         {rows.map(([k, v, tone]) => (
           <div key={k} className="contents">
             <dt className="text-quiet">{k}</dt>
-            <dd className={cn("m-0 text-right break-words", tone)}>{v}</dd>
+            <dd className={cn("m-0 min-w-0 text-right break-words wrap-anywhere", tone)}>{v}</dd>
           </div>
         ))}
       </dl>
@@ -329,25 +329,6 @@ export function RunReceipt({
 }
 
 /* ── Guard this exploit (proposed) ────────────────────────── */
-
-export function GuardCard() {
-  return (
-    <section aria-label="PR Guard" className="bg-card p-5 shadow-card">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <div className="text-[15px] font-semibold">Guard this exploit</div>
-          <div className="mt-1 text-[13px] text-quiet">Re-fire it on every pull request</div>
-        </div>
-        <span className="flex items-center gap-2 text-xs text-quiet">
-          Not live yet
-          <span aria-hidden className="relative inline-block h-6 w-11 bg-muted opacity-60">
-            <span className="absolute top-[3px] left-[3px] size-[18px] bg-quiet" />
-          </span>
-        </span>
-      </div>
-    </section>
-  );
-}
 
 /* ── Model calls ──────────────────────────────────────────── */
 

@@ -45,6 +45,8 @@ jobs:
       RUNS_PER_HOUR: ${{ vars.RUNS_PER_HOUR || '5' }}
       FULL_RUNS_PER_HOUR: ${{ vars.FULL_RUNS_PER_HOUR || '2' }}
       FULL_RUNS_PER_DAY: ${{ vars.FULL_RUNS_PER_DAY || '30' }}
+      GUARD_CHECKS_PER_HOUR: ${{ vars.GUARD_CHECKS_PER_HOUR || '6' }}
+      GUARD_CHECKS_PER_DAY: ${{ vars.GUARD_CHECKS_PER_DAY || '40' }}
     steps:
       - name: Check the Railway token and the run limit
         run: |
@@ -53,7 +55,7 @@ jobs:
             exit 1
           fi
           # Validate before the worker is drained: an invalid value must not leave it refusing runs
-          for name in RUNS_PER_HOUR FULL_RUNS_PER_HOUR FULL_RUNS_PER_DAY; do
+          for name in RUNS_PER_HOUR FULL_RUNS_PER_HOUR FULL_RUNS_PER_DAY GUARD_CHECKS_PER_HOUR GUARD_CHECKS_PER_DAY; do
             eval "value=\$$name"
             case "$value" in ''|*[!0-9]*)
               echo "::error::the $name repository variable must be a whole number"; exit 1 ;; esac
@@ -92,21 +94,63 @@ jobs:
               echo "worker is not answering; deploying anyway"
               break
             fi
-            case "$health" in
-              *'"busy":null'*|*'"busy":false'*|*'"busy":""'*)
-                echo "worker is idle"
-                break ;;
-            esac
-            busy=$(printf '%s' "$health" | sed -n 's/.*"busy":"\([^"]*\)".*/\1/p')
+            # idle means no visitor run AND no PR Guard check (a check runs on its own lane)
+            busy=$(printf '%s' "$health" | python3 -c 'import json,sys; h=json.load(sys.stdin); print("" if not h.get("busy") and not h.get("guard_busy") else (h.get("busy") or "guard"))' 2>/dev/null || echo unknown)
+            if [ -z "$busy" ]; then
+              echo "worker is idle"
+              break
+            fi
             if [ "$waited" -ge "$cap" ]; then
               railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
                 --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- 'rm -f /root/.draining' || true
-              echo "::error::a visitor run ($busy) is still in progress after ${cap}s. The worker is taking runs again; re-run Deploy worker once the link is quiet."
+              echo "::error::work ($busy) is still in progress after ${cap}s. The worker is taking runs again; re-run Deploy worker once the link is quiet."
               exit 1
             fi
-            echo "run ${busy:-unknown} is in progress; waiting (${waited}/${cap}s)"
+            echo "run/check ${busy} is in progress; waiting (${waited}/${cap}s)"
             sleep 15; waited=$((waited + 15))
           done
+
+      - name: Write PR Guard settings to the worker sandbox
+        id: guard
+        env:
+          GUARD_APP_KEY: ${{ secrets.GUARD_APP_PRIVATE_KEY }}
+          GUARD_WEBHOOK_SECRET: ${{ secrets.GUARD_WEBHOOK_SECRET }}
+          GUARD_APP_ID: ${{ vars.GUARD_APP_ID || '6327833' }}
+        run: |
+          # PR Guard is on when the App private key, the webhook secret, the App id and the
+          # guard-db database URL are all present. The database URL is read from Railway here and
+          # written straight to the sandbox (mode 600): it is never stored in GitHub.
+          # Secrets absent = PR Guard deliberately off: remove the files. Secrets present but the
+          # database lookup fails = a deployment error: stop here and keep the working files.
+          if [ -z "$GUARD_APP_KEY" ] || [ -z "$GUARD_WEBHOOK_SECRET" ]; then
+            echo "PR Guard stays off: add the GUARD_APP_PRIVATE_KEY and GUARD_WEBHOOK_SECRET repository secrets."
+            echo "expected=false" >> "$GITHUB_OUTPUT"
+            CMD='rm -f /root/github_app.pem /root/.github_webhook_secret /root/.github_app_id /root/.database_url'
+          else
+            if ! OUT=$(railway variable list --project "$PROJECT" --environment "$ENVIRONMENT" --service guard-db --json 2>/dev/null); then
+              echo "::error::PR Guard secrets are set but the guard-db variables could not be read from Railway; keeping the worker's existing Guard files. Check that the guard-db service exists (railway config apply)."
+              exit 1
+            fi
+            DB_URL=$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("DATABASE_URL","") if isinstance(d,dict) else "")')
+            if [ -z "$DB_URL" ]; then
+              echo "::error::the guard-db service has no DATABASE_URL; keeping the worker's existing Guard files."
+              exit 1
+            fi
+            echo "PR Guard: settings present, writing them to the worker sandbox"
+            echo "expected=true" >> "$GITHUB_OUTPUT"
+            KEY_B64=$(printf '%s' "$GUARD_APP_KEY" | base64 -w0)
+            SECRET_B64=$(printf '%s' "$GUARD_WEBHOOK_SECRET" | base64 -w0)
+            DB_B64=$(printf '%s' "$DB_URL" | base64 -w0)
+            CMD="umask 077
+          printf '%s' '$KEY_B64' | base64 -d > /root/github_app.pem
+          printf '%s' '$SECRET_B64' | base64 -d > /root/.github_webhook_secret
+          printf '%s' '$GUARD_APP_ID' > /root/.github_app_id
+          printf '%s' '$DB_B64' | base64 -d > /root/.database_url
+          chmod 600 /root/github_app.pem /root/.github_webhook_secret /root/.github_app_id /root/.database_url
+          test -s /root/github_app.pem && echo 'PR Guard settings written'"
+          fi
+          railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+            --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- "$CMD"
 
       - name: Pull, prepare targets and restart the worker in its sandbox
         run: |
@@ -128,7 +172,7 @@ jobs:
           bash scripts/worker_update.sh'
           # Substitute the limits on the runner (validated before the drain): inside the sandbox the
           # variables are unset, so a remote ${FULL_RUNS_PER_HOUR:-2} would silently fall back to 2.
-          CMD="export RUNS_PER_HOUR=$RUNS_PER_HOUR FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR FULL_RUNS_PER_DAY=$FULL_RUNS_PER_DAY; $CMD"
+          CMD="export RUNS_PER_HOUR=$RUNS_PER_HOUR FULL_RUNS_PER_HOUR=$FULL_RUNS_PER_HOUR FULL_RUNS_PER_DAY=$FULL_RUNS_PER_DAY GUARD_CHECKS_PER_HOUR=$GUARD_CHECKS_PER_HOUR GUARD_CHECKS_PER_DAY=$GUARD_CHECKS_PER_DAY; $CMD"
           for attempt in 1 2 3; do  # a run that keeps the worker busy gets more than one try
             if railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
                  --id "$RAILWAY_SANDBOX_ID" --timeout 1800 -- "$CMD"; then
@@ -149,16 +193,22 @@ jobs:
             --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- 'rm -f /root/.draining' || true
 
       - name: Check the worker health
+        env:
+          GUARD_EXPECTED: ${{ steps.guard.outputs.expected }}
         run: |
           curl -fsS --max-time 30 "$WORKER_URL/health" | tee /tmp/health.json
           echo
           python3 - <<'PY'
-          import json, sys
+          import json, os, sys
           h = json.load(open("/tmp/health.json"))
           urls = [t["url"] for t in (h.get("full_sources") or [])]
           missing = [name for name in ("vuln-express", "vuln-nest", "vuln-fastapi", "vuln-flask",
                                        "vuln-next", "vuln-django", "vuln-laravel", "NodeGoat")
                      if not any(u.endswith(name) or (name == "NodeGoat" and u.endswith("NodeGoat")) for u in urls)]
+          guard_expected = os.environ.get("GUARD_EXPECTED") == "true"
+          if guard_expected and not h.get("guard"):
+              print("worker healthy but PR Guard is off although its secrets and database are configured")
+              sys.exit(1)
           if not (h.get("ok") and h.get("public") and h.get("sandbox")) or missing:
               print(f"worker not healthy: ok={h.get('ok')} public={h.get('public')} sandbox={h.get('sandbox')} "
                     f"missing={missing} full_sources={urls}")
