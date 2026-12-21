@@ -464,13 +464,13 @@
 
 /* ── The Seam: hero seam glow ───────────────────────────── */
 
-.seam-sweep {
-  animation: seam-glow 4.5s ease-in-out infinite;
+.seam-crack {
+  animation: seam-glow 6s ease-in-out infinite;
 }
 @keyframes seam-glow {
-  0%, 100% { opacity: 0.35; }
+  0%, 100% { opacity: 0.55; }
   50% { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .seam-sweep { animation: none; opacity: 0.8; }
+  .seam-crack { animation: none; opacity: 0.85; }
 }

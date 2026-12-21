@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from
 import { ClosingCta } from "@/components/closing";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
-import { Benchmarks, Comparison, LabLive, Platform, Pricing, ProofStrip, SeamHero } from "@/components/landing";
+import { Benchmarks, Comparison, LabLive, Platform, Pricing, ProofStrip, SeamBand, SeamHero } from "@/components/landing";
 import { Mark } from "@/components/logo";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
@@ -126,51 +126,51 @@ export function Home() {
     <div className="relative overflow-clip">
       {!runId ? (
         <>
-          <header className="mx-auto flex w-full max-w-[1240px] flex-wrap items-center justify-between gap-6 px-4 py-5 sm:px-8">
+          {/* The header sits on the dark hero: light ink, no fill. */}
+          <header className="absolute inset-x-0 top-0 z-20 mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-6 px-5 py-6 text-[#fbfaf9] sm:px-8">
             <button
               type="button"
               onClick={() => open(null)}
-              className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.03em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.03em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fbfaf9]/60"
             >
               <Mark className="size-5" />
               proofpatch
             </button>
-            <nav aria-label="Primary" className="hidden flex-wrap gap-7 text-sm lg:flex">
-              <a href="#how" className="transition-colors hover:text-signal">How it works</a>
-              <a href="#platform" className="transition-colors hover:text-signal">Platform</a>
-              <a href="#ledger" className="transition-colors hover:text-signal">Proof ledger</a>
-              <a href="#bench" className="transition-colors hover:text-signal">Benchmarks</a>
-              <a href="#pricing" className="transition-colors hover:text-signal">Pricing</a>
-              <a href={`${REPO_URL}#readme`} target="_blank" rel="noreferrer" className="transition-colors hover:text-signal">Docs</a>
+            <nav aria-label="Primary" className="hidden flex-wrap gap-8 text-[15px] text-[#fbfaf9]/75 lg:flex">
+              <a href="#how" className="transition-colors hover:text-[#fbfaf9]">How it works</a>
+              <a href="#platform" className="transition-colors hover:text-[#fbfaf9]">Platform</a>
+              <a href="#ledger" className="transition-colors hover:text-[#fbfaf9]">Ledger</a>
+              <a href="#bench" className="transition-colors hover:text-[#fbfaf9]">Benchmarks</a>
+              <a href="#pricing" className="transition-colors hover:text-[#fbfaf9]">Pricing</a>
+              <a href={`${REPO_URL}#readme`} target="_blank" rel="noreferrer" className="transition-colors hover:text-[#fbfaf9]">Docs</a>
             </nav>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-4">
               <ThemeToggle />
-              {/* Short label so it never pushes the nav onto a second row; the full sentence is the tooltip. */}
               <p
-                className="flex items-center gap-2 text-right font-mono text-[11.5px] whitespace-nowrap text-quiet"
+                className="hidden items-center gap-2 text-right font-mono text-[11.5px] whitespace-nowrap text-[#fbfaf9]/60 sm:flex"
                 aria-live="polite"
                 title={status.full || undefined}
               >
                 <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
-                <span aria-hidden className="sm:hidden">{status.short.split(" · ")[0]}</span>
-                <span aria-hidden className="hidden sm:inline">{status.short}</span>
                 <span className="sr-only">{status.full}</span>
+                {status.short.split(" · ")[0]}
               </p>
               <a
                 href="#run"
-                className="hidden h-10 items-center gap-2 bg-ink px-5 text-xs font-semibold tracking-[0.1em] text-paper uppercase sm:inline-flex"
+                className="hidden h-10 items-center border border-[#fbfaf9]/35 px-5 text-[15px] text-[#fbfaf9] transition-colors hover:bg-[#fbfaf9] hover:text-ink sm:inline-flex"
               >
-                Run a proof <span aria-hidden className="font-mono font-normal">↗</span>
+                Run a proof
               </a>
             </div>
           </header>
 
           <main>
             <SeamHero health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
+            <SeamBand />
             <ProofStrip />
             <LabLive />
             <Comparison />
-            <div className="mx-auto w-full max-w-[1240px] px-5 pt-20 sm:px-8 sm:pt-28">
+            <div className="mx-auto w-full max-w-[1120px] px-5 sm:px-8">
               {/* PathFunnel strands stay: not in the artifact, and a downgrade to lose (docs/PARITY.md D5). */}
               <PathFunnel />
             </div>
@@ -182,7 +182,7 @@ export function Home() {
                 <TrustNote health={health} offline={workerDown} />
               </div>
             </Reveal>
-            <div className="mx-auto w-full max-w-[1240px] px-5 pb-12 sm:px-8">
+            <div className="mx-auto w-full max-w-[1120px] px-5 pb-12 sm:px-8">
               <Reveal delay={120}>
                 <Gallery onOpen={open} />
               </Reveal>
