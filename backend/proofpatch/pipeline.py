@@ -57,7 +57,10 @@ def _app_of(route_file: str) -> str | None:
 
 
 def _benchmark_markdown(bm: dict) -> str:
-    rows = "\n".join(f"| {f['title']} | `{f['route']}` | {f['status']} |" for f in bm["in_scope"])
+    def route(f: dict) -> str:  # a dependency flaw has no route
+        return f"`{f['route']}`" if f.get("route") else "—"
+
+    rows = "\n".join(f"| {f['title']} | {route(f)} | {f['status']} |" for f in bm["in_scope"])
     out_rows = "\n".join(f"- {f['title']}: {f['reason']}" for f in bm["out_of_scope"])
     return (f"\n\n## Benchmark: {bm['benchmark']}\n\n{bm['summary']}.\n\n"
             f"| Documented flaw | Route | Result |\n|---|---|---|\n{rows}\n\n"

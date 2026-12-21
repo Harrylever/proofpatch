@@ -46,7 +46,13 @@ def test_missing_unlisted_or_unconfirmed_advisory_is_missed():
     assert score({"findings": []}, BENCH)["in_scope"][0]["status"] == "missed"
 
 
-def test_nodegoat_has_dep_flaw_in_scope_with_packages():
+def test_nodegoat_dep_flaw_is_the_tutorials_marked_not_the_scanners_own_output():
+    # NodeGoat's A9 tutorial names exactly one vulnerable component (Marked); the manifest must not
+    # list what the scanner itself flagged, or the flaw could never be missed
     flaw = next(f for f in NODEGOAT["in_scope"] if f["id"] == "vuln-deps")
-    assert flaw["kind"] == "dep_cve" and flaw["route"] is None and flaw["packages"]
+    assert flaw["kind"] == "dep_cve" and flaw["route"] is None and flaw["packages"] == ["marked"]
+    hit = score({"findings": [], "suite_findings": [_adv("marked")]})
+    assert {f["id"]: f["status"] for f in hit["in_scope"]}["vuln-deps"] == "confirmed (advisory match)"
+    other = score({"findings": [], "suite_findings": [_adv("lodash"), _adv("debug")]})
+    assert {f["id"]: f["status"] for f in other["in_scope"]}["vuln-deps"] == "missed"
     assert all(f["title"] != "Using components with known vulnerabilities" for f in NODEGOAT["out_of_scope"])

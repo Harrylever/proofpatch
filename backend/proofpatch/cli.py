@@ -139,7 +139,7 @@ def render(res: dict) -> str:
         out += render_exploit(res["exploit"])
     if bm := res.get("benchmark"):
         out.append(f"Benchmark: {bm['summary']}")
-        out += [f"  {f['status']}: {f['title']} on {f['route']}" for f in bm["in_scope"]]
+        out += [f"  {f['status']}: {f['title']} on {f.get('route') or '—'}" for f in bm["in_scope"]]
     if rp := res.get("report"):
         if rp.get("prose"):
             out.append(f"Report: {rp['prose']['summary']}" + (" (template prose)" if rp["prose_by"] == "template" else ""))

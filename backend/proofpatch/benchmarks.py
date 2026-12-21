@@ -19,23 +19,10 @@ NODEGOAT = {
          "route": "GET /research", "kind": "ssrf"},
         {"id": "redirect-learn", "title": "Open redirect (res.redirect to a query URL)",
          "route": "GET /learn", "kind": "open_redirect"},
-        # packages OSV lists advisories for in NodeGoat's lockfile (scripts/refresh_advisories.py, 2026-12-21)
-        {"id": "vuln-deps", "title": "Using components with known vulnerabilities",
-         "route": None, "kind": "dep_cve", "packages": [
-            "adm-zip", "ajv", "ansi-regex", "async", "babel-traverse", "bl", "body-parser",
-            "brace-expansion", "braces", "bson", "chownr", "cookie", "cross-spawn", "debug",
-            "decode-uri-component", "diff", "dot-prop", "es5-ext", "express", "extend",
-            "extract-zip", "form-data", "fsevents", "fstream", "getobject", "glob", "got", "growl",
-            "grunt", "handlebars", "hawk", "helmet-csp", "hoek", "hosted-git-info", "i", "ini",
-            "is-my-json-valid", "js-yaml", "json-schema", "jsonpointer", "kind-of", "lodash",
-            "marked", "micromatch", "mime", "minimatch", "minimist", "mixin-deep", "moment",
-            "mongodb", "ms", "nconf", "npm", "npm-user-validate", "on-headers", "path-parse",
-            "path-to-regexp", "proxy-addr", "qs", "randomatic", "request", "semver", "send",
-            "serve-static", "set-value", "shelljs", "sshpk", "stringstream", "swig", "tar", "tmp",
-            "tough-cookie", "trim-newlines", "tunnel-agent", "uglify-js", "undefsafe", "underscore",
-            "uuid", "websocket-driver", "websocket-extensions", "ws", "xml2js", "y18n",
-            "yargs-parser"
-         ]},
+        # NodeGoat's A9 tutorial (app/views/tutorial/a9.html) names one vulnerable component: the
+        # Marked markdown parser, "an insecure version ... vulnerable to XSS exploits" (marked@0.3.5)
+        {"id": "vuln-deps", "title": "Using components with known vulnerabilities (Marked)",
+         "route": None, "kind": "dep_cve", "packages": ["marked"]},
     ],
     "out_of_scope": [
         {"title": "Log injection on login", "reason": "a log write is not a risky call proofpatch maps"},
