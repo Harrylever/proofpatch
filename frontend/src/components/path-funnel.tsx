@@ -265,7 +265,7 @@ export function PathFunnel() {
           })}
         </svg>
 
-        <div className="flex w-full max-w-[320px] flex-[1_1_260px] flex-col gap-3.5 self-center bg-background p-5 shadow-popover">
+        <div className="flex w-full max-w-none flex-[1_1_260px] flex-col gap-3.5 self-center bg-background p-5 shadow-popover sm:max-w-[320px]">
           <div className="flex flex-col gap-1">
             <span className="font-mono text-sm font-bold">{top.route}</span>
             <span className="text-[13px] text-muted-foreground">Server-side code injection (eval) · {top.score}/10</span>
