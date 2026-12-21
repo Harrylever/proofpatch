@@ -41,3 +41,64 @@ def test_migrate_result_adds_suite_defaults_to_old_1_2_runs():
     assert out["findings"][0]["type"] == "route-path"
     assert out["findings"][0]["score"] == 9
     assert "type" not in old["findings"][0]  # input not mutated
+
+
+def _pkg_finding(**kw):
+    from proofpatch import suites
+    base = dict(type="package-advisory", family="dep_cve",
+                subject={"package": "lodash", "version": "4.17.20"},
+                title="t", detail="d", evidence_state="confirmed",
+                oracle={"kind": "advisory"}, remediation="bump")
+    base.update(kw)
+    return suites.make_finding(**base)
+
+
+def test_make_finding_contract_and_deterministic_id():
+    f = _pkg_finding()
+    assert f["id"] == "dep_cve:package-advisory:lodash@4.17.20"
+    assert f["severity"] == "unknown" and f["reachability"] is None
+    assert set(f) == {"id", "type", "family", "subject", "title", "detail", "evidence_state",
+                      "oracle", "remediation", "severity", "reachability"}
+    assert _pkg_finding()["id"] == f["id"]
+
+
+def test_make_finding_id_keys_per_type():
+    from proofpatch import suites
+    kw = dict(family="authz", title="t", detail="d", evidence_state="candidate",
+              oracle={"kind": "x"}, remediation="r")
+    assert suites.make_finding(type="app-check", subject={"check": "csrf-off"}, **kw)["id"] == "authz:app-check:csrf-off"
+    assert suites.make_finding(type="route-check", subject={"method": "GET", "route": "/a"}, **kw)["id"] == "authz:route-check:GET /a"
+    assert suites.make_finding(type="route-path", subject={"fingerprint": "fp1"}, **kw)["id"] == "authz:route-path:fp1"
+
+
+def test_make_finding_rejects_unknown_values():
+    with pytest.raises(ValueError):
+        _pkg_finding(type="bogus")
+    with pytest.raises(ValueError):
+        _pkg_finding(family="bogus")
+    with pytest.raises(ValueError):
+        _pkg_finding(evidence_state="proven")
+
+
+def test_run_static_empty_then_dedupes_and_sorts(monkeypatch):
+    from pathlib import Path
+    from proofpatch import suites
+    assert suites.run_static(Path("."), [], [], {}) == []
+    a, b = _pkg_finding(), _pkg_finding(family="config", type="app-check", subject={"check": "z"})
+    dup = dict(a, title="second")
+    monkeypatch.setattr(suites, "SUITES", [
+        suites.Suite("one", ("dep_cve",), lambda *_: [a, b]),
+        suites.Suite("two", ("dep_cve",), lambda *_: [dup]),
+    ])
+    out = suites.run_static(Path("."), [], [], {})
+    assert [f["id"] for f in out] == [b["id"], a["id"]]
+    assert out[1]["title"] == "t"
+
+
+def test_card_keeps_listed_fields():
+    from proofpatch import suites
+    f = _pkg_finding()
+    c = suites.card(f)
+    assert c == {"id": f["id"], "type": f["type"], "family": f["family"], "title": "t",
+                 "subject": f["subject"], "severity": "unknown", "evidence_state": "confirmed",
+                 "oracle_kind": "advisory", "detail": "d", "reachability": None}
