@@ -119,6 +119,8 @@ def reachability_for(name: str, ecosystem: str, root: Path, files: list[str]) ->
             for p in pats:
                 for m in p.finditer(text):
                     ln = bisect_right(newlines, m.start()) + 1
+                    if ln in best:
+                        continue  # already selected: never evict another site for a duplicate
                     if len(best) < MAX_SITES:
                         best.add(ln)
                     elif ln < max(best):

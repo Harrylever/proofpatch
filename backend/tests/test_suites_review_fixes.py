@@ -122,3 +122,20 @@ def test_lockfile_skip_diagnostics_redact_url_credentials(tmp_path):
     assert parsed.packages == []
     assert parsed.skipped_entries and all("s3cret" not in s and "user" not in s for s in parsed.skipped_entries)
     assert any("git+https://***@example.com/o/r.git" in s for s in parsed.skipped_entries)
+
+
+def test_duplicate_match_does_not_evict_a_selected_site(tmp_path):
+    body = 'export { map } from "lodash";\n' + "".join('require("lodash");\n' for _ in range(5))
+    (tmp_path / "a.js").write_text(body)
+    reach = deps.reachability_for("lodash", "npm", tmp_path, ["a.js"])
+    assert reach["import_sites"] == ["a.js:1", "a.js:2", "a.js:3", "a.js:4", "a.js:5"]
+
+
+def test_redaction_is_linear_on_pathological_input():
+    import time
+    text = "a-" * 20000
+    t0 = time.perf_counter()
+    assert lockfiles._redact(text) == text
+    assert time.perf_counter() - t0 < 1.0
+    assert lockfiles._redact("git+https://user:s3cret@host/r.git") == "git+https://***@host/r.git"
+    assert lockfiles._redact("see https://u:p@host/x and http://plain/y") == "see https://***@host/x and http://plain/y"

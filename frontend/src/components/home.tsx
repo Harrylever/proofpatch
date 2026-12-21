@@ -99,17 +99,31 @@ export function Home() {
     lockfiles?: string[];
     packages?: number;
     unchecked?: number;
+    unchecked_reason?: string;
     error?: string;
     snapshot_generated_at?: string;
+    skipped?: Record<string, string>;
+    skipped_entries?: Record<string, string[]>;
+    truncated?: boolean;
   } | null;
-  const scanText = run.scanNote
-    ? run.scanNote
-    : scan
-      ? scan.error
-        ? `${scan.error}; results incomplete`
-        : `${scan.packages ?? 0} package${scan.packages === 1 ? "" : "s"} from ${(scan.lockfiles ?? []).join(", ")}; ${scan.unchecked ?? 0} without advisory data (not checked)` +
-          (scan.snapshot_generated_at ? `; snapshot ${String(scan.snapshot_generated_at).slice(0, 10)}` : "")
-      : null;
+  const scanText = (() => {
+    if (run.scanNote) return run.scanNote;
+    if (!scan) return null;
+    if (scan.error) return `${scan.error}; results incomplete`;
+    const n = scan.packages ?? 0;
+    const parts = [
+      `${n} package${n === 1 ? "" : "s"} from ${(scan.lockfiles ?? []).join(", ")}`,
+      `${scan.unchecked ?? 0} without advisory data (not checked)` +
+        (scan.unchecked && scan.unchecked_reason ? ` (${scan.unchecked_reason})` : ""),
+    ];
+    const skipped = Object.entries(scan.skipped ?? {});
+    for (const [lf, why] of skipped) parts.push(`skipped ${lf}: ${why}`);
+    const entrySkips = Object.values(scan.skipped_entries ?? {}).reduce((sum, v) => sum + v.length, 0);
+    if (entrySkips) parts.push(`${entrySkips} entr${entrySkips === 1 ? "y" : "ies"} skipped (non-registry or unparseable, not checked)`);
+    if (scan.truncated) parts.push("package cap reached, later packages not scanned");
+    if (scan.snapshot_generated_at) parts.push(`snapshot ${String(scan.snapshot_generated_at).slice(0, 10)}`);
+    return parts.join("; ");
+  })();
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
   // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
   const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));

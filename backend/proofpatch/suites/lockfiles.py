@@ -63,7 +63,9 @@ class _Acc:
         return LockParse(self.lockfile, list(self.pkgs.values()), "", self.skipped)
 
 
-_CRED_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@'\"]+)@")
+# the lookbehind rejects a preceding scheme character, so each start position is a separate run
+# (a leading \b let "a-" * N restart the scan at every hyphen and went quadratic)
+_CRED_URL = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)([^/\s@'\"]+)@")
 
 
 def _redact(text: str) -> str:
