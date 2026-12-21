@@ -29,17 +29,18 @@ const BUILDINGS: { c: number; w: number; h: number; antenna?: boolean }[] = [
   { c: 102, w: 10, h: 10 },
   { c: 113, w: 11, h: 12 },
 ];
-const SKYLINE: { x: number; y: number }[] = [];
+type Cell = { x: number; y: number; kind: "body" | "window" | "beacon" };
+const SKYLINE: Cell[] = [];
 for (const b of BUILDINGS) {
   for (let r = 0; r < b.h; r++) {
     for (let i = 0; i < b.w; i++) {
       const edge = i === 0 || i === b.w - 1 || r === 0 || r === b.h - 1;
       // windows: single-cell holes in a checker pattern, away from the walls and roof
-      if (!edge && i % 2 === 1 && r % 2 === 1) continue;
-      SKYLINE.push({ x: (b.c + i) * CELL, y: (ROWS - 1 - r) * CELL });
+      const window = !edge && i % 2 === 1 && r % 2 === 1;
+      SKYLINE.push({ x: (b.c + i) * CELL, y: (ROWS - 1 - r) * CELL, kind: window ? "window" : "body" });
     }
   }
-  if (b.antenna) SKYLINE.push({ x: (b.c + Math.floor(b.w / 2)) * CELL, y: (ROWS - 1 - b.h) * CELL });
+  if (b.antenna) SKYLINE.push({ x: (b.c + Math.floor(b.w / 2)) * CELL, y: (ROWS - 1 - b.h) * CELL, kind: "beacon" });
 }
 
 /**
@@ -95,7 +96,24 @@ export function SiteFooter() {
         className="mt-6 block h-auto w-full select-none text-quiet opacity-45 [mask-image:linear-gradient(to_bottom,#000_0%,#000_30%,transparent_92%)]"
       >
         {SKYLINE.map((cell, i) => (
-          <rect key={i} x={cell.x} y={cell.y} width={CELL - 0.9} height={CELL - 0.9} fill="currentColor" />
+          <rect
+            key={i}
+            x={cell.x}
+            y={cell.y}
+            width={CELL - 0.9}
+            height={CELL - 0.9}
+            fill="currentColor"
+            className={
+              cell.kind === "window" ? "footer-window" : cell.kind === "beacon" ? "footer-beacon" : undefined
+            }
+            style={
+              cell.kind === "window"
+                ? { animationDelay: `${(i * 271) % 7000}ms`, animationDuration: `${4200 + ((i * 53) % 3600)}ms` }
+                : cell.kind === "beacon"
+                  ? { animationDelay: `${(i * 97) % 2400}ms` }
+                  : undefined
+            }
+          />
         ))}
       </svg>
     </footer>

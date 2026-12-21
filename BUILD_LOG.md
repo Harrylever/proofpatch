@@ -117,3 +117,4 @@ Add a line here for every user-visible change (see CONTRIBUTING.md).
 - footer tune: wordmark now a soft warm grey fading out (no stark black-to-white contrast), and the footer mark is mono instead of red/green.
 - footer wordmark pixelated: an SVG filter samples the glyphs on a 6-unit grid and thickens each cell into a block, keeping the soft fade to the bottom edge.
 - footer art: the pixelated wordmark became a pixel skyline — fourteen block buildings of different heights with checker window holes and antennae, drawn as an 8-unit SVG cell grid, edge to edge, flush to the bottom and fading out in the same soft grey.
+- footer skyline animation: window blocks twinkle at staggered durations and antenna beacons pulse (CSS keyframes, off under prefers-reduced-motion), so the pixel city feels alive without an image asset.
