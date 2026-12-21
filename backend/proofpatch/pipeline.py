@@ -174,14 +174,6 @@ def _scan(ing: IngestResult, paths: list, stack: dict, emit, metrics: dict, *, p
     return found, {"deps": summary}
 
 
-def _deps_markdown(found: list[dict]) -> str:
-    rows = [f for f in found if f["family"] == "dep_cve"]
-    if not rows:
-        return ""
-    lines = "\n".join(f"- **{f['title']}** ({f['severity']}): {f['detail']}" for f in rows)
-    return f"\n\n## Vulnerable dependencies\n\n{lines}\n"
-
-
 def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
           exploit: bool = True, patch: bool = True, top: int = 3, nexus: Nexus | None = None,
           run_dir: Path | None = None, emit=_quiet, label: str | None = None,
@@ -248,7 +240,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         t_phase = time.perf_counter()
         report = build_report(result, nexus)  # nothing proven, so no model call
         metrics["phases_ms"]["report"] = round((time.perf_counter() - t_phase) * 1000, 2)
-        report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n" + _deps_markdown(suite_findings)
+        report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n"
         write_report_files(run_dir, report)
         result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
         emit("step", step="report", status="done", markdown=report["markdown"], prose=report["prose"],
