@@ -1,7 +1,7 @@
 "use client";
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { type Attempt, type FindingCard, type ModelCall, listRuns, type RunSummary } from "@/lib/api";
+import { type Attempt, type FindingCard, type ModelCall, listRuns, type ProbeResponse, type RunSummary } from "@/lib/api";
 import { CALL_LABEL, STEP_LABEL, visibleText } from "@/lib/format";
 import { STEPS, type RunState } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
@@ -236,6 +236,19 @@ export function useSpend(runId: string | null, finished = false): RunSummary["sp
 
 /* ── Proof receipt ────────────────────────────────────────── */
 
+/** Where a confirmed marker proof found the marker: the response body, its Location header, or —
+ *  for blind SSRF, where the response carries no marker — the sandbox canary's request log. */
+export type MarkerEvidence = "body" | "location" | "canary";
+
+export function markerEvidence(marker: string, r: ProbeResponse | undefined): MarkerEvidence | null {
+  if (!marker || !r) return null;
+  const m = marker.toLowerCase();
+  // raw text, not visibleText: an XSS marker is an HTML tag that visibleText strips
+  if (String(r.marker_excerpt ?? r.body ?? "").toLowerCase().includes(m)) return "body";
+  if (String(r.location ?? "").toLowerCase().includes(m)) return "location";
+  return "canary";
+}
+
 export function RunReceipt({
   run,
   finding,
@@ -257,14 +270,17 @@ export function RunReceipt({
   const adds = diffLines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
   const dels = diffLines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
   const marker = proof?.plan.marker ?? "";
-  // only claim a leak when the marker is actually in the response: a blind SSRF proof is confirmed
-  // by the sandbox canary seeing the request, and a judged proof by the model, not by the body
-  const beforeBody = visibleText(before?.marker_excerpt ?? before?.body ?? "");
-  const markerInResponse = !!marker && beforeBody.includes(marker);
+  // only claim a leak when the marker is actually in the response: an open-redirect marker is in
+  // the Location header, a blind SSRF proof is confirmed by the sandbox canary, and a judged proof
+  // by the model
+  const evidence = proof?.proof === "marker" ? markerEvidence(marker, before) : null;
   const beforeLabel = (() => {
     if (before?.status == null) return "—";
-    if (proof?.proof === "marker" && markerInResponse) return `HTTP ${before.status} · ${marker} leaked`;
-    if (proof?.proof === "marker" && marker) return `HTTP ${before.status} · marker seen by canary`;
+    if (proof?.proof === "marker") {
+      if (evidence === "body") return `HTTP ${before.status} · ${marker} leaked`;
+      if (evidence === "location") return `HTTP ${before.status} · ${marker} in Location`;
+      if (evidence === "canary") return `HTTP ${before.status} · marker seen by canary`;
+    }
     if (proof?.proof === "judged") return `HTTP ${before.status} · model-judged`;
     return `HTTP ${before.status}`;
   })();
@@ -375,7 +391,8 @@ export function AlsoTried({
   const proven = new Set<string>();  // confirmed by a marker in the response
   const judged = new Set<string>();  // confirmed by the model's judgement only, not deterministic proof
   for (const a of attempts) {
-    if (a.stage === "exploit" && a.plan) attempted.add(a.finding_id);
+    // a plan the proof rule rejected (problem set) never reached the sandbox: planned, not tried
+    if (a.stage === "exploit" && a.plan && !a.problem) attempted.add(a.finding_id);
     else if (a.stage === "verify") {
       attempted.add(a.finding_id);
       if (a.confirmed && a.proof === "marker") proven.add(a.finding_id);

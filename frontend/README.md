@@ -21,7 +21,7 @@ cd ../backend && uv run uvicorn proofpatch.server:app --port 8000
 |---|---|---|
 | `NEXT_PUBLIC_WORKER_URL` | `http://127.0.0.1:8000` | Where the worker runs. Read at build time. |
 | `NEXT_PUBLIC_SITE_URL` | `https://proofpatch.example.com` (placeholder) | The page's public address. Share cards, canonical links, robots and the sitemap need it absolute. Read at build time. |
-| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | — (required) | Clerk publishable key for the header sign-in and the `/sign-in` / `/sign-up` routes. `bunx clerk init` or the Clerk dashboard writes both keys to `frontend/.env.local`. |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | — (required) | Clerk publishable key for the header sign-in and the `/sign-in` / `/sign-up` routes. `bunx clerk init` writes both keys to `frontend/.env.local`; if you use the Clerk dashboard instead, copy both keys from the dashboard into that file yourself. |
 | `CLERK_SECRET_KEY` | — (required) | Clerk secret key; the middleware and the server-rendered header read the session with it. Never commit it. |
 
 The build and lint run without the Clerk keys, but the page needs both at runtime: `ClerkProvider` and `clerkMiddleware()` are mounted for every request, so a deployment without them cannot serve the landing page or shared `?run=` replays either.

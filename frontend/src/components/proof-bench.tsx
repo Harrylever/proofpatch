@@ -4,6 +4,7 @@ import type { Fix, Proof } from "@/lib/useRun";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { SectionLabel } from "./section-label";
+import { markerEvidence } from "@/components/run-view";
 import { TagLinks } from "./tag-links";
 
 /** One request: the method line in grey, the body in ink. */
@@ -125,9 +126,8 @@ export function ProofBench({
   const after = fix?.exploitAfter[hitIndex];
   const normal = fix ? (fix.checkAfter.find((r) => r.marker_excerpt) ?? fix.checkAfter.at(-1)) : undefined;
   const title = finding?.tags?.title ?? finding?.vuln_type ?? "Flaw";
-  // a marker can be confirmed without being in this response (blind SSRF: the sandbox canary saw it)
-  const markerInResponse =
-    !!proof.plan.marker && visibleText(before?.marker_excerpt ?? before?.body ?? "").includes(proof.plan.marker);
+  // where the marker proof found the marker: raw body, Location header, or the sandbox canary (blind SSRF)
+  const evidence = proof.proof === "marker" ? markerEvidence(proof.plan.marker, before) : null;
 
   return (
     <section aria-labelledby="proof-title" className="flex flex-col gap-6">
@@ -167,16 +167,22 @@ export function ProofBench({
             {before && <Response r={before} marker={proof.plan.marker} tone="exploit" />}
             <p className="font-sans text-sm leading-normal text-muted-foreground">
               {proof.proof === "marker" ? (
-                markerInResponse ? (
-                  <>
-                    The response contains <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which
-                    is not in the request. It only appears if the payload ran.
-                  </>
-                ) : (
+                evidence === "canary" ? (
                   <>
                     The sandbox canary received the request carrying{" "}
                     <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which is not in the
                     request. It only arrives if the payload ran.
+                  </>
+                ) : evidence === "location" ? (
+                  <>
+                    The response&apos;s Location header carries{" "}
+                    <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which is not in the
+                    request. It only appears if the payload ran.
+                  </>
+                ) : (
+                  <>
+                    The response contains <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which
+                    is not in the request. It only appears if the payload ran.
                   </>
                 )
               ) : (

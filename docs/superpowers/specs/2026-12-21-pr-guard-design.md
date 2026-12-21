@@ -126,10 +126,12 @@ throwaway Railway sandbox (the issue's done-when).
 - `installations` — GitHub installation id, account login, created/removed at.
 - `repos` — repo full name (lower-cased), installation id, default branch.
 - `guarded_exploits` — id, repo, app folder (the folder part of the run's
-  `/tree/<branch>/<folder>` source URL, stored canonical: split on `/`, drop empty and `.`
-  segments, join with `/`, and the empty string for the root, so `app`, `app/` and `app/.` all
-  store `app` and `.` stores the root; the same normalization runs before every key lookup and
-  the check builds that folder), source run id, finding id,
+  `/tree/<branch>/<folder>` source URL, stored as the resolved repository-relative path the
+  way `ingest.clone` resolves it: resolve the folder against the repo root, reject a path that
+  escapes the root — the same containment check ingest applies — and store the resolved path
+  with `/` separators, the empty string for the root. So `app`, `app/`, `app/.`, `./app` and
+  `app/../api` (which resolves to `api`) all collapse to one value; the same normalization
+  runs before every key lookup and the check builds that folder), source run id, finding id,
   route + method, vuln type, plan
   (`steps`, `marker`, sink kind), variants, active flag, guarded at. Unique on (repo, app
   folder, route + method, sink location) so a second run proving the same flaw updates instead
