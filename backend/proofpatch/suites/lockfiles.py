@@ -65,7 +65,9 @@ class _Acc:
 
 # the lookbehind rejects a preceding scheme character, so each start position is a separate run
 # (a leading \b let "a-" * N restart the scan at every hyphen and went quadratic)
-_CRED_URL = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)([^/\s@'\"]+)@")
+# userinfo runs to the LAST @ before / or whitespace, so @ inside a password, quotes and
+# percent-encoded passwords are all consumed rather than leaking a credential suffix
+_CRED_URL = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)([^/\s]+)@")
 
 
 def _redact(text: str) -> str:

@@ -139,3 +139,16 @@ def test_redaction_is_linear_on_pathological_input():
     assert time.perf_counter() - t0 < 1.0
     assert lockfiles._redact("git+https://user:s3cret@host/r.git") == "git+https://***@host/r.git"
     assert lockfiles._redact("see https://u:p@host/x and http://plain/y") == "see https://***@host/x and http://plain/y"
+
+
+@pytest.mark.parametrize("url,secret", [
+    ("git+https://user:p@ss@github.com/o/r.git", "p@ss"),
+    ("https://user:p'ass@host/pkg", "p'ass"),
+    ('https://user:p"ss@host/pkg', 'p"ss'),
+    ("https://user:p%40ss@host/pkg", "p%40ss"),
+    ("https://user:pass@host/pkg", "pass"),
+])
+def test_redaction_consumes_complete_userinfo(url, secret):
+    out = lockfiles._redact(url)
+    assert secret not in out
+    assert "***@" in out and out.endswith("@host/pkg") or out.endswith("@github.com/o/r.git")
