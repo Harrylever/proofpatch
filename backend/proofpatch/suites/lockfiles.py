@@ -65,15 +65,42 @@ class _Acc:
 
 # the lookbehind rejects a preceding scheme character, so each start position is a separate run
 # (a leading \b let "a-" * N restart the scan at every hyphen and went quadratic)
-# userinfo is matched inside the authority first (up to the last @ before / ? # or whitespace),
-# so an @ in the query never swallows the host and query; a fallback bounded to 2048 characters
-# still consumes a raw ? or # inside a password up to the @ before / or whitespace
-_CRED_URL = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)(?:[^/\s?#]*@|[^/\s]{0,2048}@)")
+_SCHEME = re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://")
+_AUTH = re.compile(r"[^/\s?#]*")  # authority up to the first path, query, fragment or space
+_PORT_PREFIX = re.compile(r"[^:/\s]+:\d+$")  # host:port before ?/#: not credentials
+_RAW_USERINFO = re.compile(r"[^:/\s?#]+:[^/\s]{1,2048}@")
 
 
 def _redact(text: str) -> str:
-    """Strip URL credentials (user:pass@) from a diagnostic before it is stored or printed."""
-    return _CRED_URL.sub(r"\1***@", text)
+    """Strip URL credentials (user:pass@) from a diagnostic before it is stored or printed.
+
+    Userinfo inside the authority is replaced up to its last @ (so an @ in a query is never
+    swallowed). A raw ? or # inside a password is still handled by a bounded fallback, skipped
+    when the text before ?/# is a plain host:port (a credential-free URL with a query)."""
+    out: list[str] = []
+    pos = 0
+    for m in _SCHEME.finditer(text):
+        if m.start() < pos:
+            continue
+        out.append(text[pos:m.end()])
+        rest = text[m.end():]
+        auth = _AUTH.match(rest).group(0)
+        if "@" in auth:
+            cut = auth.rfind("@") + 1
+            out.append("***@" + auth[cut:])
+            pos = m.end() + len(auth)
+            continue
+        qpos = min((i for i in (rest.find("?"), rest.find("#")) if i != -1), default=-1)
+        prefix = rest[:qpos] if qpos != -1 else rest
+        if not _PORT_PREFIX.match(prefix):
+            fm = _RAW_USERINFO.match(rest)
+            if fm:
+                out.append("***@")
+                pos = m.end() + fm.end()
+                continue
+        pos = m.end()
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _registry_version(v: object) -> bool:

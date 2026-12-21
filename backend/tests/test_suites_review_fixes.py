@@ -150,6 +150,9 @@ def test_redaction_is_linear_on_pathological_input():
     ("https://user:pw@host.example?x=a@b", "https://***@host.example?x=a@b"),
     ("https://user:p?ss@host/x", "https://***@host/x"),
     ("https://user:p#ss@host/x", "https://***@host/x"),
+    ("https://host.example?x=a@b", "https://host.example?x=a@b"),
+    ("https://host.example:8080?x=a@b", "https://host.example:8080?x=a@b"),
+    ("see http://plain/y?x=a@b ok", "see http://plain/y?x=a@b ok"),
 ])
 def test_redaction_consumes_complete_userinfo(url, expected):
     assert lockfiles._redact(url) == expected
