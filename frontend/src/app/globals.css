@@ -52,6 +52,22 @@
   --color-no-foreground: var(--no-foreground);
   --color-no-surface: var(--no-surface);
   --color-code: var(--code);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-quiet: var(--quiet);
+  --color-hairline: var(--hairline);
+  --color-signal: var(--signal);
+  --color-signal-dark: var(--signal-dark);
+  --color-fail: var(--fail);
+  --color-fail-ink: var(--fail-ink);
+  --color-fail-soft: var(--fail-soft);
+  --color-pass: var(--pass);
+  --color-pass-ink: var(--pass-ink);
+  --color-pass-soft: var(--pass-soft);
+  --color-lab: var(--lab);
+  --color-lab-card: var(--lab-card);
+  --color-lab-quiet: var(--lab-quiet);
+  --color-chip: var(--chip);
   --shadow-card: var(--ring-card);
   --shadow-popover: var(--ring-popover);
   --shadow-panel: 0 20px 80px -50px rgb(0 0 0 / 0.35);
@@ -62,37 +78,55 @@
 }
 
 :root {
-  --background: oklch(1 0 0);                     /* canvas */
-  --foreground: oklch(0.147 0.004 49.3);          /* warm ink */
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.147 0.004 49.3);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.147 0.004 49.3);
-  --primary: oklch(0.488 0.243 264.376);          /* indigo */
-  --primary-foreground: oklch(0.97 0.014 254.604);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.96 0.002 17.2);
-  --muted-foreground: oklch(0.547 0.021 43.1);
-  --accent: oklch(0.96 0.002 17.2);
-  --accent-foreground: oklch(0.214 0.009 43.1);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0.005 34.3);              /* hairlines */
-  --input: oklch(0.922 0.005 34.3);
-  --ring: oklch(0.714 0.014 41.2);
+  /* The Seam palette (redesign artifact, "ProofPatch design system"). */
+  --background: #fcfaf6;                          /* cream canvas */
+  --foreground: #0c0a09;                          /* warm ink */
+  --card: #ffffff;
+  --card-foreground: #0c0a09;
+  --popover: #ffffff;
+  --popover-foreground: #0c0a09;
+  --primary: #1447e6;                             /* signal blue */
+  --primary-foreground: #eff6ff;
+  --secondary: #f3f1f1;
+  --secondary-foreground: #0c0a09;
+  --muted: #f3f1f1;
+  --muted-foreground: #6e605a;
+  --accent: #f3f1f1;
+  --accent-foreground: #0c0a09;
+  --destructive: #b7191c;
+  --border: #e8e4e3;                              /* hairlines */
+  --input: #e8e4e3;
+  --ring: #8d8480;
+
+  --paper: #fcfaf6;
+  --ink: #0c0a09;
+  --quiet: #6e605a;
+  --hairline: #e8e4e3;
+  --signal: #1447e6;
+  --signal-dark: #5989ff;
+  --fail: #ff6464;
+  --fail-ink: #b7191c;
+  --fail-soft: #ffedeb;
+  --pass: #40c786;
+  --pass-ink: #006a38;
+  --pass-soft: #e2f8ea;
+  --lab: #120e0c;
+  --lab-card: #1e1816;
+  --lab-quiet: #b5aca8;
+  --chip: #f3f1f1;
 
   /* Market-style YES/NO semantics: YES is fixed green, NO is the destructive red. */
-  --yes: oklch(0.62 0.17 158);
-  --yes-foreground: oklch(0.98 0.01 158);
-  --yes-surface: oklch(0.96 0.03 158);
+  --yes: #40c786;
+  --yes-foreground: #ffffff;
+  --yes-surface: #e2f8ea;
   --no: var(--destructive);
-  --no-foreground: oklch(0.98 0.01 27);
-  --no-surface: oklch(0.96 0.02 27);
+  --no-foreground: #ffffff;
+  --no-surface: #ffedeb;
 
   /* proofpatch semantics, mapped onto the system. */
   --exploit: var(--no);
   --exploit-soft: var(--no-surface);
-  --fixed: oklch(0.45 0.13 158);                  /* text green: 4.5:1 on light surfaces */
+  --fixed: #006a38;                               /* text green: 4.5:1 on light surfaces */
   --fixed-soft: var(--yes-surface);
   --route: var(--primary);
   --route-soft: color-mix(in oklch, var(--primary) 10%, transparent);
@@ -136,6 +170,24 @@
   --route: var(--primary);
   --route-soft: color-mix(in oklch, var(--primary) 16%, transparent);
   --code: oklch(0.11 0.004 49.3);
+
+  /* The Seam tokens on dark surfaces. */
+  --paper: #120e0c;
+  --ink: #fbfaf9;
+  --quiet: #b5aca8;
+  --hairline: rgb(255 255 255 / 0.12);
+  --signal: #5989ff;
+  --signal-dark: #5989ff;
+  --fail: #ff6464;
+  --fail-ink: #ff6464;
+  --fail-soft: rgb(255 100 100 / 0.14);
+  --pass: #40c786;
+  --pass-ink: #40c786;
+  --pass-soft: rgb(64 199 134 / 0.14);
+  --lab: #120e0c;
+  --lab-card: #1e1816;
+  --lab-quiet: #b5aca8;
+  --chip: #1e1816;
   color-scheme: dark;
 }
 

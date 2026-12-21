@@ -3,13 +3,11 @@
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
 import { ClosingCta } from "@/components/closing";
 import { Cost } from "@/components/cost";
-import { HeroLoop } from "@/components/hero-loop";
 import { Coverage } from "@/components/coverage";
-import { ExampleProof } from "@/components/example-proof";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
+import { Benchmarks, Comparison, LabLive, Loop, Platform, Pricing, ProofStrip, SeamHero } from "@/components/landing";
 import { Mark } from "@/components/logo";
-import { CyclingWord } from "@/components/motion/cycling-word";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
 import { ProofBench } from "@/components/proof-bench";
@@ -24,6 +22,7 @@ import { TracePanel } from "@/components/trace-panel";
 import { TrustNote } from "@/components/trust";
 import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
 import { shortSource } from "@/lib/format";
+import { REPO_URL } from "@/lib/site";
 import { useRun } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -127,100 +126,106 @@ export function Home() {
 
   return (
     <div className="relative overflow-clip">
-      {!runId && <div aria-hidden className="grid-bg pointer-events-none absolute inset-x-0 top-0 h-[760px]" />}
-      <div className="relative mx-auto max-w-[1200px] px-4 pb-6 sm:px-6 lg:px-8">
-        <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 border-b border-border py-6">
-          <button
-            type="button"
-            onClick={() => open(null)}
-            className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.02em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <Mark className="size-5" />
-            proofpatch
-          </button>
-          {!runId && (
-            <nav className="hidden gap-6 text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground lg:flex xl:gap-8">
-              <a href="#cost" className="transition-colors hover:text-foreground">Cost</a>
-              <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
-              <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
-              <a href="#coverage" className="transition-colors hover:text-foreground">What it scans</a>
-            </nav>
-          )}
-          <div className="flex items-center gap-3">
-            <ThemeToggle />
-            {/* Short label in the header so it never pushes the nav onto a second row; the full
-                sentence is the tooltip and what screen readers hear. */}
-            <p
-              className="flex items-center gap-2 text-right font-mono text-[11.5px] whitespace-nowrap text-muted-foreground"
-              aria-live="polite"
-              title={status.full || undefined}
+      {!runId ? (
+        <>
+          <header className="mx-auto flex w-full max-w-[1240px] flex-wrap items-center justify-between gap-6 px-4 py-5 sm:px-8">
+            <button
+              type="button"
+              onClick={() => open(null)}
+              className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.03em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
-              {/* phones get the part before the dot ("Public", "Docker off"); wider screens the whole label */}
-              <span aria-hidden className="sm:hidden">{status.short.split(" · ")[0]}</span>
-              <span aria-hidden className="hidden sm:inline">{status.short}</span>
-              <span className="sr-only">{status.full}</span>
-            </p>
-          </div>
-        </header>
-
-        {!runId ? (
-          <>
-            <section className="flex flex-col items-center gap-7 pt-20 pb-24 text-center sm:pt-24 sm:pb-36">
-              <p className="font-mono text-xs uppercase tracking-[0.1em] text-primary">
-                No exploit, no finding. No failed re-attack, no fix.
+              <Mark className="size-5" />
+              proofpatch
+            </button>
+            <nav aria-label="Primary" className="hidden flex-wrap gap-7 text-sm lg:flex">
+              <a href="#how" className="transition-colors hover:text-signal">How it works</a>
+              <a href="#platform" className="transition-colors hover:text-signal">Platform</a>
+              <a href="#ledger" className="transition-colors hover:text-signal">Proof ledger</a>
+              <a href="#bench" className="transition-colors hover:text-signal">Benchmarks</a>
+              <a href="#pricing" className="transition-colors hover:text-signal">Pricing</a>
+              <a href={`${REPO_URL}#readme`} target="_blank" rel="noreferrer" className="transition-colors hover:text-signal">Docs</a>
+            </nav>
+            <div className="flex items-center gap-3">
+              <ThemeToggle />
+              {/* Short label so it never pushes the nav onto a second row; the full sentence is the tooltip. */}
+              <p
+                className="flex items-center gap-2 text-right font-mono text-[11.5px] whitespace-nowrap text-quiet"
+                aria-live="polite"
+                title={status.full || undefined}
+              >
+                <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
+                <span aria-hidden className="sm:hidden">{status.short.split(" · ")[0]}</span>
+                <span aria-hidden className="hidden sm:inline">{status.short}</span>
+                <span className="sr-only">{status.full}</span>
               </p>
-              <h1 className="font-heading text-[clamp(2.25rem,8vw,7rem)] leading-[0.92] font-black tracking-[-0.045em] text-balance">
-                Same attack.
-                <br />
-                Different <CyclingWord className="text-fixed" />
-              </h1>
-              {/* the problem, in one line, before the demo shows the answer */}
-              <p className="max-w-[54ch] text-lg leading-relaxed text-muted-foreground">
-                A scanner hands you a list of maybes. proofpatch proves which findings are real, writes the fix, and
-                shows the same attack failing.
-              </p>
-            </section>
-
-            {/* the product itself, replayed from a real run, in place of a paragraph about it */}
-            <div className="-mt-10 sm:-mt-20">
-              <HeroLoop />
+              <a
+                href="#run"
+                className="hidden h-10 items-center gap-2 bg-ink px-5 text-xs font-semibold tracking-[0.1em] text-paper uppercase sm:inline-flex"
+              >
+                Run a proof <span aria-hidden className="font-mono font-normal">↗</span>
+              </a>
             </div>
+          </header>
 
-            {/* both play their own entrance when scrolled into view, so no Reveal around them */}
-            <PathFunnel />
-            {/* the split verdict sits under the funnel (it is from the Express demo run, not NodeGoat) */}
-            <div className="mt-10">
-              <ExampleProof />
+          <main>
+            <SeamHero health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
+            <ProofStrip />
+            <LabLive />
+            <Comparison />
+            <div className="mx-auto w-full max-w-[1240px] px-4 sm:px-8">
+              {/* PathFunnel strands stay: not in the artifact, and a downgrade to lose (docs/PARITY.md D5). */}
+              <PathFunnel />
+              <Reveal delay={60}>
+                <Cost />
+              </Reveal>
+              <Loop />
+              <Platform />
+              <Reveal delay={60}>
+                <Coverage />
+              </Reveal>
             </div>
-
-            {/* the story peaks on the proof, then the price: cost, then the way in */}
-            <Reveal delay={60}>
-              <Cost />
-            </Reveal>
-
+            <Benchmarks />
             <Reveal delay={90}>
-              <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
+              <div id="run" className="mx-auto mt-24 w-full max-w-[820px] scroll-mt-8 px-4 sm:px-8">
                 <RunForm health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
                 <TrustNote health={health} offline={workerDown} />
               </div>
             </Reveal>
-
-            <Reveal delay={120}>
-              <Gallery onOpen={open} />
-            </Reveal>
-
-            {/* coverage is supporting detail after the call to action */}
-            <Reveal delay={150}>
-              <Coverage />
-            </Reveal>
-
-            {/* the closing call to action: the heading and the way in, on a hand-plotted plate */}
-            <Reveal delay={180}>
+            <div className="mx-auto w-full max-w-[1240px] px-4 sm:px-8">
+              <Reveal delay={120}>
+                <Gallery onOpen={open} />
+              </Reveal>
+              <Pricing />
               <ClosingCta />
-            </Reveal>
-          </>
+              <SiteFooter />
+            </div>
+          </main>
+        </>
         ) : (
+          <div className="relative mx-auto max-w-[1200px] px-4 pb-6 sm:px-6 lg:px-8">
+            <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 border-b border-border py-6">
+              <button
+                type="button"
+                onClick={() => open(null)}
+                className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.02em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <Mark className="size-5" />
+                proofpatch
+              </button>
+              <div className="flex items-center gap-3">
+                <ThemeToggle />
+                <p
+                  className="flex items-center gap-2 text-right font-mono text-[11.5px] whitespace-nowrap text-muted-foreground"
+                  aria-live="polite"
+                  title={status.full || undefined}
+                >
+                  <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
+                  <span aria-hidden className="sm:hidden">{status.short.split(" · ")[0]}</span>
+                  <span aria-hidden className="hidden sm:inline">{status.short}</span>
+                  <span className="sr-only">{status.full}</span>
+                </p>
+              </div>
+            </header>
           <div className="grid gap-8 pt-10 lg:grid-cols-[minmax(0,1fr)_320px]">
             <main className="min-w-0 space-y-8">
               <header className="space-y-5 border-b border-border pb-8">
@@ -426,10 +431,9 @@ export function Home() {
               <TracePanel calls={run.models} live={live} finished={run.finished} />
             </aside>
           </div>
+            <SiteFooter />
+          </div>
         )}
-
-        <SiteFooter />
-      </div>
     </div>
   );
 }

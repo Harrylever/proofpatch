@@ -22,7 +22,7 @@ must stay labelled that way on the site until its done-when test passes.
 
 | ID | Feature (artifact) | Where | State | Gap / done-when | Size |
 |---|---|---|---|---|---|
-| D1 ([#54](https://github.com/Harrylever/proofpatch/issues/54)) | Landing redesign: before/after hero, stats strip, live sandbox strip, ledger strip, "Why proof" comparison, "The loop", platform cards, benchmarks table, pricing, closing CTA, new nav/footer | Main | partial | Current landing has its own design (HeroLoop, Cost, Gallery, Coverage, ClosingCta). Done when the artifact's sections and copy exist, backed by real data or marked proposed | L |
+| D1 ([#54](https://github.com/Harrylever/proofpatch/issues/54)) | Landing redesign: before/after hero, stats strip, live sandbox strip, ledger strip, "Why proof" comparison, "The loop", platform cards, benchmarks table, pricing, closing CTA, new nav/footer | Main | have (branch) | Current landing has its own design (HeroLoop, Cost, Gallery, Coverage, ClosingCta). Done when the artifact's sections and copy exist, backed by real data or marked proposed | L |
 | D2 ([#55](https://github.com/Harrylever/proofpatch/issues/55)) | Run page redesign: repo/branch/commit header, duration, replay scrubber, before/after cards, attack-path hops, diff, receipt card, model calls with timings, "also tried", workspace sidebar | Proof | partial | Current run view has StepRail, ProofBench, Report, Findings, TracePanel, share link, MD/PDF download. Done when the artifact's layout and replay timeline are live on real runs | L |
 | D3 | Phone landing | Mobile | partial | Current site is responsive; done when the phone artboard's layout is checked at 390px and passes | S |
 | D4 | Design tokens from the ProofPatch design system | tokens | partial | Tailwind theme is close but not taken from the system artifact; done when tokens (colour, type, spacing) are installed and the landing uses them | S |
@@ -30,7 +30,7 @@ must stay labelled that way on the site until its done-when test passes.
 | N1 | Docs page (nav "Docs") | Main | missing | No docs page; README only. Done when a docs route covers setup, CLI, worker API, sandbox rules | M |
 | N2 | Proof ledger page (nav "Proof ledger") | Main | partial | Gallery is inline on the landing; done when a full ledger page lists saved runs with status and replay links | M |
 | N3 | Benchmarks table (mapped / proven / fixed / run date, failures included) | Main | partial | README table + run-view bench exist; done when a public page/section shows the table with replay links | S |
-| N4 | Pricing (Open / Team / Enterprise) | Main | missing | Done when pricing is published, with `[YOUR PRICE]` resolved or shown as coming soon | S |
+| N4 | Pricing (Open / Team / Enterprise) | Main | have (branch) | Team tier US$10; proposed features noted under the cards | S |
 | N5 | Sign in (Clerk) | Main, Proof, Guard | missing | Done when Clerk is wired in Next.js (GitHub OAuth), the worker verifies session tokens via JWKS, and routes are gated | M |
 | N6 | "See what's new" changelog entry | Main | missing | BUILD_LOG exists; done when the site links a short public changelog | S |
 | P1 | Proof receipts: signed bundle (`receipt.json`, `exploit.har`, `patch.diff`, sha256) downloadable and verifiable | Proof | missing | Only MD/PDF export today. Done when a run produces a receipt that verifies offline | M |
@@ -55,6 +55,10 @@ must stay labelled that way on the site until its done-when test passes.
 - **GitHub App owner:** the `Khalide-Technologies` org (https://github.com/organizations/Khalide-Technologies/). Issues live on `Harrylever/proofpatch` for now.
 - **Name:** "proofpatch" is a placeholder (many unrelated projects share it); a rename is a separate decision — keep copy in one place (`frontend/src/lib/site.ts`) until then.
 - **Pricing:** Team tier US$10 (per proven fix, as the artifact's card says); Open free; Enterprise "talk to us".
+
+## Progress log
+
+- **2026-12-21, branch `worktree-parity`:** D1 built — `frontend/src/components/landing.tsx` (SeamHero with hero run form and seam figure, ProofStrip, LabLive animated console + ledger, Comparison, Loop, Platform cards, Benchmarks, Pricing US$10), restyled closing and footer, new nav; PathFunnel kept; D4 Seam tokens (`paper`, `ink`, `quiet`, `hairline`, `signal`, `fail*`, `pass*`, `lab*`, `chip`) added to `globals.css`; Cost, Coverage, RunForm, Gallery and the run view kept. Copy kept honest where the artifact shows proposed features as live: hero says "Every result is saved and replayable", comparison says "A minimal patch, with the diff shown", closing says "See the proof." — restore the receipt/PR wording when P1/P2 ship. Ledger shows the five saved runs as Fixed (real status).
 
 ## Already shipped (keep, verify each release)
 
