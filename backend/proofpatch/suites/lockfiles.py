@@ -67,17 +67,20 @@ class _Acc:
 # (a leading \b let "a-" * N restart the scan at every hyphen and went quadratic)
 _SCHEME = re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://")
 _AUTH = re.compile(r"[^/\s?#]*")  # authority up to the first path, query, fragment or space
-_RAW_USERINFO = re.compile(r"[^:/\s?#]+:[^/\s]{1,2048}@")
+_STOP = re.compile(r"[/\s]")  # userinfo never extends past the path or the token
+_HOST = re.compile(r"(?:(?:[^@\s/?#:]+\.)+[^@\s/?#:]+|localhost|\[[0-9a-fA-F:]+\])(?::\d+)?")
 
 
 def _redact(text: str) -> str:
     """Strip URL credentials (user:pass@) from a diagnostic before it is stored or printed.
 
-    Userinfo inside the authority is replaced up to its last @ (so an @ in a query is never
-    swallowed). A raw ? or # inside a password is caught by a bounded fallback that looks only
-    before the next / or whitespace; a name:digits prefix followed by ?/# and an @ is treated
-    as credentials, since a host:port with an @ in its query cannot be told apart from one.
-    Matching is position-based: no suffix is copied and nothing past the local token is scanned."""
+    Userinfo runs through the last @ before the path (/) or whitespace. When the authority
+    before a raw ? or # already holds an @, the query is only a real query if the part after
+    that @ looks like a host (host.example, localhost, [v6], optional :port); otherwise the
+    ?/# was inside the password and userinfo continues to the later @. With no @ in the
+    authority, a ?/# before the @ is a password delimiter only when a user:password colon
+    precedes it, so host?x=a@b stays a credential-free query. Matching is position-based and
+    reads only up to the next / or whitespace: no suffix copy, no length cap, no backtracking."""
     out: list[str] = []
     pos = 0
     for m in _SCHEME.finditer(text):
@@ -85,18 +88,22 @@ def _redact(text: str) -> str:
             continue
         out.append(text[pos:m.end()])
         start = m.end()
-        auth = _AUTH.match(text, start).group(0)
-        if "@" in auth:
-            cut = auth.rfind("@") + 1
-            out.append("***@" + auth[cut:])
-            pos = start + len(auth)
+        stop_m = _STOP.search(text, start)
+        stop = stop_m.start() if stop_m else len(text)
+        at = text.rfind("@", start, stop)
+        if at == -1:
+            pos = start
             continue
-        fm = _RAW_USERINFO.match(text, start)
-        if fm:
-            out.append("***@")
-            pos = fm.end()
+        auth_end = _AUTH.match(text, start).end()
+        at_auth = text.rfind("@", start, auth_end)
+        if at_auth != -1 and at > at_auth:
+            if _HOST.fullmatch(text[at_auth + 1:auth_end]):
+                at = at_auth
+        elif at_auth == -1 and ":" not in text[start:auth_end]:
+            pos = start
             continue
-        pos = start
+        out.append("***@")
+        pos = at + 1
     out.append(text[pos:])
     return "".join(out)
 
