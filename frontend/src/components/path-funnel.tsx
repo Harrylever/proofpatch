@@ -86,20 +86,20 @@ export function PathFunnel() {
   };
 
   return (
-    <section ref={root} aria-labelledby="funnel-title" className="mt-28 flex flex-col gap-7">
+    <section ref={root} aria-labelledby="funnel-title" className="flex flex-col gap-8">
       <div className="flex max-w-[720px] flex-col gap-3.5">
-        <span className="font-mono text-xs uppercase tracking-[0.1em] text-primary">
+        <span className="text-[13px] font-medium text-quiet">
           OWASP/NodeGoat · full run, four of five flagged paths fired
         </span>
         <h2
           id="funnel-title"
-          className="font-heading text-[clamp(2rem,4vw,2.75rem)] leading-none font-black tracking-[-0.035em]"
+          className="font-heading text-[clamp(2rem,4.5vw,3.5rem)] leading-[1.02] font-black tracking-[-0.04em]"
         >
           {/* non-breaking spaces keep each count with its word: never "1 / exploited" */}
           13{"\u00a0"}paths scored. 4{"\u00a0"}fired. 4{"\u00a0"}exploited.{" "}
           <span className="text-fixed">1{"\u00a0"}fixed.</span>
         </h2>
-        <p className="max-w-[62ch] text-sm leading-relaxed text-muted-foreground">
+        <p className="max-w-[56ch] text-[15px] leading-[1.7] text-quiet">
           Four of the five paths triage marked exploitable were fired in the sandbox and returned proof — the two
           documented NodeGoat benchmark flaws plus two more exploits; the top one was patched and the same attack
           re-fired.
@@ -108,7 +108,7 @@ export function PathFunnel() {
 
       {/* items-start: the list rows and the curve starts share the same 36px pitch, so row i lines
           up with curve i only if both columns begin at the top of the card */}
-      <div className="flex flex-wrap items-start gap-6 bg-card p-5 shadow-card sm:p-7">
+      <div className="flex flex-wrap items-start gap-8 bg-card p-6 shadow-card sm:p-10">
         <ol
           aria-label="Scored paths"
           className="relative m-0 w-full max-w-[420px] min-w-0 flex-[1_1_400px] list-none p-0 sm:[height:var(--rows-h)]"

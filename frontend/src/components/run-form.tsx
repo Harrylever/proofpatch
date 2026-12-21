@@ -64,14 +64,14 @@ export function RunForm({
     <form onSubmit={submit}>
       <Tabs value={tab} onValueChange={(v) => setTab(v as "repo" | "paste")} className="gap-6">
         <div className="flex flex-wrap items-baseline justify-between gap-4">
-          <h2 className="font-heading text-4xl font-black tracking-[-0.03em]">Run a proof</h2>
+          <h2 className="font-heading text-[clamp(2rem,4.5vw,3.5rem)] leading-[1.02] font-black tracking-[-0.04em]">Run a proof</h2>
           <TabsList>
             <TabsTrigger value="repo">GitHub repo</TabsTrigger>
             <TabsTrigger value="paste">Paste code</TabsTrigger>
           </TabsList>
         </div>
 
-        <div className="flex flex-col gap-5 bg-card p-6 shadow-popover shadow-panel">
+        <div className="flex flex-col gap-6 bg-card p-8 shadow-popover shadow-panel">
           <TabsContent value="repo" className="flex flex-col gap-5">
             <label htmlFor="repo-url" className="flex flex-col gap-2">
               <span className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">

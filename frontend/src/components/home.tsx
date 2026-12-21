@@ -2,11 +2,9 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
 import { ClosingCta } from "@/components/closing";
-import { Cost } from "@/components/cost";
-import { Coverage } from "@/components/coverage";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
-import { Benchmarks, Comparison, LabLive, Loop, Platform, Pricing, ProofStrip, SeamHero } from "@/components/landing";
+import { Benchmarks, Comparison, LabLive, Platform, Pricing, ProofStrip, SeamHero } from "@/components/landing";
 import { Mark } from "@/components/logo";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
@@ -172,26 +170,19 @@ export function Home() {
             <ProofStrip />
             <LabLive />
             <Comparison />
-            <div className="mx-auto w-full max-w-[1240px] px-4 sm:px-8">
+            <div className="mx-auto w-full max-w-[1240px] px-5 pt-20 sm:px-8 sm:pt-28">
               {/* PathFunnel strands stay: not in the artifact, and a downgrade to lose (docs/PARITY.md D5). */}
               <PathFunnel />
-              <Reveal delay={60}>
-                <Cost />
-              </Reveal>
-              <Loop />
-              <Platform />
-              <Reveal delay={60}>
-                <Coverage />
-              </Reveal>
             </div>
+            <Platform />
             <Benchmarks />
             <Reveal delay={90}>
-              <div id="run" className="mx-auto mt-24 w-full max-w-[820px] scroll-mt-8 px-4 sm:px-8">
+              <div id="run" className="mx-auto w-full max-w-[820px] scroll-mt-8 px-5 py-20 sm:px-8 sm:py-28">
                 <RunForm health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
                 <TrustNote health={health} offline={workerDown} />
               </div>
             </Reveal>
-            <div className="mx-auto w-full max-w-[1240px] px-4 sm:px-8">
+            <div className="mx-auto w-full max-w-[1240px] px-5 pb-12 sm:px-8">
               <Reveal delay={120}>
                 <Gallery onOpen={open} />
               </Reveal>
