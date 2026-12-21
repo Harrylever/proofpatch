@@ -27,7 +27,7 @@ must stay labelled that way on the site until its done-when test passes.
 | D3 | Phone landing | Mobile | partial | Current site is responsive; done when the phone artboard's layout is checked at 390px and passes | S |
 | D4 | Design tokens from the ProofPatch design system | tokens | partial | Tailwind theme is close but not taken from the system artifact; done when tokens (colour, type, spacing) are installed and the landing uses them | S |
 | D5 | PathFunnel elastic strands (hover/drag, reduced-motion fallback) | — | keep | Not in the artifact (its loop is a static 5-step list); re-skin to the new tokens, never drop | S |
-| N1 | Docs page (nav "Docs") | Main | missing | No docs page; README only. Done when a docs route covers setup, CLI, worker API, sandbox rules | M |
+| N1 | Docs page (nav "Docs") | Main | have (branch) | `/docs` (`frontend/src/app/docs/page.tsx` + `components/docs.tsx`): overview, quick start, proof/fix rules, frameworks, CLI, worker API, PR Guard, sandbox rules, limits, troubleshooting, removing; FAQ section on the landing (`components/faq.tsx`); nav/footer point at `/docs`. Done when merged to `main` | M |
 | N2 | Proof ledger page (nav "Proof ledger") | Main | partial | Gallery is inline on the landing; done when a full ledger page lists saved runs with status and replay links | M |
 | N3 | Benchmarks table (mapped / proven / fixed / run date, failures included) | Main | partial | README table + run-view bench exist; done when a public page/section shows the table with replay links | S |
 | N4 | Pricing (Open / Team / Enterprise) | Main | have (branch) | Team tier US$10; proposed features noted under the cards | S |
