@@ -145,15 +145,15 @@ export function Home() {
               <a href={`${REPO_URL}#readme`} target="_blank" rel="noreferrer" className="transition-colors hover:text-[#fbfaf9]">Docs</a>
             </nav>
             <div className="flex items-center gap-4">
-              <ThemeToggle />
+              <ThemeToggle className="border-[#fbfaf9]/25 text-[#fbfaf9]/70 hover:bg-[#fbfaf9]/10 hover:text-[#fbfaf9]" />
               <p
-                className="hidden items-center gap-2 text-right font-mono text-[11.5px] whitespace-nowrap text-[#fbfaf9]/60 sm:flex"
+                className="hidden items-center gap-2 text-right text-sm whitespace-nowrap text-[#fbfaf9]/60 sm:flex"
                 aria-live="polite"
                 title={status.full || undefined}
               >
-                <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
+                <span aria-hidden className={cn("inline-block size-1.5 shrink-0", workerDown || (health && !health.sandbox) ? "bg-fail" : health ? "bg-pass" : "border border-[#fbfaf9]/50")} />
                 <span className="sr-only">{status.full}</span>
-                {status.short.split(" · ")[0]}
+                <span aria-hidden>{status.short.split(" · ")[0]}</span>
               </p>
               <a
                 href="#run"
@@ -177,7 +177,7 @@ export function Home() {
             <Platform />
             <Benchmarks />
             <Reveal delay={90}>
-              <div id="run" className="mx-auto w-full max-w-[820px] scroll-mt-8 px-5 py-20 sm:px-8 sm:py-28">
+              <div id="run" className="mx-auto w-full max-w-[1120px] scroll-mt-8 px-5 py-20 sm:px-8 sm:py-28">
                 <RunForm health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
                 <TrustNote health={health} offline={workerDown} />
               </div>
@@ -186,7 +186,9 @@ export function Home() {
               <Reveal delay={120}>
                 <Gallery onOpen={open} />
               </Reveal>
-              <Pricing />
+            </div>
+            <Pricing />
+            <div className="mx-auto w-full max-w-[1120px] px-5 pb-12 sm:px-8">
               <ClosingCta />
               <SiteFooter />
             </div>

@@ -29,12 +29,19 @@ export function SiteFooter() {
           ))}
         </nav>
       </div>
-      <div
-        aria-hidden
-        className="mt-12 font-heading text-[clamp(4rem,17vw,15rem)] leading-[0.8] font-black tracking-[-0.06em] text-ink select-none"
-      >
-        proofpatch
-      </div>
+      <svg viewBox="0 0 1000 156" aria-hidden focusable="false" className="mt-12 block h-auto w-full text-ink">
+        <text
+          x="0"
+          y="128"
+          textLength="1000"
+          lengthAdjust="spacingAndGlyphs"
+          fill="currentColor"
+          className="font-heading"
+          style={{ fontSize: 178, fontWeight: 600, letterSpacing: "-0.04em" }}
+        >
+          proofpatch
+        </text>
+      </svg>
     </footer>
   );
 }

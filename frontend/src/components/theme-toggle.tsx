@@ -1,5 +1,7 @@
 "use client";
 
+import { cn } from "@/lib/utils";
+
 import { useEffect, useSyncExternalStore } from "react";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ComputerIcon, Moon02Icon, Sun03Icon } from "@hugeicons/core-free-icons";
@@ -44,7 +46,7 @@ function apply(mode: ThemeMode) {
 }
 
 /** Small header toggle cycling system → light → dark → system, remembered in localStorage. */
-export function ThemeToggle() {
+export function ThemeToggle({ className }: { className?: string } = {}) {
   const mode = useSyncExternalStore(subscribe, readMode, systemOnServer);
 
   useEffect(() => {
@@ -72,7 +74,7 @@ export function ThemeToggle() {
       }}
       aria-label={label}
       title={label}
-      className="grid size-7 shrink-0 place-items-center rounded-none border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className={cn("grid size-7 shrink-0 place-items-center rounded-none border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50", className)}
     >
       <HugeiconsIcon icon={ICON[mode]} size={15} aria-hidden />
     </button>

@@ -54,17 +54,16 @@ export function SeamHero({
         <div className="absolute inset-y-0 left-0 w-1/2 [background:radial-gradient(60%_70%_at_20%_70%,rgba(255,100,100,0.22),transparent_70%)]" />
         <div className="absolute inset-y-0 right-0 w-1/2 [background:radial-gradient(60%_70%_at_80%_70%,rgba(64,199,134,0.18),transparent_70%)]" />
         <div className="absolute inset-x-0 bottom-0 h-1/2 bg-[linear-gradient(to_top,rgba(18,14,12,0.9),transparent)]" />
-        <div className="seam-crack absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[linear-gradient(to_bottom,transparent_5%,rgba(251,250,249,0.9)_45%,rgba(251,250,249,0.35)_75%,transparent)]" />
-        <div className="seam-crack absolute inset-y-0 left-1/2 w-[120px] -translate-x-1/2 [background:radial-gradient(closest-side,rgba(251,250,249,0.12),transparent)]" />
+        <div className="seam-crack absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[linear-gradient(to_bottom,transparent,rgba(251,250,249,0.7)_12%,rgba(251,250,249,0.08)_24%,rgba(251,250,249,0.08)_80%,rgba(251,250,249,0.7)_92%,transparent)]" />
+        <div className="seam-crack absolute bottom-0 left-1/2 h-1/3 w-[220px] -translate-x-1/2 [background:radial-gradient(50%_60%_at_50%_100%,rgba(251,250,249,0.14),transparent)]" />
       </div>
 
       <div className={cn(CONTAINER, "relative py-28 text-center sm:py-36")}>
         <Reveal>
-          <p className="mb-7 inline-flex items-center gap-2.5 text-[15px] text-lab-quiet">
-            <span aria-hidden className="size-1.5 bg-pass" />
-            PR Guard re-fires every past exploit on every pull request.
-            <a href="#platform" className="text-signal-dark underline-offset-4 hover:underline">
-              Not live yet
+          <p className="mx-auto mb-8 max-w-[64ch] text-[15px] leading-relaxed text-balance text-lab-quiet">
+            Coming next: PR Guard re-fires every past exploit on every pull request.{" "}
+            <a href="#platform" className="whitespace-nowrap text-signal-dark underline-offset-4 hover:underline">
+              See the platform
             </a>
           </p>
         </Reveal>
@@ -74,7 +73,7 @@ export function SeamHero({
           </h1>
         </Reveal>
         <Reveal delay={160}>
-          <p className="mx-auto mt-8 max-w-[46ch] text-lg leading-[1.7] text-lab-quiet sm:text-xl">
+          <p className="mx-auto mt-8 max-w-[46ch] text-lg leading-[1.7] text-pretty text-lab-quiet sm:text-xl">
             Scanners hand you a list of maybes. proofpatch exploits each finding in a sandbox, writes the fix, and fires
             the same attack again.
           </p>
@@ -165,7 +164,7 @@ function HeroRunForm({
 
 export function SeamBand() {
   return (
-    <section aria-label="One request, two endings" className={cn(CONTAINER, "py-24 sm:py-36")}>
+    <section aria-label="One request, two endings" className={cn(CONTAINER, "pt-24 pb-16 sm:pt-36 sm:pb-24")}>
       <Reveal className="grid grid-cols-1 items-start gap-14 md:grid-cols-[1fr_auto_1fr] md:gap-0">
         <div className="md:pr-14 md:text-right">
           <p className="mb-7 text-[15px] font-medium text-quiet">Before the patch</p>
@@ -451,7 +450,7 @@ const PLATFORM: { title: string; body: string; snippet: string; live?: boolean }
 
 export function Platform() {
   return (
-    <section id="platform" className={cn(SECTION, "scroll-mt-8 pt-0 sm:pt-0")}>
+    <section id="platform" className={cn(SECTION, "scroll-mt-8")}>
       <SectionHead
         label="The platform"
         title="From one proof to a codebase that stays proven."
@@ -485,7 +484,7 @@ export function Benchmarks() {
       <Reveal className="flex flex-wrap gap-14 bg-lab p-8 text-[#fbfaf9] sm:p-16 lg:gap-20">
         <div className="flex-[1_1_300px]">
           <p className={cn(LABEL, "mb-5 text-lab-quiet")}>Benchmarks, in public</p>
-          <h2 className={cn(H2, "text-[clamp(2rem,4vw,3rem)]")}>Scored on apps built to be broken.</h2>
+          <h2 className={cn(H2, "text-[clamp(2rem,4vw,3rem)] leading-[1.05]")}>Scored on apps built to be broken.</h2>
           <p className="mt-6 max-w-[360px] text-[17px] leading-[1.7] text-lab-quiet">
             Every run is saved and replayable, failures included.
           </p>
@@ -522,10 +521,10 @@ export function Benchmarks() {
                   <th scope="row" className="text-left font-normal">
                     {name}
                   </th>
-                  <td>[—]</td>
-                  <td>[—]</td>
-                  <td>[—]</td>
-                  <td className="text-lab-quiet">next</td>
+                  <td className="text-lab-quiet">—</td>
+                  <td className="text-lab-quiet">—</td>
+                  <td className="text-lab-quiet">—</td>
+                  <td className="whitespace-nowrap text-lab-quiet">Next</td>
                 </tr>
               ))}
             </tbody>
@@ -562,14 +561,14 @@ const TIERS: { name: string; price: string; note: string; features: string[]; da
 
 export function Pricing() {
   return (
-    <section id="pricing" className={cn(SECTION, "scroll-mt-8")}>
+    <section id="pricing" className={cn(SECTION, "scroll-mt-8 pb-16 sm:pb-20")}>
       <SectionHead label="Pricing" title="Pay for proofs, not seats." />
       <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
         {TIERS.map((t, i) => (
           <Reveal key={t.name} delay={i * 90} className="flex">
             <div className={cn("flex-1 p-9", t.dark ? "bg-ink text-paper" : "border border-hairline")}>
               <h3 className="m-0 text-xl font-medium">{t.name}</h3>
-              <div className="mt-8 mb-2 text-6xl font-semibold tracking-[-0.045em]">{t.price}</div>
+              <div className="mt-8 mb-2 text-[clamp(2.5rem,4vw,3.75rem)] leading-none font-semibold tracking-[-0.045em] whitespace-nowrap">{t.price}</div>
               <p className={cn("mb-9 text-[15px]", t.dark ? "text-lab-quiet" : "text-quiet")}>{t.note}</p>
               <ul className="m-0 list-disc pl-4.5 text-[15px] leading-[2.1]">
                 {t.features.map((f) => (

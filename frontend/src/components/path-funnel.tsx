@@ -88,12 +88,12 @@ export function PathFunnel() {
   return (
     <section ref={root} aria-labelledby="funnel-title" className="flex flex-col gap-8">
       <div className="flex max-w-[720px] flex-col gap-3.5">
-        <span className="text-[13px] font-medium text-quiet">
+        <span className="text-[15px] font-medium text-quiet">
           OWASP/NodeGoat · full run, four of five flagged paths fired
         </span>
         <h2
           id="funnel-title"
-          className="font-heading text-[clamp(2rem,4.5vw,3.5rem)] leading-[1.02] font-black tracking-[-0.04em]"
+          className="font-heading text-[clamp(2rem,4.5vw,3.5rem)] leading-[1.02] font-semibold tracking-[-0.045em]"
         >
           {/* non-breaking spaces keep each count with its word: never "1 / exploited" */}
           13{"\u00a0"}paths scored. 4{"\u00a0"}fired. 4{"\u00a0"}exploited.{" "}
@@ -108,7 +108,7 @@ export function PathFunnel() {
 
       {/* items-start: the list rows and the curve starts share the same 36px pitch, so row i lines
           up with curve i only if both columns begin at the top of the card */}
-      <div className="flex flex-wrap items-start gap-8 bg-card p-6 shadow-card sm:p-10">
+      <div className="flex flex-wrap items-start gap-6 bg-card p-6 shadow-card sm:p-8">
         <ol
           aria-label="Scored paths"
           className="relative m-0 w-full max-w-[420px] min-w-0 flex-[1_1_400px] list-none p-0 sm:[height:var(--rows-h)]"
@@ -157,7 +157,7 @@ export function PathFunnel() {
                           : undefined
                       }
                       className={cn(
-                        "font-sans text-[10px] font-semibold uppercase tracking-[0.08em]",
+                        "font-sans text-xs font-medium",
                         proven || p.outcome === "fixed"
                           ? "text-fixed"
                           : p.outcome === "exploited"
@@ -165,7 +165,7 @@ export function PathFunnel() {
                             : "text-muted-foreground",
                       )}
                     >
-                      {proven ? "exploited · fixed" : p.outcome === "exploited" ? "exploited" : "not proven"}
+                      {proven ? "Exploited, fixed" : p.outcome === "exploited" ? "Exploited" : "Not proven"}
                     </span>
                   )}
                   <span className={cn("tabular-nums", proven && "pv-heal font-bold text-fixed")} style={proven ? vars(d, d2) : undefined}>
@@ -235,7 +235,7 @@ export function PathFunnel() {
           aria-hidden
           viewBox={`0 0 ${W} ${HEIGHT}`}
           preserveAspectRatio="none"
-          className="hidden min-w-[220px] flex-[1_1_320px] cursor-grab touch-pan-y select-none sm:block"
+          className="hidden min-w-[200px] flex-[1_1_220px] cursor-grab touch-pan-y select-none sm:block"
           style={{ height: HEIGHT }}
         >
           {PATHS.map((p, i) => {
@@ -277,7 +277,7 @@ export function PathFunnel() {
       </div>
 
       {/* "not proven" is about the attempt, not the score: say what the score is and why the 9/10 stayed unproven */}
-      <p className="m-0 max-w-[90ch] text-xs leading-relaxed text-muted-foreground">
+      <p className="m-0 max-w-[80ch] text-sm leading-relaxed text-quiet">
         Score is triage&apos;s risk estimate from one model call per path, not a proof. Not proven means the sandbox
         produced no proof. On POST /login the model did not return a usable attack, so the sandbox never fired it.
       </p>
@@ -288,7 +288,7 @@ export function PathFunnel() {
 function Stage({ at, label, tone, detail }: { at: number; label: string; tone: string; detail: string }) {
   return (
     <div className="pv-in flex flex-col gap-0.5 border-t border-border pt-3" style={vars(at)}>
-      <span className={cn("text-[11px] font-semibold uppercase tracking-[0.1em]", tone)}>{label}</span>
+      <span className={cn("text-[13px] font-medium", tone)}>{label}</span>
       <span className="font-mono text-xs">{detail}</span>
     </div>
   );
