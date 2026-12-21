@@ -23,14 +23,17 @@ const EYEBROW = "text-[13px] font-medium text-quiet";
 const H2 = "font-heading text-[clamp(2rem,4.5vw,3.5rem)] leading-[1.02] font-black tracking-[-0.04em]";
 const HEAD = "mb-12 sm:mb-16";
 
-function SectionHead({ eyebrow, title, lede }: { eyebrow: string; title: string; lede?: string }) {
+function SectionHead({ index, eyebrow, title, lede }: { index: string; eyebrow: string; title: string; lede?: string }) {
   return (
-    <Reveal className={cn(HEAD, "flex flex-wrap items-end justify-between gap-x-12 gap-y-6")}>
-      <div className="max-w-[820px]">
-        <p className={cn(EYEBROW, "mb-4")}>{eyebrow}</p>
-        <h2 className={H2}>{title}</h2>
+    <Reveal className={HEAD}>
+      <div className="mb-8 flex items-baseline justify-between gap-6 border-t border-hairline pt-5 sm:mb-10">
+        <p className={EYEBROW}>{eyebrow}</p>
+        <span className="font-mono text-xs text-quiet">{index}</span>
       </div>
-      {lede && <p className="m-0 max-w-[380px] text-[15px] leading-[1.7] text-quiet">{lede}</p>}
+      <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-6">
+        <h2 className={cn(H2, "max-w-[820px]")}>{title}</h2>
+        {lede && <p className="m-0 max-w-[380px] text-[15px] leading-[1.7] text-quiet">{lede}</p>}
+      </div>
     </Reveal>
   );
 }
@@ -49,40 +52,55 @@ export function SeamHero({
   onStarted: (runId: string) => void;
 }) {
   return (
-    <section id="top" className={cn(CONTAINER, "pt-16 pb-12 sm:pt-24 sm:pb-16")}>
-      <Reveal className="mb-8 flex flex-wrap items-center gap-2.5">
-        <span className="inline-flex h-7 items-center gap-2 px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--ring)]">
-          <span aria-hidden className="size-1.5 bg-[#00a35c]" />
-          <span>
-            <span className="font-semibold text-signal">New</span> · PR Guard re-fires every past exploit on every
-            pull request
-          </span>
-        </span>
-        <a href="#platform" className="text-[13px] text-signal hover:underline">
-          See what’s new →
-        </a>
-      </Reveal>
-      <Reveal delay={70}>
-        <h1 className="max-w-[1100px] font-heading text-[clamp(3rem,10vw,8.5rem)] leading-[0.88] font-black tracking-[-0.05em]">
-          Same attack.
-          <br />
-          Different <span className="text-pass-ink">ending.</span>
-        </h1>
-      </Reveal>
-      <Reveal delay={140} className="mt-12 flex flex-wrap items-end justify-between gap-x-16 gap-y-10">
-        <p className="m-0 max-w-[460px] text-lg leading-[1.6] text-quiet sm:text-xl">
-          Scanners hand you a list of maybes. proofpatch exploits each finding in a sandbox, writes the fix, and fires
-          the same attack again.
-        </p>
-        <HeroRunForm health={health} busy={busy} offline={offline} onStarted={onStarted} />
-      </Reveal>
+    <section id="top" className="relative overflow-hidden bg-lab text-[#fbfaf9]">
+      {/* Backdrop: the split mark at full scale, red half bleeding from the right, green from the left. */}
+      <div aria-hidden className="pointer-events-none absolute inset-0">
+        <div className="absolute -top-1/3 right-[-10%] size-[900px] opacity-60 [background:radial-gradient(closest-side,rgba(255,100,100,0.3),transparent_70%)]" />
+        <div className="absolute -bottom-1/3 left-[-10%] size-[900px] opacity-60 [background:radial-gradient(closest-side,rgba(64,199,134,0.24),transparent_70%)]" />
+        <svg
+          viewBox="0 0 32 32"
+          className="absolute top-1/2 right-[-6%] hidden h-[720px] w-[720px] -translate-y-1/2 lg:block"
+        >
+          <path d="M0 0H30L0 30Z" fill="#ff6464" opacity="0.9" />
+          <path d="M32 2V32H2Z" fill="#40c786" opacity="0.9" />
+        </svg>
+      </div>
 
-      <Reveal delay={200}>
-        <SeamFigure />
-      </Reveal>
-      <Reveal as="p" delay={260} className="mt-4 text-[13px] text-quiet">
-        A real run on the Express demo app: SQL injection on POST /login, 4 model calls, US$0.0075.
-      </Reveal>
+      <div className={cn(CONTAINER, "relative pt-16 pb-16 sm:pt-24 sm:pb-24")}>
+        <Reveal className="mb-8 flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex h-7 items-center gap-2 px-3 text-[13px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.28)]">
+            <span aria-hidden className="size-1.5 bg-pass" />
+            <span>
+              <span className="font-semibold text-signal-dark">New</span> · PR Guard re-fires every past exploit on
+              every pull request
+            </span>
+          </span>
+          <a href="#platform" className="text-[13px] text-signal-dark hover:underline">
+            See what’s new →
+          </a>
+        </Reveal>
+        <Reveal delay={70}>
+          <h1 className="max-w-[1100px] font-heading text-[clamp(3rem,10vw,8.5rem)] leading-[0.88] font-black tracking-[-0.05em]">
+            Same attack.
+            <br />
+            Different <span className="text-pass">ending.</span>
+          </h1>
+        </Reveal>
+        <Reveal delay={140} className="mt-12 flex flex-wrap items-end justify-between gap-x-16 gap-y-10">
+          <p className="m-0 max-w-[460px] text-lg leading-[1.6] text-lab-quiet sm:text-xl">
+            Scanners hand you a list of maybes. proofpatch exploits each finding in a sandbox, writes the fix, and fires
+            the same attack again.
+          </p>
+          <HeroRunForm health={health} busy={busy} offline={offline} onStarted={onStarted} />
+        </Reveal>
+
+        <Reveal delay={200}>
+          <SeamFigure />
+        </Reveal>
+        <Reveal as="p" delay={260} className="mt-4 text-[13px] text-lab-quiet">
+          A real run on the Express demo app: SQL injection on POST /login, 4 model calls, US$0.0075.
+        </Reveal>
+      </div>
     </section>
   );
 }
@@ -124,7 +142,7 @@ function HeroRunForm({
 
   return (
     <form onSubmit={submit} className="w-full max-w-[520px] flex-[1_1_440px]">
-      <div className="flex bg-card shadow-[inset_0_0_0_1px_var(--ink)]">
+      <div className="flex bg-[#fbfaf9] text-ink">
         <label htmlFor="hero-repo" className="sr-only">
           Public GitHub repo URL
         </label>
@@ -135,7 +153,7 @@ function HeroRunForm({
           placeholder="github.com/owner/repo"
           autoComplete="off"
           spellCheck={false}
-          className="h-14 flex-1 rounded-none border-0 bg-transparent px-4 font-mono text-sm shadow-none focus-visible:ring-0"
+          className="h-14 flex-1 rounded-none border-0 bg-transparent px-4 font-mono text-sm text-ink placeholder:text-quiet shadow-none focus-visible:ring-0"
         />
         <Button
           type="submit"
@@ -150,12 +168,12 @@ function HeroRunForm({
         </Button>
       </div>
       {error && (
-        <p role="alert" className="mt-2 text-sm text-fail-ink">
+        <p role="alert" className="mt-2 text-sm text-fail">
           {error}
         </p>
       )}
       {offline && !error && (
-        <p className="mt-2 text-sm text-quiet">The worker is offline right now, so a run can’t start.</p>
+        <p className="mt-2 text-sm text-lab-quiet">The worker is offline right now, so a run can’t start.</p>
       )}
     </form>
   );
@@ -165,39 +183,47 @@ function SeamFigure() {
   return (
     <figure
       aria-label="The same request before and after the patch, split along the seam"
-      className="relative mt-16 shadow-panel sm:mt-20 sm:h-[420px]"
+      className="relative mt-16 overflow-hidden shadow-[0_0_0_1px_rgba(255,255,255,0.14)] sm:mt-20 sm:h-[440px]"
     >
-      <div aria-hidden className="absolute inset-0 hidden bg-fail-soft sm:block" style={{ clipPath: "polygon(0 0, 61.6% 0, 37.6% 100%, 0 100%)" }} />
-      <div aria-hidden className="absolute inset-0 hidden bg-pass-soft sm:block" style={{ clipPath: "polygon(62.4% 0, 100% 0, 100% 100%, 38.4% 100%)" }} />
+      {/* The two halves: a diagonal seam on wider screens, stacked tinted blocks on phones. */}
+      <div aria-hidden className="absolute inset-0 hidden bg-[#2a1512] sm:block" style={{ clipPath: "polygon(0 0, 61.6% 0, 37.6% 100%, 0 100%)" }} />
+      <div aria-hidden className="absolute inset-0 hidden bg-[#0e261b] sm:block" style={{ clipPath: "polygon(62.4% 0, 100% 0, 100% 100%, 38.4% 100%)" }} />
+      <div
+        aria-hidden
+        className="seam-sweep absolute inset-0 hidden sm:block"
+        style={{
+          clipPath: "polygon(61.6% 0, 62.4% 0, 38.4% 100%, 37.6% 100%)",
+          background: "linear-gradient(to bottom, #ff6464, #40c786)",
+        }}
+      />
 
       <div className="relative grid gap-0 sm:absolute sm:inset-0 sm:block">
-        <div className="bg-fail-soft p-7 font-mono text-sm leading-[1.9] sm:absolute sm:top-10 sm:left-[5%] sm:w-[36%] sm:bg-transparent sm:p-0">
+        <div className="bg-[#2a1512] p-7 font-mono text-sm leading-[1.9] sm:absolute sm:top-10 sm:left-[5%] sm:w-[36%] sm:bg-transparent sm:p-0">
           <div className="mb-5 font-sans text-xs font-semibold tracking-[0.1em] uppercase">
-            Before the patch <span className="ml-2.5 text-[10px] text-fail-ink">Attack works</span>
+            Before the patch <span className="ml-2.5 text-[10px] text-fail">Attack works</span>
           </div>
-          <div className="text-quiet">POST /login</div>
-          <div>{`{"username":"' OR 1=1 --"}`}</div>
-          <div className="mt-3 font-bold text-fail-ink">← HTTP 200</div>
-          <div>
+          <div className="text-lab-quiet">POST /login</div>
+          <div className="text-[#fbfaf9]">{`{"username":"' OR 1=1 --"}`}</div>
+          <div className="mt-3 font-bold text-fail">← HTTP 200</div>
+          <div className="text-[#fbfaf9]">
             {'{"users":[{"username":"'}
-            <mark className="bg-[#ffd2cd] font-bold text-fail-ink">admin</mark>
+            <mark className="bg-[#5a1f1c] font-bold text-fail">admin</mark>
             {'"}]}'}
           </div>
         </div>
-        <div className="bg-pass-soft p-7 font-mono text-sm leading-[1.9] sm:absolute sm:right-[5%] sm:bottom-10 sm:w-[36%] sm:bg-transparent sm:p-0 sm:text-right">
+        <div className="bg-[#0e261b] p-7 font-mono text-sm leading-[1.9] sm:absolute sm:right-[5%] sm:bottom-10 sm:w-[36%] sm:bg-transparent sm:p-0 sm:text-right">
           <div className="mb-5 font-sans text-xs font-semibold tracking-[0.1em] uppercase">
-            <span className="mr-2.5 text-[10px] text-pass-ink">Same attack fails</span> After the patch
+            <span className="mr-2.5 text-[10px] text-pass">Same attack fails</span> After the patch
           </div>
-          <div className="text-quiet">POST /login</div>
-          <div>{`{"username":"' OR 1=1 --"}`}</div>
-          <div className="mt-3 font-bold text-pass-ink">← HTTP 401</div>
-          <div>{'{"error":"invalid credentials"}'}</div>
+          <div className="text-lab-quiet">POST /login</div>
+          <div className="text-[#fbfaf9]">{`{"username":"' OR 1=1 --"}`}</div>
+          <div className="mt-3 font-bold text-pass">← HTTP 401</div>
+          <div className="text-[#fbfaf9]">{'{"error":"invalid credentials"}'}</div>
         </div>
       </div>
 
-      <div className="relative mx-auto my-5 w-fit bg-card px-4 py-3 text-center font-mono text-xs leading-relaxed shadow-card sm:absolute sm:top-1/2 sm:left-1/2 sm:m-0 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:whitespace-nowrap">
-        server.js <span className="text-pass-ink">+2</span> <span className="text-fail-ink">−2</span> · re-fired, byte
-        for byte
+      <div className="relative mx-auto my-5 w-fit bg-lab-card px-4 py-3 text-center font-mono text-xs leading-relaxed text-[#fbfaf9] shadow-[0_0_0_1px_rgba(255,255,255,0.16)] sm:absolute sm:top-1/2 sm:left-1/2 sm:m-0 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:whitespace-nowrap">
+        server.js <span className="text-pass">+2</span> <span className="text-fail">−2</span> · re-fired, byte for byte
       </div>
     </figure>
   );
@@ -228,13 +254,13 @@ export function ProofStrip() {
           >
             <div
               className={cn(
-                "font-heading text-[44px] leading-none font-extrabold tracking-[-0.03em]",
+                "font-heading text-[clamp(2.5rem,4.5vw,4rem)] leading-none font-extrabold tracking-[-0.03em]",
                 s.ours && "text-pass-ink",
               )}
             >
               {s.value}
             </div>
-            <p className="mt-3 text-sm text-quiet">{s.label}</p>
+            <p className="mt-4 max-w-[22ch] text-sm leading-snug text-quiet">{s.label}</p>
           </Reveal>
         ))}
       </div>
@@ -396,7 +422,7 @@ const CMP: [string, string, string, string][] = [
 export function Comparison() {
   return (
     <section id="how" className={cn(SECTION, "scroll-mt-8")}>
-      <SectionHead eyebrow="Why proof" title="Scanners flag. Pentests investigate. proofpatch proves." />
+      <SectionHead index="01" eyebrow="Why proof" title="Scanners flag. Pentests investigate. proofpatch proves." />
       <Reveal delay={80} className="overflow-x-auto">
         <table className="w-full min-w-[760px] border-separate border-spacing-0 text-[15px]">
           <thead>
@@ -473,21 +499,25 @@ export function Platform() {
   return (
     <section id="platform" className={cn(SECTION, "scroll-mt-8 pt-0 sm:pt-0")}>
       <SectionHead
+        index="02"
         eyebrow="The platform"
         title="From one proof to a codebase that stays proven."
         lede="Marked New: proposed features, not live yet."
       />
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 border-t border-hairline md:grid-cols-2">
         {PLATFORM.map((c, i) => (
-          <Reveal key={c.title} delay={(i % 3) * 90} className="flex">
-          <article className="flex flex-1 flex-col gap-4 bg-card p-8 shadow-card">
-            <span className={cn("text-[10px] font-semibold tracking-[0.1em] uppercase", c.live ? "text-quiet" : "text-signal")}>
-              {c.live ? "Live today" : "New"}
-            </span>
-            <h3 className="m-0 text-[22px] font-extrabold tracking-[-0.02em]">{c.title}</h3>
-            <p className="m-0 text-[15px] leading-[1.7] text-quiet">{c.body}</p>
-            <div className="mt-auto bg-chip px-4 py-3 font-mono text-xs leading-[1.8]">{c.snippet}</div>
-          </article>
+          <Reveal key={c.title} delay={(i % 2) * 80} className="border-b border-hairline md:odd:border-r">
+            <article className="group flex h-full flex-col gap-4 p-8 transition-colors hover:bg-card">
+              <div className="flex items-center justify-between gap-4">
+                <span className="font-mono text-xs text-quiet">{String(i + 1).padStart(2, "0")}</span>
+                <span className={cn("text-[10px] font-semibold tracking-[0.1em] uppercase", c.live ? "text-quiet" : "text-signal")}>
+                  {c.live ? "Live today" : "New"}
+                </span>
+              </div>
+              <h3 className="m-0 text-[28px] font-extrabold tracking-[-0.03em]">{c.title}</h3>
+              <p className="m-0 max-w-[46ch] text-[15px] leading-[1.7] text-quiet">{c.body}</p>
+              <div className="mt-auto pt-4 font-mono text-xs leading-[1.8] text-quiet">{c.snippet}</div>
+            </article>
           </Reveal>
         ))}
       </div>
@@ -581,13 +611,13 @@ const TIERS: { name: string; price: string; note: string; features: string[]; da
 export function Pricing() {
   return (
     <section id="pricing" className={cn(SECTION, "scroll-mt-8")}>
-      <SectionHead eyebrow="Pricing" title="Pay for proofs, not seats." />
+      <SectionHead index="03" eyebrow="Pricing" title="Pay for proofs, not seats." />
       <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
         {TIERS.map((t, i) => (
           <Reveal key={t.name} delay={i * 90} className="flex">
-          <div className={cn("flex-1 p-9", t.dark ? "bg-ink text-paper" : "bg-card shadow-card")}>
+          <div className={cn("flex-1 p-9", t.dark ? "bg-ink text-paper" : "border border-hairline")}>
             <h3 className="m-0 text-xl font-semibold">{t.name}</h3>
-            <div className="mt-6 mb-2 text-5xl font-black tracking-[-0.04em]">{t.price}</div>
+            <div className="mt-8 mb-2 text-6xl font-black tracking-[-0.04em]">{t.price}</div>
             <p className={cn("mb-8 text-sm", t.dark ? "text-lab-quiet" : "text-quiet")}>{t.note}</p>
             <ul className="m-0 list-disc pl-4.5 text-sm leading-[2.1]">
               {t.features.map((f) => (

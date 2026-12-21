@@ -460,3 +460,17 @@
     opacity: 1;
   }
 }
+
+
+/* ── The Seam: hero seam glow ───────────────────────────── */
+
+.seam-sweep {
+  animation: seam-glow 4.5s ease-in-out infinite;
+}
+@keyframes seam-glow {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .seam-sweep { animation: none; opacity: 0.8; }
+}
