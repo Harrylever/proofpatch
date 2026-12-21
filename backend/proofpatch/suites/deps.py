@@ -8,6 +8,7 @@ counts every package as checked or unchecked, so "no advisory" is never confused
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from pathlib import Path
 
 from . import lockfiles, make_finding, osv
@@ -91,7 +92,7 @@ def _patterns(name: str, ecosystem: str) -> list[re.Pattern]:
                 re.compile(rf"""\bimport\s+['"]{n}(?:/[^'"]*)?['"]""")]
     if ecosystem == "PyPI":
         mod = re.escape(name.lower().replace("-", "_"))
-        return [re.compile(rf"^\s*(?:import|from)\s+{mod}\b", re.I | re.M)]
+        return [re.compile(rf"^[ \t]*(?:import|from)[ \t]+{mod}\b", re.I | re.M)]
     if ecosystem == "Packagist":
         vendor, _, pkg = name.partition("/")
         if not pkg:
@@ -113,11 +114,19 @@ def reachability_for(name: str, ecosystem: str, root: Path, files: list[str]) ->
                 text = (Path(root) / rel).read_text(errors="ignore")
             except OSError:
                 continue
-            lines: list[int] = []
+            newlines = [m.start() for m in re.finditer("\n", text)]
+            best: set[int] = set()  # the earliest MAX_SITES distinct lines across all patterns
             for p in pats:
                 for m in p.finditer(text):
-                    lines.append(text.count("\n", 0, m.start()) + 1)
-            for i in sorted(set(lines)):
+                    ln = bisect_right(newlines, m.start()) + 1
+                    if len(best) < MAX_SITES:
+                        best.add(ln)
+                    elif ln < max(best):
+                        best.discard(max(best))
+                        best.add(ln)
+                    else:
+                        break  # matches are in order: no later match in this pattern can be earlier
+            for i in sorted(best):
                 sites.append(f"{rel}:{i}")
                 if len(sites) >= MAX_SITES:
                     break

@@ -57,10 +57,18 @@ class _Acc:
             self.pkgs[key] = replace(old, direct=True)
 
     def skip(self, what: str) -> None:
-        self.skipped.append(what)
+        self.skipped.append(_redact(what))
 
     def done(self) -> LockParse:
         return LockParse(self.lockfile, list(self.pkgs.values()), "", self.skipped)
+
+
+_CRED_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@'\"]+)@")
+
+
+def _redact(text: str) -> str:
+    """Strip URL credentials (user:pass@) from a diagnostic before it is stored or printed."""
+    return _CRED_URL.sub(r"\1***@", text)
 
 
 def _registry_version(v: object) -> bool:

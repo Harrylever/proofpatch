@@ -98,3 +98,27 @@ def test_empty_dict_result_is_still_clean():
     def fetch(url, body=None):
         return {"results": [{}]}
     assert osv.query_osv([p], fetch=fetch) == {"npm:lodash@4.17.20": []}
+
+
+def test_pypi_import_line_skips_blank_lines(tmp_path):
+    (tmp_path / "a.py").write_text("# header\n\nimport requests\n")
+    reach = deps.reachability_for("requests", "PyPI", tmp_path, ["a.py"])
+    assert reach == {"imported": True, "import_sites": ["a.py:3"]}
+
+
+def test_reachability_returns_earliest_five_across_patterns(tmp_path):
+    body = 'import "lodash";\nconst a = require("lodash");\nconst b = require(\n"lodash"\n);\n'
+    body += 'import "lodash";\nconst c = require("lodash");\nimport "lodash";\n'
+    (tmp_path / "a.js").write_text(body)
+    reach = deps.reachability_for("lodash", "npm", tmp_path, ["a.js"])
+    assert reach["import_sites"] == ["a.js:1", "a.js:2", "a.js:3", "a.js:6", "a.js:7"]
+
+
+def test_lockfile_skip_diagnostics_redact_url_credentials(tmp_path):
+    (tmp_path / "package-lock.json").write_text(
+        '{"name":"x","lockfileVersion":3,"packages":{"":{"dependencies":{"priv":"git+https://user:s3cret@example.com/o/r.git"}},'
+        '"node_modules/priv":{"version":"1.0.0","resolved":"git+https://user:s3cret@example.com/o/r.git"}}}')
+    parsed = lockfiles.parse_lockfile(tmp_path / "package-lock.json", tmp_path)
+    assert parsed.packages == []
+    assert parsed.skipped_entries and all("s3cret" not in s and "user" not in s for s in parsed.skipped_entries)
+    assert any("git+https://***@example.com/o/r.git" in s for s in parsed.skipped_entries)
