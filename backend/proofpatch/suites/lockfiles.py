@@ -327,7 +327,8 @@ def _parse_go_mod(text: str, acc: _Acc) -> None:
     `replace` directives applied first: a versioned replacement is recorded under its replacement
     module and version, a local-directory replacement is skipped as a non-registry dependency."""
     requires: list[tuple[str, str, bool]] = []
-    replaces: dict[str, tuple[str | None, str | None]] = {}
+    # (module, required version or None for module-wide) -> (replacement module or None, version)
+    replaces: dict[tuple[str, str | None], tuple[str | None, str | None]] = {}
     section = ""
     for raw in text.splitlines():
         code = raw.split("//", 1)[0].strip()
@@ -350,19 +351,22 @@ def _parse_go_mod(text: str, acc: _Acc) -> None:
             if "=>" not in line:
                 continue
             left, right = line.split("=>", 1)
-            old = left.split()[0]
+            lparts = left.split()
+            old = lparts[0]
+            old_ver = lparts[1] if len(lparts) > 1 and _go_version(lparts[1]) else None
             rparts = right.split()
             if not rparts:
                 continue
             if rparts[0].startswith((".", "/")):
-                replaces[old] = (None, None)  # local directory: repository code, not a registry module
+                replaces[(old, old_ver)] = (None, None)  # local directory, not a registry module
             elif len(rparts) >= 2 and (v := _go_version(rparts[1])):
-                replaces[old] = (rparts[0], v)
+                replaces[(old, old_ver)] = (rparts[0], v)
     for mod, ver, direct in requires:
-        if mod in replaces:
-            new, rver = replaces[mod]
+        # a version-specific replace applies only to that required version; a module-wide one to all
+        new, rver = replaces.get((mod, ver), replaces.get((mod, None), (None, None)))
+        if (mod, ver) in replaces or (mod, None) in replaces:
             if new is None:
-                acc.skip(f"{mod}: replaced by a local directory (not a registry module)")
+                acc.skip(f"{mod}@{ver}: replaced by a local directory (not a registry module)")
                 continue
             acc.add(new, rver, direct)
         else:

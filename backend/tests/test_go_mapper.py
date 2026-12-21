@@ -363,3 +363,50 @@ def test_go_targets_are_ready_when_image_exists(monkeypatch):
     for t in targets.ALLOWED:
         if t.key.startswith("vuln-go-"):
             assert targets.ready(t)
+
+
+def test_go_fprintf_with_request_controlled_format_string_is_found():
+    src = {"main.go": b'''package main
+import ("fmt"; "net/http")
+func handler(w http.ResponseWriter, r *http.Request) {
+    fmt.Fprintf(w, r.FormValue("html"))
+}
+func main() { http.HandleFunc("/x", handler) }
+'''}
+    assert sink_for(map_go(src), "/x", "xss").sink.tainted
+
+
+def test_go_port_ignores_test_files(tmp_path):
+    from proofpatch.sandbox import _go_port
+    (tmp_path / "main.go").write_text('package main\nconst addr = ":8080"\n'
+                                      'func main() { http.ListenAndServe(addr, nil) }\n')
+    (tmp_path / "main_test.go").write_text('package main\nfunc TestX(t *testing.T) { '
+                                           'http.ListenAndServe(":9090", nil) }\n')
+    assert _go_port(tmp_path) == 8080
+
+
+def test_go_dependency_stage_allows_destinations_under_the_workdir(tmp_path):
+    from proofpatch.sandbox import split_dockerfile_for_deps
+    (tmp_path / "go.mod").write_text("module example.com/app\n")
+    (tmp_path / "go.sum").write_text("")
+    ok = ("FROM golang:1.22-bookworm\nWORKDIR /app\nCOPY go.mod /app/go.mod\nRUN go mod download\n"
+          "COPY . /app\n")
+    assert split_dockerfile_for_deps(ok, "d", tmp_path) is not None
+    bad = "FROM golang:1.22-bookworm\nWORKDIR /app\nCOPY go.mod /usr/local/go/bin/go\nRUN go mod download\nCOPY . /app\n"
+    assert split_dockerfile_for_deps(bad, "d", tmp_path) is None
+
+
+def test_go_replace_directive_is_version_specific(tmp_path):
+    (tmp_path / "go.mod").write_text(
+        "module example.com/app\n\nrequire example.com/dep v1.0.0\n"
+        "replace example.com/dep v1.1.0 => ../local\n")
+    pr = lockfiles.parse_lockfile(tmp_path / "go.mod", tmp_path)
+    assert {(p.name, p.version) for p in pr.packages} == {("example.com/dep", "v1.0.0")}
+    assert not pr.skipped_entries
+
+
+def test_go_targets_rebuild_the_binary_offline():
+    from proofpatch import targets
+    for t in targets.ALLOWED:
+        if t.key.startswith("vuln-go-"):
+            assert "go build" in (t.compile or "") and t.prebuilt()["compile"] == t.compile

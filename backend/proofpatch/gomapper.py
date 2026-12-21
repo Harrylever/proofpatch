@@ -794,8 +794,9 @@ def _classify_call(ctx: _Ctx, n: Node) -> tuple[str, str, Node | None] | None:
         if pkg == "net/http" and name in REDIRECT_FUNCS and len(arg_nodes) >= 3:
             return "open_redirect", label, arg_nodes[2]
         if pkg == "fmt" and name in {"Fprintf", "Fprint", "Fprintln"} and len(arg_nodes) >= 2:
-            # the format string is constant; the rendered operands are what can carry input
-            operands = arg_nodes[2:] if name == "Fprintf" else arg_nodes[1:]
+            # the format string can itself be request-controlled (`fmt.Fprintf(w, tainted)` with no
+            # operands), and so can every rendered operand after it
+            operands = [arg_nodes[1], *arg_nodes[2:]] if name == "Fprintf" else arg_nodes[1:]
             for a in operands:
                 if _taint_of(ctx, a) or _is_dynamic(ctx, a):
                     return "xss", label, a

@@ -929,7 +929,8 @@ def _go_port(root: Path) -> int:
     """The HTTP listener port: explicit listener calls or server address fields first, so an
     unrelated `"localhost:5432"` database address earlier in a file cannot win by position."""
     files = [f for f in sorted(root.rglob("*.go"))[:80]
-             if not any(part in {"vendor", "testdata"} for part in f.parts)]
+             if not any(part in {"vendor", "testdata"} for part in f.parts)
+             and not f.name.endswith("_test.go")]
     strong = re.compile(
         r'(?:ListenAndServe|ListenAndServeTLS|Run|Listen|ListenAndServeTLS)\s*\(\s*"[^"]*:(\d{4,5})"'
         r'|Addr\s*:\s*"[^"]*:(\d{4,5})"')
@@ -1281,9 +1282,10 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
             if flags == [COMPOSER_COPY_FLAG] and operands == COMPOSER_COPY_OPERANDS:
                 deps_lines.append(ins)  # the harness's own composer binary copy
                 continue
+            wd = workdir.rstrip("/")
             dest = operands[-1] if operands else ""
-            if any(f.startswith("--chmod") for f in flags) or (dest.startswith("/") and
-                                                               dest.rstrip("/") != workdir.rstrip("/")):
+            outside = dest.startswith("/") and dest != wd and not dest.startswith(wd + "/")
+            if any(f.startswith("--chmod") for f in flags) or outside:
                 return None
             deps_lines.append(ins)
         elif cmd in {"FROM", "ENV", "LABEL"}:

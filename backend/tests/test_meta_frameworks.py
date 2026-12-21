@@ -97,22 +97,40 @@ export async function loader({ params }) {
     assert p.sink.tainted and "params" in [s.expr for s in p.sources]
 
 
-def test_osv_alias_duplicates_are_collapsed():
+def test_query_osv_collapses_alias_duplicates():
     from proofpatch.suites import osv
-    pkg = osv.LockedPackage("golang.org/x/net", "v0.25.0", "Go", False, "go.mod")
-    a = {"id": "GHSA-qxp5-gwg8-xv66", "aliases": ["GO-2025-3503"], "summary": "x"}
-    b = {"id": "GO-2025-3503", "aliases": ["GHSA-qxp5-gwg8-xv66"], "summary": "x"}
-    seen: set[str] = set()
-    rows = []
-    for rec in (a, b):
-        adv = osv._to_advisory(rec, pkg)
-        names = {adv["id"], *adv["aliases"]}
-        if names & seen:
-            for row in rows:
-                if names & {row["id"], *row["aliases"]}:
-                    row["aliases"] = sorted(({*row["aliases"], *names}) - {row["id"]})
-                    break
-            continue
-        seen |= names
-        rows.append(adv)
-    assert [r["id"] for r in rows] == ["GHSA-qxp5-gwg8-xv66"] and "GO-2025-3503" in rows[0]["aliases"]
+    records = {
+        "GHSA-qxp5-gwg8-xv66": {"id": "GHSA-qxp5-gwg8-xv66", "aliases": ["GO-2025-3503"], "summary": "x"},
+        "GO-2025-3503": {"id": "GO-2025-3503", "aliases": ["GHSA-qxp5-gwg8-xv66"], "summary": "x"},
+    }
+
+    def fetch(url, body=None):
+        if url.endswith("/v1/querybatch"):
+            return {"results": [{"vulns": [{"id": v} for v in records]}]}
+        vid = url.rsplit("/", 1)[-1]
+        return records[vid]
+
+    p = osv.LockedPackage("golang.org/x/net", "v0.25.0", "Go", False, "go.mod")
+    rows = osv.query_osv([p], fetch=fetch)["Go:golang.org/x/net@v0.25.0"]
+    assert [r["id"] for r in rows] == ["GHSA-qxp5-gwg8-xv66"]
+    assert "GO-2025-3503" in rows[0]["aliases"]
+
+
+def test_query_osv_merges_rows_bridged_by_a_later_record():
+    from proofpatch.suites import osv
+    records = {
+        "A": {"id": "A", "aliases": ["X"], "summary": "a"},
+        "B": {"id": "B", "aliases": ["X", "Y"], "summary": "b"},
+        "C": {"id": "C", "aliases": ["Y"], "summary": "c"},
+    }
+
+    def fetch(url, body=None):
+        if url.endswith("/v1/querybatch"):
+            return {"results": [{"vulns": [{"id": "A"}, {"id": "C"}, {"id": "B"}]}]}
+        return records[url.rsplit("/", 1)[-1]]
+
+    p = osv.LockedPackage("golang.org/x/net", "v0.25.0", "Go", False, "go.mod")
+    rows = osv.query_osv([p], fetch=fetch)["Go:golang.org/x/net@v0.25.0"]
+    # B bridges the A and C rows through X and Y: one advisory remains
+    assert len(rows) == 1 and rows[0]["id"] == "A"
+    assert set(rows[0]["aliases"]) >= {"X", "Y", "B", "C"}

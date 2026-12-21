@@ -66,12 +66,14 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-go-nethttp",),
         path=REPO_ROOT / "targets" / "vuln-go-nethttp", workdir="/app",
         user="65534", chown="65534:65534",
+        compile="GOPROXY=off GOCACHE=/tmp/gocache CGO_ENABLED=0 GOTOOLCHAIN=local go build -o /app/server .",  # rebuild the binary from the copied source, offline, as 65534
     ),
     AllowedTarget(
         key="vuln-go-gin", label="Go Gin app",
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-go-gin",),
         path=REPO_ROOT / "targets" / "vuln-go-gin", workdir="/app",
         user="65534", chown="65534:65534",
+        compile="GOPROXY=off GOCACHE=/tmp/gocache CGO_ENABLED=0 GOTOOLCHAIN=local go build -o /app/server .",  # rebuild the binary from the copied source, offline, as 65534
     ),
     AllowedTarget(
         key="vuln-fastapi", label="FastAPI app",

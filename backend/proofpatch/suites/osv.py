@@ -291,18 +291,22 @@ def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]
         # which keeps the other database ids in its aliases list.
         out: dict[str, list[dict]] = {}
         for k, vs in hits.items():
-            seen_ids: set[str] = set()
             rows: list[dict] = []
             for v in vs:
                 adv = _to_advisory(recs[v], uniq[k])
                 names = {adv["id"], *adv["aliases"]}
-                if names & seen_ids:
-                    for row in rows:
-                        if names & {row["id"], *row["aliases"]}:
-                            row["aliases"] = sorted(({*row["aliases"], *names}) - {row["id"]})
-                            break
+                # rows already recorded that this record connects through a shared alias; a record
+                # can bridge two earlier rows, so every overlapping row merges into the first
+                hits_idx = [i for i, row in enumerate(rows) if names & {row["id"], *row["aliases"]}]
+                if hits_idx:
+                    merged = set(names)
+                    for i in hits_idx:
+                        merged |= {rows[i]["id"], *rows[i]["aliases"]}
+                    first = rows[hits_idx[0]]
+                    for i in reversed(hits_idx[1:]):
+                        del rows[i]
+                    first["aliases"] = sorted(merged - {first["id"]})
                     continue
-                seen_ids |= names
                 rows.append(adv)
             out[k] = rows
         return out
