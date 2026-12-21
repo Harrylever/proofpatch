@@ -47,7 +47,7 @@ export function SiteFooter() {
 
         <div className="mt-16 flex flex-wrap items-center justify-between gap-4 border-t border-hairline pt-8">
           <span className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.03em] text-ink">
-            <Mark color className="size-4" />
+            <Mark className="size-4" />
             proofpatch.
           </span>
           <span className="text-sm text-quiet">© 2026 proofpatch. All rights reserved.</span>
@@ -59,7 +59,7 @@ export function SiteFooter() {
         viewBox="0 0 1000 150"
         aria-hidden
         focusable="false"
-        className="mt-12 block h-auto w-full select-none text-ink [mask-image:linear-gradient(to_bottom,#000_0%,#000_38%,transparent_100%)]"
+        className="mt-12 block h-auto w-full select-none text-quiet opacity-45 [mask-image:linear-gradient(to_bottom,#000_0%,#000_30%,transparent_92%)]"
       >
         <text
           x="0"
