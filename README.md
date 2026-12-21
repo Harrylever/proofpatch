@@ -46,11 +46,14 @@ A small app is audited, exploited and patched for under one US cent. The full No
 |---|---|---|
 | 1 Ingest | Shallow clone, skip `node_modules`, cap files | Plain code |
 | 2 Map | Tree-sitter finds routes, user input, risky calls (SQL, MongoDB, file paths, shell, eval), following named handlers and data-access methods across files. A light taint pass checks whether request input actually reaches each call (through assignments, destructuring and aliases, and across a data-access hop) | Plain code |
+| 2b Scan | Static suites: dependency CVEs from lockfiles (npm, bun, pnpm, pip, Packagist) matched to OSV advisories, with import reachability shown. No model calls, no repo code run | Plain code |
 | 3 Triage | Scores each input-to-risky-call path | Fireworks Nexus Auto |
 | 4 Exploit | Writes a proof-of-concept request | Fireworks Nexus Auto |
 | 5 Verify | Runs target in Docker, fires request, judges logs | Plain code + small model |
 | 6 Patch | Minimal diff, rebuild, re-fire | Fireworks Nexus Auto |
 | 7 Report | Plain-language summary | Fireworks Nexus Auto |
+
+Dependency CVEs are confirmed by advisory match against OSV with reachability shown, not exploited: a vulnerable pinned version is reported as a confirmed finding, and proofpatch does not run the vulnerable code to prove it.
 
 Each model step is its own call to `model="auto"`; the app logs the response's `model` field per step and shows it in the trace panel. Stack: Next.js UI with Tailwind and shadcn/ui, Python FastAPI worker, server-sent events, one JSON file per run in `runs/`. No database.
 
