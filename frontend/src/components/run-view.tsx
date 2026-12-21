@@ -313,11 +313,11 @@ export function RunReceipt({
         <h2 className="m-0 text-[15px] font-medium font-semibold">Proof receipt</h2>
         <span className="text-xs text-quiet">not signed yet</span>
       </div>
-      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 px-5 py-4 font-mono text-xs leading-5">
+      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 px-5 py-4 font-mono text-xs leading-5">
         {rows.map(([k, v, tone]) => (
           <div key={k} className="contents">
             <dt className="text-quiet">{k}</dt>
-            <dd className={cn("m-0 text-right break-words", tone)}>{v}</dd>
+            <dd className={cn("m-0 min-w-0 text-right break-words wrap-anywhere", tone)}>{v}</dd>
           </div>
         ))}
       </dl>
