@@ -176,8 +176,6 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
             <nav aria-label="Primary" className="hidden flex-wrap gap-8 text-[15px] text-[#fbfaf9]/75 lg:flex">
               <a href="#how" className="transition-colors hover:text-[#fbfaf9]">How it works</a>
               <a href="#platform" className="transition-colors hover:text-[#fbfaf9]">Platform</a>
-              <a href="#ledger" className="transition-colors hover:text-[#fbfaf9]">Ledger</a>
-              <a href="#bench" className="transition-colors hover:text-[#fbfaf9]">Benchmarks</a>
               <a href="#pricing" className="transition-colors hover:text-[#fbfaf9]">Pricing</a>
               <a href="#faq" className="transition-colors hover:text-[#fbfaf9]">FAQ</a>
               <Link href="/docs" className="transition-colors hover:text-[#fbfaf9]">Docs</Link>
