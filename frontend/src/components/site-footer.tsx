@@ -61,7 +61,18 @@ export function SiteFooter() {
         focusable="false"
         className="mt-6 block h-auto w-full select-none text-quiet opacity-45 [mask-image:linear-gradient(to_bottom,#000_0%,#000_30%,transparent_92%)]"
       >
+        <defs>
+          {/* Pixelate: sample the glyphs on a 6-unit grid and thicken each cell into a block. */}
+          <filter id="footer-pixelate" x="0" y="0" width="100%" height="100%">
+            <feFlood x="3" y="3" width="1" height="1" />
+            <feComposite width="6" height="6" />
+            <feTile result="grid" />
+            <feComposite in="SourceGraphic" in2="grid" operator="in" />
+            <feMorphology operator="dilate" radius="2.6" />
+          </filter>
+        </defs>
         <text
+          filter="url(#footer-pixelate)"
           x="0"
           y="196"
           textLength="1000"
