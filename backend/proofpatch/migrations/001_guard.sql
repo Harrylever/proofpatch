@@ -30,8 +30,8 @@ CREATE TABLE guarded_exploits (
     sink_kind     text NOT NULL DEFAULT '',
     plan          jsonb NOT NULL,
     variants      jsonb NOT NULL DEFAULT '[]',
-    -- hash of what is replayed (app folder, sink kind, plan, variants): cached base results
-    -- from another generation are never reused
+    -- hash of the plan (steps, marker, variants): cached base results from another plan hash
+    -- are deleted when the exploit is updated and are never reused
     generation    text NOT NULL DEFAULT '',
     active        boolean NOT NULL DEFAULT true,
     guarded_at    timestamptz NOT NULL DEFAULT now(),
@@ -47,6 +47,7 @@ CREATE TABLE checks (
     base_sha     text NOT NULL,
     base_ref     text NOT NULL DEFAULT '',
     head_ref     text NOT NULL DEFAULT '',
+    head_repo    text NOT NULL DEFAULT '',        -- full name of the repo the head commit lives in (forks)
     check_run_id bigint,
     comment_id   bigint,
     status       text NOT NULL DEFAULT 'preparing', -- preparing | queued | running | done | cancelled
@@ -71,6 +72,20 @@ CREATE TABLE base_results (
     generation text NOT NULL DEFAULT '',
     checked_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (repo, base_sha, exploit_id)
+);
+
+-- Open pull requests per repo, from pull_request events: a push to a base branch re-checks the
+-- open PRs targeting it.
+CREATE TABLE pull_requests (
+    repo     text NOT NULL,
+    number   integer NOT NULL,
+    head_sha text NOT NULL,
+    head_ref text NOT NULL DEFAULT '',
+    base_ref  text NOT NULL DEFAULT '',
+    head_repo text NOT NULL DEFAULT '',   -- full name of the repo the head commit lives in (forks)
+    is_open   boolean NOT NULL DEFAULT true,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (repo, number)
 );
 
 -- Every admitted check execution, reruns included, for the hourly and daily limits.

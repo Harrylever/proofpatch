@@ -135,3 +135,44 @@ def test_publication_tracking(store):
     assert store.pending_publication() != []
     assert store.mark_published(c["id"], 99, "failure") is True
     assert store.pending_publication() == []
+
+
+def test_app_folder_is_normalized_and_escapes_are_rejected(store):
+    store.ensure_installation(7, "acme")
+    store.add_repos(7, ["acme/demo"])
+    plan = {"steps": [{"method": "POST", "path": "/login"}], "marker": "admin"}
+    store.guard_exploit("acme/demo", "./app/", "r1", "f1", "/login", "POST", "SQL", "sql", plan, [])
+    store.guard_exploit("acme/demo", "app", "r2", "f1", "/login", "POST", "SQL", "sql", plan, [])
+    assert [r["app_folder"] for r in store.guarded("acme/demo")] == ["app"]  # one guard, not two
+    with pytest.raises(ValueError):
+        store.guard_exploit("acme/demo", "../outside", "r3", "f2", "/x", "GET", "SQL", "sql", plan, [])
+
+
+def test_a_changed_plan_deletes_its_cached_base_results(store):
+    store.ensure_installation(7, "acme")
+    store.add_repos(7, ["acme/demo"])
+    plan = {"steps": [{"method": "POST", "path": "/login"}], "marker": "admin"}
+    store.guard_exploit("acme/demo", "", "r1", "f1", "/login", "POST", "SQL", "sql", plan, [])
+    e = store.guarded("acme/demo")[0]
+    store.save_base_result("acme/demo", "bbb", e["id"], e["generation"], {"works": False})
+    store.guard_exploit("acme/demo", "", "r2", "f1", "/login", "POST", "SQL", "sql", {**plan, "marker": "root"}, [])
+    with store._conn() as c:  # noqa: SLF001
+        assert c.execute("SELECT count(*) AS n FROM base_results WHERE exploit_id = %s", (e["id"],)).fetchone()["n"] == 0
+
+
+def test_pull_requests_and_same_head_checks(store):
+    store.upsert_pr("acme/demo", 12, "aaa", "feat/x", "main", head_repo="fork/demo")
+    store.upsert_pr("acme/demo", 13, "bbb", "feat/y", "main")
+    assert [p["number"] for p in store.open_prs_for_base("acme/demo", "main")] == [12, 13]
+    assert store.pr("acme/demo", 12)["head_repo"] == "fork/demo"
+    store.close_pr("acme/demo", 12)
+    assert [p["number"] for p in store.open_prs_for_base("acme/demo", "main")] == [13]
+    a, _ = store.enqueue_check("acme/demo", 12, "aaa", "base1", "main", "feat/x", head_repo="fork/demo")
+    store.set_check_run(a["id"], 501)
+    store.mark_queued(a["id"])
+    store.claim(a["id"])
+    store.finish(a["id"], "neutral", "t", "s")
+    b, _ = store.enqueue_check("acme/demo", 12, "aaa", "base2", "main", "feat/x")
+    store.set_check_run(b["id"], 502)
+    assert [r["id"] for r in store.other_checks_for_head("acme/demo", "aaa", b["id"])] == [a["id"]]
+    assert a["head_repo"] == "fork/demo"

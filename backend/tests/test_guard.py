@@ -18,6 +18,7 @@ NOW = datetime.now(timezone.utc)
 class MemoryStore:
     def __init__(self):
         self.installations, self.repos, self.exploits, self.checks, self.base = {}, {}, [], {}, {}
+        self.prs = {}
         self.executions = []
         self._id = 0
 
@@ -45,10 +46,13 @@ class MemoryStore:
         return r
 
     def guard_exploit(self, repo, app_folder, run_id, finding_id, route, method, vuln_type, sink_kind, plan, variants):
-        gen = db.Store.generation(app_folder, sink_kind, plan, variants)
+        gen = db.Store.plan_hash(plan, variants)
+        app_folder = db.normalize_app_folder(app_folder)
         for e in self.exploits:
             if e["repo"] == repo and e["finding_id"] == finding_id and e["app_folder"] == app_folder:
                 e.update(plan=plan, variants=variants, active=True, source_run_id=run_id, generation=gen)
+                for key in [k for k, v in self.base.items() if k[2] == e["id"] and v["generation"] != gen]:
+                    del self.base[key]  # cached base results of the replaced plan are deleted
                 return
         self._id += 1
         self.exploits.append({"id": self._id, "repo": repo, "app_folder": app_folder, "source_run_id": run_id,
@@ -59,7 +63,8 @@ class MemoryStore:
     def guarded(self, repo):
         return [e for e in self.exploits if e["repo"] == repo and e["active"]]
 
-    def enqueue_check(self, repo, pr_number, head_sha, base_sha, base_ref="", head_ref="", requeue=False):
+    def enqueue_check(self, repo, pr_number, head_sha, base_sha, base_ref="", head_ref="", requeue=False,
+                      head_repo=""):
         for c in self.checks.values():
             if c["repo"] == repo and c["head_sha"] == head_sha and c["base_sha"] == base_sha:
                 if requeue and c["status"] in ("done", "cancelled"):
@@ -69,7 +74,8 @@ class MemoryStore:
                 return c, False
         self._id += 1
         c = {"id": self._id, "repo": repo, "pr_number": pr_number, "head_sha": head_sha, "base_sha": base_sha,
-             "base_ref": base_ref, "head_ref": head_ref, "check_run_id": None, "comment_id": None,
+             "base_ref": base_ref, "head_ref": head_ref, "head_repo": head_repo,
+             "check_run_id": None, "comment_id": None,
              "status": "preparing", "conclusion": None, "title": None, "summary": None, "results": None,
              "error": None, "published": False, "queued_at": NOW}
         self.checks[c["id"]] = c
@@ -109,6 +115,25 @@ class MemoryStore:
         c.update(status="done", conclusion=conclusion, title=title, summary=summary, results=results, error=error,
                  published=False)
         return c
+
+    def upsert_pr(self, repo, number, head_sha, head_ref="", base_ref="", is_open=True, head_repo=""):
+        self.prs[(repo, number)] = {"repo": repo, "number": number, "head_sha": head_sha, "head_ref": head_ref,
+                                    "base_ref": base_ref, "head_repo": head_repo, "is_open": is_open}
+
+    def close_pr(self, repo, number):
+        if (repo, number) in self.prs:
+            self.prs[(repo, number)]["is_open"] = False
+
+    def pr(self, repo, number):
+        return self.prs.get((repo, number))
+
+    def open_prs_for_base(self, repo, base_ref):
+        return sorted((p for p in self.prs.values() if p["repo"] == repo and p["base_ref"] == base_ref
+                       and p["is_open"]), key=lambda p: p["number"])
+
+    def other_checks_for_head(self, repo, head_sha, except_id):
+        return [c for c in self.checks.values() if c["repo"] == repo and c["head_sha"] == head_sha
+                and c["id"] != except_id and c["status"] == "done" and c["check_run_id"]]
 
     def mark_published(self, cid, check_run_id=None, conclusion=None):
         c = self.checks.get(cid)
@@ -289,7 +314,7 @@ def test_summary_shows_both_sides():
     s = G.summary_markdown(results, "main", "feat/fast-login")
     assert "SQL Injection on POST /login" in s and "came back" in s
     assert "HTTP 401" in s and "HTTP 200 · marker in body" in s
-    assert "| main | feat/fast-login |" in s
+    assert "| main | feat/fast-login merged into main |" in s
 
 
 def test_comment_names_the_regression_and_the_run():
@@ -392,7 +417,8 @@ def test_other_check_runs_and_events_are_ignored():
                "check_run": {"name": "ci / test", "app": {"id": 6327833}, "head_sha": "aaa111",
                              "pull_requests": [{"number": 12, "base": {"sha": "bbb222"}}]}}
     assert G.handle_event("check_run", payload, store, g, app)["ignored"] is True
-    assert G.handle_event("push", {"ref": "refs/heads/main"}, store, g, app)["ignored"] is True
+    assert G.handle_event("push", {"ref": "refs/heads/main"}, store, g, app)["ignored"] == "not a branch update"
+    assert G.handle_event("issues", {"action": "opened"}, store, g, app)["ignored"] is True
 
 
 # ---------------------------------------------------------------------------------------------
@@ -766,3 +792,189 @@ def test_an_older_publication_does_not_acknowledge_a_newer_attempt():
     # the old publication's acknowledgement arrives late: it must not mark the new attempt published
     assert store.mark_published(old["id"], 501, "failure") is False
     assert last(store)["published"] is False
+
+
+# ---------------------------------------------------------------------------------------------
+# updated design: merge-result comparison, base pushes, closed PRs, folder normalization
+
+def _tree(tmp_path, name, files):
+    root = tmp_path / name
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def test_merge_trees_keeps_the_base_fix_and_the_branch_feature(tmp_path):
+    from proofpatch.guard import merge_trees
+    ancestor = _tree(tmp_path, "ancestor", {"app.js": "line1\n", "readme.md": "doc\n"})
+    base = _tree(tmp_path, "base", {"app.js": "line1\nfixed\n", "readme.md": "doc\n"})
+    head = _tree(tmp_path, "head", {"app.js": "line1\n", "readme.md": "doc\n", "feature.txt": "new\n"})
+    merged = merge_trees(ancestor, base, head, tmp_path / "merge")
+    assert merged is not None
+    assert (merged / "app.js").read_text() == "line1\nfixed\n"  # the base's fix survives
+    assert (merged / "feature.txt").read_text() == "new\n"       # the branch's change is there
+
+
+def test_merge_trees_reports_a_conflict(tmp_path):
+    from proofpatch.guard import merge_trees
+    ancestor = _tree(tmp_path, "ancestor", {"app.js": "line1\n"})
+    base = _tree(tmp_path, "base", {"app.js": "line1\nbase change\n"})
+    head = _tree(tmp_path, "head", {"app.js": "line1\nhead change\n"})
+    assert merge_trees(ancestor, base, head, tmp_path / "merge") is None
+
+
+def test_app_folder_is_normalized_and_paths_escaping_the_repo_are_rejected():
+    assert db.normalize_app_folder("app") == "app"
+    assert db.normalize_app_folder("app/") == "app"
+    assert db.normalize_app_folder("app/.") == "app"
+    assert db.normalize_app_folder("./app") == "app"
+    assert db.normalize_app_folder("app/../api") == "api"
+    assert db.normalize_app_folder(".") == "" and db.normalize_app_folder("") == ""
+    assert db.normalize_app_folder("../outside") is None
+    assert db.normalize_app_folder("app/../../outside") is None
+    assert G.app_folder_of("https://github.com/acme/demo/tree/main/./app/") == "app"
+    assert G.app_folder_of("https://github.com/acme/demo/tree/main/../x") is None
+
+
+def test_auto_guard_does_not_store_a_folder_that_escapes_the_repo():
+    store = MemoryStore()
+    store.ensure_installation(7, "acme")
+    store.add_repos(7, ["acme/demo"])
+    assert G.auto_guard(run_result("https://github.com/acme/demo/tree/main/../x"), "r1", store) is False
+    assert store.guarded("acme/demo") == []
+
+
+def test_a_new_plan_deletes_the_old_plans_cached_base_results():
+    store = MemoryStore()
+    store.ensure_installation(7, "acme")
+    store.add_repos(7, ["acme/demo"])
+    plan = {"steps": [{"method": "POST", "path": "/login"}], "marker": "admin"}
+    store.guard_exploit("acme/demo", "", "r1", "f1", "/login", "POST", "SQL", "sql", plan, [])
+    e = store.guarded("acme/demo")[0]
+    old_gen = e["generation"]
+    store.save_base_result("acme/demo", "bbb", e["id"], old_gen, BLOCKED)
+    store.guard_exploit("acme/demo", "", "r2", "f1", "/login", "POST", "SQL", "sql", {**plan, "marker": "root"}, [])
+    e2 = store.guarded("acme/demo")[0]
+    assert e2["generation"] != old_gen
+    assert store.base_result("acme/demo", "bbb", e["id"], old_gen) is None  # deleted with the old plan
+
+
+def test_a_push_to_the_base_branch_rechecks_open_prs_targeting_it():
+    store, app, g = make()
+    seed(store)
+    G.handle_event("pull_request", pr_event(head="aaa111", base="bbb222"), store, g, app)
+    G.handle_event("pull_request", pr_event(number=13, head="ddd444", base="bbb222"), store, g, app)
+    # a PR on another branch is not affected
+    other = pr_event(number=14, head="eee555")
+    other["pull_request"]["base"]["ref"] = "release"
+    G.handle_event("pull_request", other, store, g, app)
+    out = G.handle_event("push", {"ref": "refs/heads/main", "after": "fff666", "installation": {"id": 7},
+                                  "repository": {"full_name": "acme/demo"}}, store, g, app)
+    assert out["prs"] == 2 and out["queued"] == 2
+    assert any(c["base_sha"] == "fff666" and c["head_sha"] == "aaa111" for c in store.checks.values())
+    assert not any(c["head_sha"] == "eee555" and c["base_sha"] == "fff666" for c in store.checks.values())
+    # a push to another branch, or a branch deletion, does nothing
+    assert G.handle_event("push", {"ref": "refs/heads/release", "after": "111", "installation": {"id": 7},
+                                   "repository": {"full_name": "acme/demo"}}, store, g, app)["prs"] == 1
+    assert G.handle_event("push", {"ref": "refs/heads/main", "after": "0000000", "deleted": True,
+                                   "installation": {"id": 7}, "repository": {"full_name": "acme/demo"}},
+                          store, g, app)["ignored"] == "not a branch update"
+
+
+def test_closing_a_pr_drops_its_queued_checks():
+    store, app, g = make()
+    seed(store)
+    first = G.handle_event("pull_request", pr_event(), store, g, app)
+    assert store.checks[first["check_id"]]["status"] == "queued"
+    out = G.handle_event("pull_request", pr_event(action="closed"), store, g, app)
+    assert out["cancelled"] == 1
+    assert store.checks[first["check_id"]]["status"] == "cancelled"
+    assert any(u["title"] == "Pull request closed" for u in app.updated)
+    # a later push to the base does not re-check the closed PR
+    assert G.handle_event("push", {"ref": "refs/heads/main", "after": "fff", "installation": {"id": 7},
+                                   "repository": {"full_name": "acme/demo"}}, store, g, app)["prs"] == 0
+
+
+def test_a_refreshed_check_supersedes_the_older_check_run_on_the_same_head():
+    store, app, g = make()
+    e = seed(store)
+    # first check: head aaa111 on old base bbb222, still open on base (neutral)
+    g.runner.base, g.runner.head = {e["id"]: WORKS}, {e["id"]: WORKS}
+    row, _ = store.enqueue_check("acme/demo", 12, "aaa111", "bbb222", "main", "feat/x")
+    store.set_check_run(row["id"], 501)
+    store.mark_queued(row["id"])
+    store.claim(row["id"])
+    g.run_check(dict(row, check_run_id=501))
+    assert app.updated[-1]["conclusion"] == "neutral"
+    # base moved and now fixes the flaw: re-check same head on the new base -> fixed
+    g.runner.base, g.runner.head = {e["id"]: WORKS}, {e["id"]: BLOCKED}
+    row2, _ = store.enqueue_check("acme/demo", 12, "aaa111", "fff666", "main", "feat/x")
+    store.set_check_run(row2["id"], 502)
+    store.mark_queued(row2["id"])
+    store.claim(row2["id"])
+    g.run_check(dict(row2, check_run_id=502))
+    refreshed = [u for u in app.updated if u["id"] == 501][-1]
+    assert refreshed["conclusion"] == "success" and refreshed["title"].startswith("Refreshed:")
+
+
+def _fake_remote(monkeypatch):
+    from proofpatch import remote
+
+    class FakeRemote:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return {}
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(remote, "RemoteDocker", FakeRemote)
+
+
+def test_the_runner_builds_base_and_the_merged_tree_not_the_head_tree(monkeypatch, tmp_path):
+    from proofpatch import guard as G
+    from proofpatch.guard import SandboxRunner
+    _fake_remote(monkeypatch)
+    app = FakeApp()
+    app.merge_base = lambda install, repo, base, head, head_repo="", head_ref="": "mb123"
+    runner = SandboxRunner(app, tmp_path)
+    trees, fired = [], []
+    monkeypatch.setattr(runner, "_tree", lambda repo, install, sha, dest: (trees.append(sha), dest)[1])
+
+    def fake_merge(anc, base, head, dest):
+        trees.append(("merge", anc.name, base.name, head.name))
+        return dest / "merged"
+
+    monkeypatch.setattr(G, "merge_trees", fake_merge)
+    monkeypatch.setattr(runner, "_fire_side",
+                        lambda root, exps, env, out, work, cancel=None: fired.append(root.name))
+    e = {"id": 1, "plan": {"steps": [], "marker": "m"}, "variants": [], "sink_kind": "sql", "app_folder": ""}
+    check = {"id": 9, "repo": "acme/demo", "installation_id": 7, "head_sha": "head1", "base_sha": "base1",
+             "head_repo": "fork/demo", "head_ref": "feat/x"}
+    runner.run(check, [e], "base1", {})
+    assert trees == ["base1", "head1", "mb123", ("merge", "ancestor", "base", "head")]
+    assert fired == ["base", "merged"]  # base side and the merge result; never the head tree alone
+
+
+def test_a_merge_conflict_makes_every_exploit_inconclusive_and_builds_nothing(monkeypatch, tmp_path):
+    from proofpatch import guard as G
+    from proofpatch.guard import SandboxRunner
+    _fake_remote(monkeypatch)
+    app = FakeApp()
+    app.merge_base = lambda *a, **k: "mb123"
+    runner = SandboxRunner(app, tmp_path)
+    monkeypatch.setattr(runner, "_tree", lambda repo, install, sha, dest: dest)
+    monkeypatch.setattr(G, "merge_trees", lambda *a: None)
+    fired = []
+    monkeypatch.setattr(runner, "_fire_side", lambda *a, **k: fired.append(1))
+    e = {"id": 1, "plan": {"steps": [], "marker": "m"}, "variants": [], "sink_kind": "sql", "app_folder": ""}
+    check = {"id": 9, "repo": "acme/demo", "installation_id": 7, "head_sha": "h", "base_sha": "b"}
+    base_out, head_out = runner.run(check, [e], "b", {})
+    assert fired == [] and base_out == {}
+    assert "merge conflict" in head_out[1]["error"] and head_out[1]["works"] is None
+    assert G.verdict(BLOCKED, head_out[1]) == INCONCLUSIVE

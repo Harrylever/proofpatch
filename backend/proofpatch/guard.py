@@ -12,6 +12,7 @@ import io
 import re
 import os
 import shutil
+import subprocess
 import tarfile
 import threading
 import time
@@ -120,8 +121,10 @@ def _side_line(r: dict | None) -> str:
 
 
 def summary_markdown(results: list[dict], base_ref: str, head_ref: str, site_url: str = "") -> str:
-    """The check's summary: one row per exploit with its verdict and both sides' answers."""
-    lines = ["| Exploit | Verdict | " + (base_ref or "base") + " | " + (head_ref or "this branch") + " |",
+    """The check's summary: one row per exploit with its verdict and both sides' answers. The head
+    side is the merge of the PR into its base, not the head tree alone."""
+    merged = f"{head_ref or 'this branch'} merged into {base_ref or 'the base'}"
+    lines = ["| Exploit | Verdict | " + (base_ref or "base") + " | " + merged + " |",
              "|---|---|---|---|"]
     for r in results:
         route = f"`{r.get('method', '')} {r.get('route', '')}`".strip("` ")
@@ -153,6 +156,60 @@ def comment_markdown(results: list[dict], base_ref: str, head_ref: str, run_id: 
 
 # ---------------------------------------------------------------------------------------------
 # the sandbox side (real re-fire; tests replace this)
+
+def merge_trees(merge_base_root: Path, base_root: Path, head_root: Path, dest: Path) -> Path | None:
+    """The tree a merge of head into base would produce, from the three extracted trees (their
+    common ancestor and both sides), or None when the merge conflicts. `git merge-tree
+    --write-tree` does a real three-way merge in a throwaway object store: no working checkout,
+    no network, no repo code run."""
+    repo = dest / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "proofpatch", "GIT_AUTHOR_EMAIL": "guard@proofpatch.invalid",
+           "GIT_COMMITTER_NAME": "proofpatch", "GIT_COMMITTER_EMAIL": "guard@proofpatch.invalid",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, text=True)
+
+    def commit_tree(src: Path, parent: str | None, msg: str) -> str:
+        git("rm", "-rq", "--cached", "--ignore-unmatch", ".")
+        for p in repo.iterdir():
+            if p.name != ".git":
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+        shutil.copytree(src, repo, dirs_exist_ok=True)
+        git("add", "-A")
+        tree = git("write-tree").stdout.strip()
+        args = ["commit-tree", tree, "-m", msg] + (["-p", parent] if parent else [])
+        return git(*args).stdout.strip()
+
+    if git("init", "-q").returncode != 0:
+        raise RuntimeError("git init failed")
+    ancestor = commit_tree(merge_base_root, None, "merge base")
+    base = commit_tree(base_root, ancestor, "base")
+    head = commit_tree(head_root, ancestor, "head")
+    merged = git("merge-tree", "--write-tree", base, head)
+    if merged.returncode != 0:
+        return None  # conflict (or a git too old for merge-tree --write-tree)
+    tree = merged.stdout.splitlines()[0].strip()
+    archive = subprocess.run(["git", "archive", "--format=tar", tree], cwd=repo, env=env, capture_output=True)
+    if archive.returncode != 0:
+        return None
+    out = dest / "merged"
+    out.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tf:
+        for m in tf.getmembers():
+            parts = Path(m.name).parts
+            if m.issym() or m.islnk() or ".." in parts or m.name.startswith("/"):
+                continue
+            target = out.joinpath(*parts)
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif m.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tf.extractfile(m) as src, open(target, "wb") as f:
+                    shutil.copyfileobj(src, f)
+    return out
+
 
 def extract_tarball(data: bytes, dest: Path) -> Path:
     """Extract a GitHub tarball into `dest` (its one top-level folder, GitHub's `repo-sha/`, is
@@ -190,9 +247,12 @@ class SandboxRunner:
 
     def run(self, check: dict, exploits: list[dict], base_sha: str, cached: dict[int, dict],
             need_head: bool = True, cancel: threading.Event | None = None) -> tuple[dict[int, dict], dict[int, dict]]:
-        """Returns (base_results, head_results) keyed by exploit id. Base results already in
-        `cached` are reused; the base side is only built when something is missing. `cancel` is set
-        when the check timed out: the runner stops at the next side or exploit and cleans up."""
+        """Returns (base_results, head_results) keyed by exploit id. The "head" side is the tree a
+        merge of the PR head into its base would produce (never the head tree alone: a branch that
+        predates a fix already on the base must not read as bringing the exploit back). Base results
+        already in `cached` are reused; the base side is only built when something is missing. A
+        merge conflict makes every exploit inconclusive and nothing is built. `cancel` is set when
+        the check timed out: the runner stops at the next side or exploit and cleans up."""
         from . import remote
 
         work = self.runs_dir / "guard" / f"{check['id']}"
@@ -205,13 +265,26 @@ class SandboxRunner:
         base_missing = [e for e in exploits if e["id"] not in base_out]
         ledger = remote.Ledger(self.runs_dir / "remote_sandboxes.json")
         try:
+            if need_head:
+                # both trees by their recorded commit SHAs (never refs/pull/N/head: a newer push can
+                # move it while this check runs) plus their merge base, then a local three-way merge
+                base_root = self._tree(repo, install, base_sha, work / "base")
+                head_root = self._tree(repo, install, check["head_sha"], work / "head")
+                ancestor_sha = self.app.merge_base(install, repo, base_sha, check["head_sha"],
+                                                   check.get("head_repo") or "", check.get("head_ref") or "")
+                ancestor_root = self._tree(repo, install, ancestor_sha, work / "ancestor")
+                merged_root = merge_trees(ancestor_root, base_root, head_root, work / "merge")
+                if merged_root is None:  # merge conflict: inconclusive for every exploit, nothing built
+                    return base_out, {e["id"]: {"works": None,
+                                                "error": "merge conflict between the base branch and this PR"}
+                                      for e in exploits}
+            else:
+                base_root = self._tree(repo, install, base_sha, work / "base")
             with remote.RemoteDocker(ledger, self.emit) as docker_env:
                 if base_missing and not (cancel and cancel.is_set()):
-                    root = self._tree(repo, install, base_sha, work / "base")
-                    self._fire_side(root, base_missing, docker_env, base_out, work / "base", cancel)
+                    self._fire_side(base_root, base_missing, docker_env, base_out, work / "base", cancel)
                 if need_head and not (cancel and cancel.is_set()):
-                    root = self._tree(repo, install, check["head_sha"], work / "head")
-                    self._fire_side(root, exploits, docker_env, head_out, work / "head", cancel)
+                    self._fire_side(merged_root, exploits, docker_env, head_out, work / "merge", cancel)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return base_out, head_out
@@ -225,10 +298,15 @@ class SandboxRunner:
                    cancel: threading.Event | None = None) -> None:
         from . import detect, sandbox as sbx
 
-        # every guarded exploit of one repo normally shares one app folder; group by it
+        # every guarded exploit of one repo normally shares one app folder; group by it (the folder
+        # is a normalized repository-relative path, resolved against THIS side's own tree)
         groups: dict[str, list[dict]] = {}
         for e in exploits:
-            groups.setdefault(e.get("app_folder") or "", []).append(e)
+            folder = db.normalize_app_folder(e.get("app_folder") or "")
+            if folder is None:  # cannot happen for stored rows (normalized on write); fail closed
+                out[e["id"]] = {"works": None, "error": "app folder escapes the repository"}
+                continue
+            groups.setdefault(folder, []).append(e)
         for folder, items in groups.items():
             if cancel and cancel.is_set():
                 return
@@ -396,7 +474,23 @@ class Guard:
             return check
         if check.get("check_run_id"):
             self._publish(row, check["installation_id"])
+            self._supersede(check, concl, title, summary)
         return row
+
+    def _supersede(self, check: dict, concl: str, title: str, summary: str) -> None:
+        """A check for the same head commit on a newer base supersedes the older check run on that
+        head: refresh it to this conclusion so a stale neutral from before the base fix no longer
+        stands (e.g. a PR re-checked after the base branch was fixed)."""
+        if not check.get("installation_id"):
+            return
+        for old in self.store.other_checks_for_head(check["repo"], check["head_sha"], check["id"]):
+            try:
+                self.app.update_check(check["installation_id"], check["repo"], old["check_run_id"],
+                                      f"Refreshed: {title}",
+                                      summary + f"\n\nRefreshed after the base branch moved to `{check.get('base_sha', '')[:7]}`.",
+                                      status="completed", conclusion=concl)
+            except GitHubError as e:
+                self.emit("guard", check=old["id"], error=f"refresh of an older check failed: {e}")
 
     def _publish(self, row: dict, installation_id: int | None) -> bool:
         """Send a finished check's saved conclusion to GitHub. On failure the check stays marked
@@ -410,7 +504,8 @@ class Guard:
         except GitHubError as e:
             self.emit("guard", check=row["id"], error=f"check update failed (will retry): {e}")
             return False
-        self.store.mark_published(row["id"])
+        # acknowledge only the attempt that was sent (its check run and verdict)
+        self.store.mark_published(row["id"], row.get("check_run_id"), row.get("conclusion"))
         return True
 
     def _publish_pending(self) -> None:
@@ -470,7 +565,8 @@ def _pr_context(payload: dict) -> dict | None:
         return None
     return {"repo": repo.lower(), "installation_id": inst, "pr_number": pr.get("number"),
             "head_sha": head["sha"], "base_sha": base["sha"],
-            "head_ref": head.get("ref") or "", "base_ref": base.get("ref") or ""}
+            "head_ref": head.get("ref") or "", "base_ref": base.get("ref") or "",
+            "head_repo": (head.get("repo") or {}).get("full_name") or ""}
 
 
 def handle_event(event: str, payload: dict, store: db.Store, guard: Guard, app: GitHubApp) -> dict:
@@ -493,14 +589,31 @@ def handle_event(event: str, payload: dict, store: db.Store, guard: Guard, app: 
         store.remove_repos([r["full_name"] for r in payload.get("repositories_removed") or []])
         return {"event": event, "action": action}
     if event == "pull_request":
-        if action not in ("opened", "synchronize", "reopened"):
+        if action not in ("opened", "synchronize", "reopened", "closed"):
             return {"event": event, "action": action, "ignored": True}
         ctx = _pr_context(payload)
         if not ctx:
             return {"event": event, "action": action, "ignored": True}
         if not store.repo(ctx["repo"]):
             return {"event": event, "action": action, "ignored": "not installed"}
+        if action == "closed":
+            # the PR is gone: drop its queued checks and close their GitHub check runs
+            store.close_pr(ctx["repo"], ctx["pr_number"])
+            dropped = store.cancel_queued(ctx["repo"], ctx["pr_number"], None)
+            for old in dropped:
+                if old.get("check_run_id"):
+                    try:
+                        app.update_check(ctx["installation_id"], ctx["repo"], old["check_run_id"], "Pull request closed",
+                                         "The pull request was closed; this check will not run.",
+                                         status="completed", conclusion="neutral")
+                    except GitHubError:
+                        pass
+            return {"event": event, "action": action, "cancelled": len(dropped)}
+        store.upsert_pr(ctx["repo"], ctx["pr_number"], ctx["head_sha"], ctx["head_ref"], ctx["base_ref"],
+                        is_open=True, head_repo=ctx["head_repo"])
         return _queue_check(ctx, store, guard, app, requeue=False)
+    if event == "push":
+        return _on_push(payload, store, guard, app)
     if event == "check_run":
         run = payload.get("check_run") or {}
         if action != "rerequested" or run.get("name") != CHECK_NAME:
@@ -517,10 +630,34 @@ def handle_event(event: str, payload: dict, store: db.Store, guard: Guard, app: 
         base = pr.get("base", {}).get("sha")
         if not (head and base):
             return {"event": event, "action": action, "ignored": True}
+        known = store.pr(repo, pr.get("number")) if pr.get("number") is not None else None
         ctx = {"repo": repo, "installation_id": inst, "pr_number": pr.get("number"), "head_sha": head,
-               "base_sha": base, "head_ref": pr.get("head", {}).get("ref", ""), "base_ref": pr.get("base", {}).get("ref", "")}
+               "base_sha": base, "head_ref": pr.get("head", {}).get("ref", ""), "base_ref": pr.get("base", {}).get("ref", ""),
+               "head_repo": (known or {}).get("head_repo") or ""}
         return _queue_check(ctx, store, guard, app, requeue=True)
     return {"event": event, "action": action, "ignored": True}
+
+
+def _on_push(payload: dict, store: db.Store, guard: Guard, app: GitHubApp) -> dict:
+    """A push to a base branch: re-check the open PRs that target it at the new base commit."""
+    ref = payload.get("ref") or ""
+    after = payload.get("after") or ""
+    repo = (payload.get("repository") or {}).get("full_name", "").lower()
+    inst = (payload.get("installation") or {}).get("id")
+    if payload.get("deleted") or not ref.startswith("refs/heads/") or not after or set(after) == {"0"}:
+        return {"event": "push", "ignored": "not a branch update"}
+    if not (repo and inst) or not store.repo(repo):
+        return {"event": "push", "ignored": "not installed"}
+    branch = ref[len("refs/heads/"):]
+    prs = store.open_prs_for_base(repo, branch)
+    out = []
+    for pr in prs:
+        ctx = {"repo": repo, "installation_id": inst, "pr_number": pr["number"], "head_sha": pr["head_sha"],
+               "base_sha": after, "head_ref": pr.get("head_ref") or "", "base_ref": branch,
+               "head_repo": pr.get("head_repo") or ""}
+        out.append(_queue_check(ctx, store, guard, app, requeue=False))
+    return {"event": "push", "branch": branch, "base_sha": after, "prs": len(prs),
+            "queued": sum(1 for r in out if r.get("queued"))}
 
 
 def _queue_check(ctx: dict, store: db.Store, guard: Guard, app: GitHubApp, requeue: bool) -> dict:
@@ -537,7 +674,8 @@ def _queue_check(ctx: dict, store: db.Store, guard: Guard, app: GitHubApp, reque
     # The row is created in `preparing`, which the lane never claims: it becomes `queued` only
     # after its GitHub check id is saved, so a claimed row always knows which check to complete.
     row, fresh = store.enqueue_check(repo, ctx["pr_number"], ctx["head_sha"], ctx["base_sha"],
-                                     ctx["base_ref"], ctx["head_ref"], requeue=requeue)
+                                     ctx["base_ref"], ctx["head_ref"], requeue=requeue,
+                                     head_repo=ctx.get("head_repo") or "")
     if not fresh:
         return {"event": "check", "queued": False, "reason": f"already {row['status']}", "check_id": row["id"]}
 
@@ -586,9 +724,11 @@ def repo_of(source: str | None) -> str | None:
     return f"{m.group(1)}/{m.group(2)}".lower() if m else None
 
 
-def app_folder_of(source: str | None) -> str:
+def app_folder_of(source: str | None) -> str | None:
+    """The run's app folder, normalized as a repository-relative path ("" for the root); None when
+    the path would escape the repository root (rejected, never guarded)."""
     m = GITHUB_SOURCE.match(source or "")
-    return (m.group(3) or "").strip("/") if m else ""
+    return db.normalize_app_folder((m.group(3) or "") if m else "")
 
 
 def exploit_from_result(result: dict) -> dict | None:
@@ -625,9 +765,12 @@ def auto_guard(result: dict, run_id: str, store: db.Store) -> bool:
     repo = repo_of(result.get("source"))
     if not repo or not store.repo(repo):
         return False
+    folder = app_folder_of(result.get("source"))
+    if folder is None:  # a folder URL that escapes the repo root is never guarded
+        return False
     e = exploit_from_result(result)
     if not e:
         return False
-    store.guard_exploit(repo, app_folder_of(result.get("source")), run_id, e["finding_id"], e["route"], e["method"],
+    store.guard_exploit(repo, folder, run_id, e["finding_id"], e["route"], e["method"],
                         e["vuln_type"], e["sink_kind"], e["plan"], e["variants"])
     return True

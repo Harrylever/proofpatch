@@ -67,8 +67,23 @@ class GitHubApp:
         self._tokens[installation_id] = (data["token"], now + 3300)  # tokens live an hour
         return data["token"]
 
+    def merge_base(self, installation_id: int, repo: str, base_sha: str, head_sha: str,
+                   head_repo: str = "", head_ref: str = "") -> str:
+        """SHA of the commit base and head share (their merge base), from the compare API. A fork's
+        head is addressed as `owner:branch` on the base repository."""
+        if not head_repo or head_repo.lower() == repo.lower():
+            head = head_sha
+        else:
+            head = f"{head_repo.split('/')[0]}:{head_ref or head_sha}"
+        r = self._call("GET", f"/repos/{repo}/compare/{base_sha}...{head}", self.installation_token(installation_id))
+        sha = (r.json().get("merge_base_commit") or {}).get("sha")
+        if not sha:
+            raise GitHubError(f"no merge base for {base_sha} and {head}")
+        return sha
+
     def download_tarball(self, installation_id: int, repo: str, ref: str) -> bytes:
-        """The repository at `ref` as a .tar.gz. `refs/pull/N/head` reaches fork PR heads."""
+        """The repository at a commit SHA (or ref) as a .tar.gz. PR Guard always passes the recorded
+        commit SHAs, never `refs/pull/N/head`: a newer push can move that ref while a check runs."""
         try:
             r = self._http.get(f"{self.api}/repos/{repo}/tarball/{ref}", follow_redirects=True,
                                headers={"Authorization": f"Bearer {self.installation_token(installation_id)}",

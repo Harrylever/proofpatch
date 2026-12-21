@@ -131,7 +131,7 @@ cd backend && uv run uvicorn proofpatch.server:app --port 8000     # binds 127.0
 
 ### PR Guard
 
-Install the [proofpatch-guard](https://github.com/apps/proofpatch-guard) GitHub App on a repository (any account can). From then on every exploit proofpatch proves there by marker is guarded automatically, and each pull request gets a `proofpatch / re-fire` check that fires every guarded exploit at the PR's base branch and at its branch in a throwaway Railway sandbox:
+Install the [proofpatch-guard](https://github.com/apps/proofpatch-guard) GitHub App on a repository (any account can). From then on every exploit proofpatch proves there by marker is guarded automatically, and each pull request gets a `proofpatch / re-fire` check that fires every guarded exploit at the PR's base branch and at the tree a merge of the PR into that base would produce (so a branch that predates a fix already on the base is not reported as bringing the flaw back; a merge conflict is inconclusive) in a throwaway Railway sandbox:
 
 - **came back** (blocked on the base, works on the branch): the check fails and a PR comment shows both responses and the run the exploit came from; mark `proofpatch / re-fire` as a required check to block the merge.
 - **fixed by this PR** (works on the base, blocked on the branch): the check passes.
@@ -139,7 +139,7 @@ Install the [proofpatch-guard](https://github.com/apps/proofpatch-guard) GitHub 
 - **still failing** (blocked on both): the check passes.
 - a side that could not be built or probed is **inconclusive**: neutral, with the reason.
 
-It fails only on regressions. Re-running the check from GitHub runs it again. A repo with the App installed but no guarded exploits gets a neutral "No guarded exploits yet" check and no sandbox. Checks are capped at `GUARD_CHECKS_PER_HOUR` (default 6) per installation and `GUARD_CHECKS_PER_DAY` (default 40) in total; `/health` shows the active values under `limits`. State (installs, guarded exploits, check results) lives in Postgres on Railway (`guard-db`, declared in `.railway/railway.ts`); a check re-fires the saved requests with no model calls.
+It fails only on regressions. Re-running the check from GitHub runs it again. A push to a PR's base branch re-checks the open PRs targeting it at the new base commit, and the refreshed conclusion replaces the older check run on that head; closing a PR drops its queued checks. A repo with the App installed but no guarded exploits gets a neutral "No guarded exploits yet" check and no sandbox. Checks are capped at `GUARD_CHECKS_PER_HOUR` (default 6) per installation and `GUARD_CHECKS_PER_DAY` (default 40) in total; `/health` shows the active values under `limits`. State (installs, guarded exploits, check results) lives in Postgres on Railway (`guard-db`, declared in `.railway/railway.ts`); a check re-fires the saved requests with no model calls.
 
 ### The web page
 
