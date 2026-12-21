@@ -121,3 +121,4 @@ Add a line here for every user-visible change (see CONTRIBUTING.md).
 - footer skyline lights: windows are off by default; two to three at a time light up — plain ink (active) or red then green over two ticks (exploit caught, then patched). Nothing lights under prefers-reduced-motion.
 - header cleanup: status is quiet small text, the Run a proof button is gone from the header, and Sign in is a thin-bordered button that fills white on hover.
 - auth polish: signed-in visitors are sent home from /sign-in and /sign-up; the header shows the organization switcher (dark appearance for the hero), the avatar and an explicit Sign out button.
+- auth redirect fixes: OAuth callback and password sign-in now finish with a full page load so the header sees the new session; /sign-in and /sign-up redirect signed-in visitors home server-side; Clerk's "You're already signed in." error sends the visitor home instead of showing under the fields.

@@ -38,14 +38,13 @@ function useAlreadySignedIn() {
 }
 
 function useFinish() {
-  const router = useRouter();
   return async (flow: FinalizeFlow) => {
     await flow.finalize({
       navigate: ({ session, decorateUrl }) => {
         const dest = session?.currentTask ? `/sign-in/tasks/${session.currentTask.key}` : "/";
         const url = decorateUrl(dest);
-        if (url.startsWith("http")) window.location.href = url;
-        else router.push(url);
+        // a full load, not a client transition: the header and server must see the new session
+        window.location.href = url;
       },
     });
   };
@@ -131,6 +130,15 @@ function Submit({ busy, idle, active }: { busy: boolean; idle: string; active: s
   );
 }
 
+/** Clerk refuses a new sign-in while a session exists ("You're already signed in."). */
+function alreadySignedIn(message: string | undefined | null): boolean {
+  if (message && /already signed in/i.test(message)) {
+    window.location.href = "/";
+    return true;
+  }
+  return false;
+}
+
 function errorText(
   errors: { fields?: object; global?: { message?: string }[] | null },
   local: string | null,
@@ -161,8 +169,8 @@ export function SignInForm() {
     setBusy(strategy);
     const { error } = await signIn.sso({ strategy, redirectUrl: "/", redirectCallbackUrl: "/sso-callback" });
     if (error) {
-      setLocal(error.message);
       setBusy(null);
+      if (!alreadySignedIn(error.message)) setLocal(error.message);
     }
   }
 
@@ -173,7 +181,7 @@ export function SignInForm() {
     setBusy("password");
     const { error } = await signIn.password({ identifier: email.trim(), password });
     setBusy(null);
-    if (error) return setLocal(error.message);
+    if (error) return alreadySignedIn(error.message) ? undefined : setLocal(error.message);
     if (signIn.status === "complete") return finish(signIn as unknown as FinalizeFlow);
     if (signIn.status === "needs_second_factor" || signIn.status === "needs_client_trust") {
       setBusy("code");
@@ -193,7 +201,7 @@ export function SignInForm() {
     setBusy("code");
     const { error } = await signIn.mfa.verifyEmailCode({ code: code.trim() });
     setBusy(null);
-    if (error) return setLocal(error.message);
+    if (error) return alreadySignedIn(error.message) ? undefined : setLocal(error.message);
     if (signIn.status === "complete") return finish(signIn as unknown as FinalizeFlow);
     setLocal("That code was not accepted.");
   }
@@ -278,8 +286,8 @@ export function SignUpForm() {
     setBusy(strategy);
     const { error } = await signUp.sso({ strategy, redirectUrl: "/", redirectCallbackUrl: "/sso-callback" });
     if (error) {
-      setLocal(error.message);
       setBusy(null);
+      if (!alreadySignedIn(error.message)) setLocal(error.message);
     }
   }
 
