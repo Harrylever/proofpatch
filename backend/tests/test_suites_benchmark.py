@@ -16,7 +16,27 @@ def test_confirmed_advisory_for_listed_package_is_proven_but_not_by_marker():
     s = score({"findings": [], "suite_findings": [_adv("ejs")]}, BENCH)
     assert s["in_scope"][0]["status"] == "confirmed (advisory match)"
     assert (s["proven"], s["found"], s["total"], s["proven_by_marker"], s["proven_judged"]) == (1, 1, 1, 0, 0)
-    assert "1 of 1" in s["summary"] and "proven" in s["summary"]
+    assert s["confirmed"] == 1
+    assert "1 of 1" in s["summary"] and "1 confirmed by advisory match" in s["summary"]
+    assert "0 proven in the sandbox" in s["summary"] and "1 proven in the sandbox" not in s["summary"]
+
+
+def test_summary_separates_sandbox_proofs_from_advisory_confirmations():
+    bench = {**BENCH, "in_scope": [
+        {"id": "e", "title": "eval", "route": "POST /c", "kind": "eval"}, *BENCH["in_scope"]]}
+    finding = {"path": {"id": "E", "method": "POST", "route": "/c", "file": "x.js",
+                        "sink": {"kind": "eval", "call": "c", "line": 1, "file": "x.js"}}, "exploitable": True}
+    s = score({"findings": [finding], "suite_findings": [_adv("marked")],
+               "exploit": {"proven_all": ["E"], "tried": [{"finding_id": "E", "confirmed": True, "proof": "marker"}]}},
+              bench)
+    assert (s["proven"], s["proven_by_marker"], s["confirmed"]) == (2, 1, 1)
+    assert "2 of 2" in s["summary"] and "1 proven in the sandbox: 1 by marker, 0 judged" in s["summary"]
+    assert "1 confirmed by advisory match" in s["summary"]
+
+
+def test_summary_without_advisory_flaws_keeps_sandbox_wording():
+    s = score({"findings": []}, {**BENCH, "in_scope": []})
+    assert "proven in the sandbox" in s["summary"] and "advisory" not in s["summary"]
 
 
 def test_missing_unlisted_or_unconfirmed_advisory_is_missed():

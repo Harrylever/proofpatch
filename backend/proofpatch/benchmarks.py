@@ -246,9 +246,17 @@ def score(result: dict, benchmark: dict = NODEGOAT) -> dict:
     found = sum(f["status"] != "missed" for f in in_scope)
     total = len(in_scope)
     how = f"{by_marker} by marker, {judged} judged; " if judged else ("by marker; " if by_marker else "")
+    tail = (f"{len(benchmark['out_of_scope'])} other documented flaws are outside what proofpatch maps")
+    if confirmed:
+        # an advisory match is a deterministic observation, never a sandbox proof: say so apart
+        sandbox = by_marker + judged
+        summary = (f"{proven} of {total} in-scope {benchmark['name']} flaws matched "
+                   f"({sandbox} proven in the sandbox: {by_marker} by marker, {judged} judged; "
+                   f"{confirmed} confirmed by advisory match; {found} of {total} found); {tail}")
+    else:
+        summary = (f"{proven} of {total} in-scope {benchmark['name']} flaws proven in the sandbox "
+                   f"({how}{found} of {total} found); {tail}")
     return {"benchmark": benchmark["name"], "source": benchmark["source"], "in_scope": in_scope,
             "out_of_scope": benchmark["out_of_scope"], "proven": proven, "found": found, "total": total,
-            "proven_by_marker": by_marker, "proven_judged": judged,
-            "summary": (f"{proven} of {total} in-scope {benchmark['name']} flaws proven in the sandbox "
-                        f"({how}{found} of {total} found); {len(benchmark['out_of_scope'])} other documented "
-                        "flaws are outside what proofpatch maps")}
+            "proven_by_marker": by_marker, "proven_judged": judged, "confirmed": confirmed,
+            "summary": summary}
