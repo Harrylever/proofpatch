@@ -572,7 +572,7 @@ const TIERS: { name: string; price: string; note: string; features: string[]; da
 export function Pricing() {
   return (
     <section id="pricing" className={cn(SECTION, "scroll-mt-8 pb-16 sm:pb-20")}>
-      <SectionHead label="Pricing" title="Pay for proofs, not seats." />
+      <SectionHead label="Pricing" title="Pay for proofs, not seats." lede="Built for small teams that ship fast." />
       <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
         {TIERS.map((t) => (
           <div key={t.name} className={cn("flex flex-col p-9", t.dark ? "bg-ink text-paper" : "border border-hairline")}>

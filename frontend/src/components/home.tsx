@@ -8,10 +8,11 @@ import { Benchmarks, Comparison, LabLive, Platform, Pricing, ProofStrip, SeamBan
 import { Mark } from "@/components/logo";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
+import { GuardCard } from "@/components/guard-card";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
-import { AlsoTried, AttackPath, duration, durationLabel, GuardCard, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
+import { AlsoTried, AttackPath, duration, durationLabel, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
 import { SiteFooter } from "@/components/site-footer";
 import { SectionLabel } from "@/components/section-label";
 import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
@@ -267,7 +268,6 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                       proven && run.fixed ? "text-pass-ink" : "text-quiet",
                     )}
                   >
-                    <Mark color className="size-3.5" />
                     {unsupported
                       ? "Stopped early"
                       : run.mode === "reason"
@@ -515,7 +515,9 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
                   <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} />
-                  <GuardCard />
+                  {run.proof && run.finished && (
+                    <GuardCard source={run.source} proof={run.proof.proof === "marker" ? "marker" : "judged"} />
+                  )}
                   <ModelCalls calls={run.models} live={live} finished={run.finished} />
                   <AlsoTried findings={run.findings} attempts={run.attempts} primaryId={run.proof?.findingId ?? null} />
                 </aside>

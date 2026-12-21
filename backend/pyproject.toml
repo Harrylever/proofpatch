@@ -17,6 +17,8 @@ dependencies = [
   "tree-sitter-python>=0.25.0",
   "tree-sitter-php>=0.25.2",
   "tree-sitter-go>=0.23",
+  "psycopg[binary]>=3.3.10",
+  "pyjwt[crypto]>=2.15.1",
 ]
 
 [dependency-groups]
