@@ -321,8 +321,11 @@ are listed so they can be overruled while reading:
 
 ## Calls left to the builder
 
-- Lockfile parser details and which lockfiles are v1 (proposed: npm, pip/poetry/uv,
-  Packagist; yarn/pnpm deferred).
+- Lockfile parser details. v1 lockfiles (user-set): npm `package-lock.json`,
+  **bun** `bun.lock` (text) / `bun.lockb` (binary, if parseable without a bun
+  toolchain, else report skipped with reason), **pnpm** `pnpm-lock.yaml`, pip
+  (`requirements*.txt`, `uv.lock`, `poetry.lock`, `Pipfile.lock`), Packagist
+  `composer.lock`; yarn deferred.
 - The identity declaration format in `targets.py` (proposed in §3) and how B's object
   id is discovered (declared vs. read from B's own request).
 - How route-suite candidates split the triage budget (proposed: one shared ranked
