@@ -8,7 +8,7 @@ from pathlib import Path
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", "coverage", ".next", ".venv", "venv", "__pycache__",
              "site-packages", "migrations", "tests", "test"}
 JS_EXTS = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
-SCAN_EXTS = JS_EXTS | {".py", ".php"}  # every mapped language is also the one the patch step edits
+SCAN_EXTS = JS_EXTS | {".py", ".php", ".go"}  # every mapped language is also the one the patch step edits
 MAX_FILE_BYTES = 200_000
 
 

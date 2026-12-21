@@ -16,6 +16,7 @@ dependencies = [
   "tree-sitter-typescript>=0.23.2",
   "tree-sitter-python>=0.25.0",
   "tree-sitter-php>=0.25.2",
+  "tree-sitter-go>=0.23",
 ]
 
 [dependency-groups]

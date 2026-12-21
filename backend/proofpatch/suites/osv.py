@@ -40,6 +40,7 @@ _VERSION_RE = {
                        r"(?:[-_.]?(?:post|rev|r)[-_.]?\d*|-\d+)?(?:[-_.]?dev[-_.]?\d*)?"
                        r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$", re.IGNORECASE),
     "Packagist": re.compile(r"^\d+(?:\.\d+){0,3}(?:-?(?:alpha|beta|rc|patch|pl|p)[.-]?\d*)?$", re.IGNORECASE),
+    "Go": re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+incompatible)?$"),
 }
 
 

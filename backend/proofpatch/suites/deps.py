@@ -100,6 +100,8 @@ def _patterns(name: str, ecosystem: str) -> list[re.Pattern]:
         ns = rf"{re.escape(vendor)}\\{re.escape(pkg)}"
         return [re.compile(rf"\buse\s+\\?{ns}", re.I),
                 re.compile(rf"""require[^\n]*['"]{re.escape(name)}['"]""", re.I)]
+    if ecosystem == "Go":
+        return [re.compile(rf'"{n}(?:/[^"]*)?"')]
     return []
 
 

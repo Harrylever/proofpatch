@@ -4,7 +4,7 @@ cannot map is told so plainly instead of ending in a misleading "nothing to prov
 No model calls: package.json dependencies, Python requirement files, and the manifests of other
 ecosystems (go.mod, pom.xml, Gemfile, ...). A folder without a manifest falls back to the imports
 in its source files. Each app found (a monorepo has several) gets a support level:
-  full: mapped, triaged, proven in the sandbox and fixed (Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, FastAPI, Flask, Django, Laravel)
+  full: mapped, triaged, proven in the sandbox and fixed (Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, Go, FastAPI, Flask, Django, Laravel)
   map:  mapped and triaged; findings stay "found, not yet proven"
   none: not supported yet
 """
@@ -45,6 +45,13 @@ PY_FRAMEWORKS = [
     ("bottle", "Bottle", "none"),
     ("pyramid", "Pyramid", "none"),
 ]
+GO_FRAMEWORKS = [
+    ("github.com/gin-gonic/gin", "Gin"),
+    ("github.com/labstack/echo", "Echo"),
+    ("github.com/gofiber/fiber", "Fiber"),
+    ("github.com/go-chi/chi", "Chi"),
+    ("github.com/gorilla/mux", "gorilla/mux"),
+]
 OTHER_MANIFESTS = [
     ("go.mod", "Go"),
     ("pom.xml", "Java"),
@@ -68,6 +75,13 @@ SOURCE_HINTS = [
      (".js", ".ts", ".mjs", ".cjs")),
     (re.compile(r"""from ['"]nuxt['"]|from ['"]h3['"]|defineEventHandler\s*\(|from ['"]nitropack"""), "Nuxt",
      "TypeScript", "full", (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r'"github\.com/gin-gonic/gin"'), "Gin", "Go", "full", (".go",)),
+    (re.compile(r'"github\.com/labstack/echo'), "Echo", "Go", "full", (".go",)),
+    (re.compile(r'"github\.com/gofiber/fiber'), "Fiber", "Go", "full", (".go",)),
+    (re.compile(r'"github\.com/go-chi/chi'), "Chi", "Go", "full", (".go",)),
+    (re.compile(r'"github\.com/gorilla/mux"'), "gorilla/mux", "Go", "full", (".go",)),
+    (re.compile(r'"net/http"|^\s*func\s+\w+\s*\([^)]*http\.ResponseWriter', re.M),
+     "net/http", "Go", "full", (".go",)),
     (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full", (".py",)),
     (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full", (".py",)),
     (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full", (".py",)),
@@ -75,8 +89,8 @@ SOURCE_HINTS = [
     (re.compile(r"^<\?php", re.MULTILINE), "Other PHP", "PHP", "none", (".php",)),
 ]
 NO_FRAMEWORK = "no server framework found"
-SUPPORTED_TEXT = ("proofpatch maps Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, FastAPI, Flask, "
-                  "Django and Laravel (all proven and fixed in a sandbox)")
+SUPPORTED_TEXT = ("proofpatch maps Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, Go (net/http, Gin, "
+                  "Echo, Fiber, Chi, gorilla/mux), FastAPI, Flask, Django and Laravel (all proven and fixed in a sandbox)")
 
 
 def _manifests(root: Path) -> list[Path]:
@@ -131,6 +145,19 @@ def _py_app(manifest: Path) -> tuple[str, str, str] | None:
     return None
 
 
+def _go_app(manifest: Path) -> tuple[str, str, str] | None:
+    try:
+        text = manifest.read_text(errors="replace")
+    except OSError:
+        return None
+    for mod, framework in GO_FRAMEWORKS:
+        if re.search(rf"""^\s*(?:require\s+)?['"]?{re.escape(mod)}\b""", text, re.M) or mod in text:
+            return framework, "Go", "full"
+    if re.search(r"^\s*module\s+\S+", text, re.M):
+        return "net/http", "Go", "full"
+    return None
+
+
 def _php_app(manifest: Path) -> tuple[str, str, str] | None:
     try:
         data = json.loads(manifest.read_text())
@@ -152,6 +179,8 @@ def detect(root: Path) -> dict:
             found = _py_app(m)
         elif m.name == "composer.json":
             found = _php_app(m)
+        elif m.name == "go.mod":
+            found = _go_app(m)
         else:
             found = ("", dict(OTHER_MANIFESTS)[m.name], "none")
         if not found:
@@ -164,7 +193,7 @@ def detect(root: Path) -> dict:
     if not apps:  # no manifest: look at what the source imports
         for pattern, framework, language, support, exts in SOURCE_HINTS:
             for f in (list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]
-                      + list(root.rglob("*.php"))[:300]):
+                      + list(root.rglob("*.php"))[:300] + list(root.rglob("*.go"))[:300]):
                 if f.suffix not in exts or any(part in SKIP for part in f.relative_to(root).parts):
                     continue
                 try:

@@ -1,4 +1,4 @@
-"""Static lockfile parsers (stdlib only): npm, bun, pnpm, pip, uv/poetry, Pipfile, composer.
+"""Static lockfile parsers (stdlib only): npm, bun, pnpm, pip, uv/poetry, Pipfile, composer, Go modules.
 
 Nothing here runs repo code. Non-registry specs (file:, link:, workspace:, git, npm: aliases)
 are skipped and recorded in ``LockParse.skipped_entries``; a parse error becomes
@@ -16,7 +16,7 @@ SKIP_DIRS = {"node_modules", ".git", "vendor", ".venv", "dist", "build"}
 CONTAINER_DIRS = ("apps", "packages", "services")
 LOCKFILE_NAMES = {
     "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "requirements.txt",
-    "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock",
+    "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "go.mod", "go.sum",
 }
 _REQUIREMENTS_NAME = re.compile(r"^requirements[\w.-]*\.txt$")  # requirements*.txt (-prod, -dev, ...)
 BUN_LOCKB_REASON = ("binary bun.lockb cannot be read without the bun toolchain; "
@@ -316,6 +316,46 @@ def _parse_composer_lock(text: str, acc: _Acc) -> None:
                 acc.skip(f"{name}: no release version ({version or 'none'})")
 
 
+# ---------------------------------------------------------------- Go modules
+def _go_version(v: str) -> str:
+    v = v.strip()
+    return v if re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+incompatible)?", v) else ""
+
+
+def _parse_go_mod(text: str, acc: _Acc) -> None:
+    """`require` lines (single or in a block); `// indirect` marks a transitive dependency."""
+    in_block = False
+    for raw in text.splitlines():
+        line = raw.split("//", 1)[0].strip()
+        indirect = "// indirect" in raw
+        if not line:
+            continue
+        if in_block:
+            if line == ")":
+                in_block = False
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and (v := _go_version(parts[1])):
+                acc.add(parts[0], v, not indirect)
+            continue
+        if line.startswith("require ("):
+            in_block = True
+        elif line.startswith("require "):
+            parts = line.split()
+            if len(parts) >= 3 and (v := _go_version(parts[2])):
+                acc.add(parts[1], v, not indirect)
+
+
+def _parse_go_sum(text: str, acc: _Acc) -> None:
+    for raw in text.splitlines():
+        parts = raw.split()
+        if len(parts) < 2:
+            continue
+        mod, ver = parts[0], parts[1].removesuffix("/go.mod")
+        if (v := _go_version(ver)):
+            acc.add(mod, v, False)
+
+
 # ---------------------------------------------------------------- public API
 def _kind(path: Path) -> str | None:
     n = path.name
@@ -337,7 +377,8 @@ def parse_lockfile(path: Path, root: Path) -> LockParse | None:
     if kind == "bun.lockb":
         return LockParse(rel, [], BUN_LOCKB_REASON)
     eco = "PyPI" if kind in ("requirements.txt", "uv.lock", "poetry.lock", "Pipfile.lock") \
-        else "Packagist" if kind == "composer.lock" else "npm"
+        else "Packagist" if kind == "composer.lock" \
+        else "Go" if kind in ("go.mod", "go.sum") else "npm"
     acc = _Acc(rel, eco)
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -353,6 +394,10 @@ def parse_lockfile(path: Path, root: Path) -> LockParse | None:
             _parse_toml_lock(text, acc, direct=kind == "uv.lock")
         elif kind == "Pipfile.lock":
             _parse_pipfile_lock(text, acc)
+        elif kind == "go.mod":
+            _parse_go_mod(text, acc)
+        elif kind == "go.sum":
+            _parse_go_sum(text, acc)
         else:
             _parse_composer_lock(text, acc)
     except Exception as exc:  # noqa: BLE001 - a bad lockfile must never abort the scan

@@ -3546,7 +3546,12 @@ def map_sources(sources: dict[str, bytes], stats: dict | None = None) -> list[Pa
     found = discover(ri)
     if stats is not None:
         stats["routes"] = stats.get("routes", 0) + len(found)
-    return [p for fr in found for p in _paths_for_route(ri, fr)]
+    out = [p for fr in found for p in _paths_for_route(ri, fr)]
+    go = {f: b for f, b in sources.items() if f.endswith(".go")}
+    if go:
+        from .gomapper import map_go
+        out += map_go(go)
+    return out
 
 
 def map_source(code: bytes, file: str, stats: dict | None = None) -> list[Path_]:
@@ -3599,6 +3604,10 @@ def map_repo(root: Path, files: list[str], stats: dict | None = None) -> list[Pa
     if php:
         from .phpmapper import map_php
         out += map_php({f: (root / f).read_bytes() for f in php})
+    go = [f for f in files if f.endswith(".go")]
+    if go:
+        from .gomapper import map_go
+        out += map_go({f: (root / f).read_bytes() for f in go})
     return out
 
 

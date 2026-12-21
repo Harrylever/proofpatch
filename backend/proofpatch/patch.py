@@ -23,7 +23,7 @@ from .sandbox import Sandbox, SandboxError
 from .families import HARNESS_KINDS, family_hits
 from .verification import classify_outcome, payload_variants
 
-SOURCE_EXTS = JS_EXTS | {".py", ".php"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
+SOURCE_EXTS = JS_EXTS | {".py", ".php", ".go"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
 NOT_EDITABLE = {"setup.py", "conftest.py", "sitecustomize.py"}  # Python files that run at build or import time
 PATCH_TOKENS = 8000
 MAX_EDITS = 6

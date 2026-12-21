@@ -37,9 +37,9 @@ def test_source_imports_are_a_fallback_without_a_manifest():
 
 
 def test_unsupported_stacks_say_so(tmp_path):
-    (tmp_path / "go.mod").write_text("module example.com/x\n")
+    (tmp_path / "Cargo.toml").write_text("[package]\nname = \"x\"\n")
     d = detect(tmp_path)
-    assert not d["supported"] and d["apps"][0]["language"] == "Go"
+    assert not d["supported"] and d["apps"][0]["language"] == "Rust"
     assert "not supported yet" in d["message"] and "Express" in d["message"] and "FastAPI" in d["message"]
     dj = tmp_path / "dj"
     dj.mkdir()
@@ -76,14 +76,13 @@ def test_pipeline_stops_on_an_unsupported_repo(tmp_path):
     from proofpatch.config import Settings
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "go.mod").write_text("module example.com/x\n")
-    (repo / "main.go").write_text("package main\n")
+    (repo / "Cargo.toml").write_text("[package]\nname = \"x\"\n")
     events = []
     res = pipeline.audit(str(repo), Settings("k", "https://x", "auto", 200, tmp_path), nexus=NoNexus(),
                          run_dir=tmp_path / "run", emit=lambda *a, **k: events.append(k))
     assert res["stack"]["supported"] is False and res["candidates"] == 0
     steps = {e["step"]: e for e in events if "step" in e}
-    assert steps["ingest"]["stack"]["apps"][0]["language"] == "Go"
+    assert steps["ingest"]["stack"]["apps"][0]["language"] == "Rust"
     for s in ("map", "triage", "exploit", "verify", "patch"):
         assert steps[s]["status"] == "skipped" and "not supported yet" in steps[s]["reason"]
 
@@ -122,7 +121,7 @@ def test_run_summary_carries_the_unsupported_message(tmp_path):
     from proofpatch.server import summarize
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "go.mod").write_text("module example.com/x\n")
+    (repo / "Cargo.toml").write_text("[package]\nname = \"x\"\n")
     res = pipeline.audit(str(repo), Settings("k", "https://x", "auto", 200, tmp_path), nexus=NoNexus(),
                          run_dir=tmp_path / "run")
     assert "not supported yet" in summarize(res)["unsupported"]

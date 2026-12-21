@@ -350,7 +350,7 @@ def _nothing_to_prove(candidates: int | None) -> str:
     return "no finding was rated exploitable"
 
 
-LANG_NAMES = {"js": "JavaScript", "python": "Python", "php": "PHP"}
+LANG_NAMES = {"js": "JavaScript", "python": "Python", "php": "PHP", "go": "Go"}
 
 
 def pick_lang(paths: list) -> str:

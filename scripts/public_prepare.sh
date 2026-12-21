@@ -19,7 +19,7 @@ echo "== NodeGoat at its pinned commit"
 ./scripts/nodegoat.sh prepare
 
 echo "== base images"
-for img in node:22-slim node:12-alpine mongo:4.4 python:3.12-slim php:8.3-cli composer:2; do docker pull -q "$img" >/dev/null; done
+for img in node:22-slim node:12-alpine mongo:4.4 python:3.12-slim php:8.3-cli composer:2 golang:1.22-bookworm; do docker pull -q "$img" >/dev/null; done
 
 echo "== target images (each built once, with network)"
 docker build -q -t proofpatch/cache:vuln-express targets/vuln-express >/dev/null
@@ -27,6 +27,8 @@ docker build -q -t proofpatch/cache:vuln-nest targets/vuln-nest >/dev/null
 docker build -q -t proofpatch/cache:vuln-fastify targets/vuln-fastify >/dev/null
 docker build -q -t proofpatch/cache:vuln-hono targets/vuln-hono >/dev/null
 docker build -q -t proofpatch/cache:nodegoat workdir/nodegoat >/dev/null
+docker build -q -t proofpatch/cache:vuln-go-nethttp targets/vuln-go-nethttp >/dev/null
+docker build -q -t proofpatch/cache:vuln-go-gin targets/vuln-go-gin >/dev/null
 docker build -q -t proofpatch/cache:vuln-fastapi targets/vuln-fastapi >/dev/null
 docker build -q -t proofpatch/cache:vuln-flask targets/vuln-flask >/dev/null
 docker build -q -t proofpatch/cache:vuln-next targets/vuln-next >/dev/null
@@ -50,6 +52,8 @@ check vuln-nest targets/vuln-nest /app node:node
 check vuln-fastify targets/vuln-fastify /app node:node
 check vuln-hono targets/vuln-hono /app node:node
 check nodegoat workdir/nodegoat /home/node/app node:node
+check vuln-go-nethttp targets/vuln-go-nethttp /app 65534:65534
+check vuln-go-gin targets/vuln-go-gin /app 65534:65534
 check vuln-fastapi targets/vuln-fastapi /app 65534:65534
 check vuln-flask targets/vuln-flask /app 65534:65534
 check vuln-next targets/vuln-next /app node:node

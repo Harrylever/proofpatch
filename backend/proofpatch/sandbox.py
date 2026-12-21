@@ -24,6 +24,7 @@ import tree_sitter_python as tspy
 from tree_sitter import Language, Node, Parser
 
 PROBE_IMG = "node:22-slim"
+GO_IMAGE = "golang:1.22-bookworm"
 HARDEN = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256"]
 PROBE_TIMEOUT_S = 60
 # Public mode builds only prepared targets: FROM the image scripts/public_prepare.sh built, then
@@ -70,6 +71,8 @@ def default_dockerfile(root: Path, lang: str = "js") -> str:
         return _python_dockerfile(root, _py_framework(root) or "fastapi")
     if lang == "php":
         return _php_dockerfile(root)
+    if lang == "go":
+        return _go_dockerfile(root)
     scripts = _pkg(root).get("scripts") or {}
     dev = bool(scripts.get("build"))
     template = BUILD_DOCKERFILE if dev else DEFAULT_DOCKERFILE
@@ -912,13 +915,73 @@ def _php_dockerfile(root: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+# --- Go apps ---------------------------------------------------------------------------------
+def _go_module(root: Path) -> str | None:
+    try:
+        text = (root / "go.mod").read_text(errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"^\s*module\s+(\S+)", text, re.M)
+    return m.group(1) if m else None
+
+
+def _go_port(root: Path) -> int:
+    pat = re.compile(r'"(?::|0\.0\.0\.0:|localhost:)(\d{4,5})"|Addr:\s*"(?::|0\.0\.0\.0:)(\d{4,5})"'
+                     r'|PORT["\s:=)]+["]?(\d{4,5})')
+    for f in sorted(root.rglob("*.go"))[:80]:
+        if any(part in {"vendor", "testdata"} for part in f.parts):
+            continue
+        try:
+            m = pat.search(f.read_text(errors="replace"))
+        except OSError:
+            continue
+        if m:
+            return int(next(g for g in m.groups() if g))
+    return 8080
+
+
+def _go_label(root: Path) -> str | None:
+    mod = _go_module(root)
+    return mod.rstrip("/").split("/")[-1] if mod else None
+
+
+def go_spec(root: Path) -> TargetSpec:
+    if _go_module(root) is None:
+        raise SandboxError("could not find go.mod in this repo to build the Go app")
+    port = _go_port(root)
+    env = {"PORT": str(port), "GIN_MODE": "release", "HOME": "/tmp"}
+    return TargetSpec(label=_go_label(root) or root.name, port=port, env=env,
+                      notes=("The app is a Go service (net/http, Gin, Echo, Fiber, Chi or gorilla/mux). "
+                             "It listens on the PORT environment variable or the port in its main file."),
+                      lang="go")
+
+
+def _go_dockerfile(root: Path) -> str:
+    if _go_module(root) is None:
+        raise SandboxError("could not find go.mod in this repo to build the Go app")
+    port = _go_port(root)
+    sums = " go.sum" if (root / "go.sum").is_file() else ""
+    lines = [f"FROM {GO_IMAGE}",
+             "ENV CGO_ENABLED=0 GOTOOLCHAIN=local HOME=/tmp",
+             "WORKDIR /app",
+             f"COPY go.mod{sums} ./",
+             "RUN go mod download",
+             "COPY . /app",
+             "RUN go build -o /app/server .",
+             "USER 65534:65534",
+             f"EXPOSE {port}",
+             'CMD ["/app/server"]']
+    return "\n".join(lines) + "\n"
+
+
 # ---------- build network policy (brief §12: network denied by default) ----------
 BUILD_NETWORK_ENV = "SANDBOX_BUILD_NETWORK"
 DEPS_PLACEHOLDER = "__PROOFPATCH_DEPS_IMAGE__"
 # a manifest-only dependency stage may copy only these files, never repository source
 MANIFEST_PATTERNS = ("package*.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml",
                      "requirements*.txt", "pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock",
-                     "uv.lock", "tsconfig.json", "composer.json", "composer.lock")
+                     "uv.lock", "tsconfig.json", "composer.json", "composer.lock",
+                     "go.mod", "go.sum", "go.sum*", "go.work", "go.work.sum")
 # files a copied `requirements/` directory may contain for it to count as manifests (not source)
 REQUIREMENTS_DIR_FILES = ("*.txt", "*.in")
 # anything that lets a RUN line do more than run the install command itself: substitutions,
@@ -1030,6 +1093,10 @@ def _validate_install_command(tokens: list[str]) -> tuple[str, list[str]] | None
         mgr = "composer"
         if "--no-scripts" not in args:  # the root composer.json's scripts are repository code
             args = [*args, "--no-scripts"]
+    elif head == "go" and sub == "mod" and len(tokens) > 2 and tokens[2].lower() == "download":
+        mgr = "go"
+        out = tokens[:3]
+        return mgr, out
     else:
         return None
     out = tokens[:2] if sub or mgr != "yarn" else tokens[:1]
@@ -1306,6 +1373,8 @@ def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
         return python_spec(root)
     if lang == "php":
         return php_spec(root)
+    if lang == "go":
+        return go_spec(root)
     pkg = _pkg(root)
     deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
     if pkg.get("name") == "owasp-nodejs-goat":

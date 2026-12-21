@@ -1,0 +1,869 @@
+"""Go mapper: routes, request-input taint and risky calls, with the same Path_ shape as the JS,
+Python and PHP mappers.
+
+Routes: net/http (`http.HandleFunc`, `ServeMux.HandleFunc`), Gin (`r.GET`, `r.Group`), Echo
+(`e.GET`, `e.Group`), Fiber (`app.Get`, `app.Group`), Chi (`r.Get`, `r.Route`) and gorilla/mux
+(`r.HandleFunc(...).Methods(...)`, `PathPrefix(...).Subrouter()`).
+
+Sinks: database/sql and GORM raw queries (`sql`, `nosql` is not modelled for Go), `os/exec`
+(`shell`), file functions (`path`), `http.Get`/client requests (`ssrf`), `http.Redirect`
+(`open_redirect`), raw writes to the response or `template.HTML` (`xss`).
+
+Taint: `net/http` request methods (`r.URL.Query().Get`, `r.FormValue`, `r.Header.Get`,
+`r.PathValue`, `json.NewDecoder(r.Body).Decode`), Gin/Echo/Fiber context accessors (`c.Query`,
+`c.Param`, `c.ShouldBindJSON`, `c.BodyParser`, ...) and gorilla `mux.Vars`. Taint is
+statement-ordered inside the handler, follows string concatenation, `fmt.Sprintf`, conversions
+and one hop into local functions and methods.
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+
+import tree_sitter_go as tsgo
+from tree_sitter import Language, Node, Parser
+
+_PARSER = Parser(Language(tsgo.language()))
+
+HTTP_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE"}
+FUNC_TYPES = {"function_declaration", "method_declaration", "func_literal"}
+SQL_METHODS = {"Query", "QueryRow", "Exec", "QueryContext", "QueryRowContext", "ExecContext",
+               "Prepare", "PrepareContext"}
+ORM_METHODS = {"Raw", "Exec", "Where", "Select", "Order", "Having", "Group", "Joins", "Not",
+               "Or", "Table", "Model"}
+SHELL_FUNCS = {"Command", "CommandContext"}
+PATH_FUNCS = {"Open", "OpenFile", "ReadFile", "Create", "WriteFile", "Remove", "RemoveAll", "Stat",
+              "ServeFile"}
+SSRF_FUNCS = {"Get", "Post", "Head", "NewRequest", "NewRequestWithContext"}
+REDIRECT_FUNCS = {"Redirect"}
+CTX_INPUT_METHODS = {"Query", "Param", "Params", "DefaultQuery", "PostForm", "FormValue",
+                     "ShouldBind", "ShouldBindJSON", "ShouldBindQuery", "Bind", "BindJSON",
+                     "GetRawData", "QueryArray", "QueryMap", "FormFile", "QueryParam",
+                     "BodyParser", "GetHeader", "Header", "Cookie", "Cookies", "PathValue"}
+REQ_INPUT_METHODS = {"FormValue", "PostFormValue", "PathValue"}
+VALUE_WRAPPERS = {"Sprintf", "Join", "TrimSpace", "Trim", "TrimLeft", "TrimRight", "ToLower",
+                  "ToUpper", "Replace", "ReplaceAll", "Split", "Fields", "Title", "ToTitle"}
+
+
+def _text(n: Node) -> str:
+    return n.text.decode("utf8", "replace")
+
+
+def _line(n: Node) -> int:
+    return n.start_point[0] + 1
+
+
+def _walk(n: Node):
+    yield n
+    for c in n.children:
+        yield from _walk(c)
+
+
+def _strval(n: Node | None) -> str | None:
+    if n is None or n.type not in {"interpreted_string_literal", "raw_string_literal"}:
+        return None
+    t = _text(n)
+    if n.type == "raw_string_literal":
+        return t[1:-1]
+    try:
+        return bytes(t[1:-1], "utf8").decode("unicode_escape")
+    except UnicodeDecodeError:
+        return t[1:-1]
+
+
+def _path_norm(p: str) -> str:
+    """`/users/{id}` (Chi, gorilla) -> `/users/:id`, the shape the exploit prompts and probes use."""
+    p = re.sub(r"\{([A-Za-z_][\w]*)(?::[^}]*)?\}", r":\1", p)
+    return p if p.startswith("/") else "/" + p
+
+
+def _join(*parts: str) -> str:
+    out = ""
+    for p in parts:
+        if not p:
+            continue
+        if not out:
+            out = p
+        else:
+            out = out.rstrip("/") + "/" + p.lstrip("/")
+    return out or "/"
+
+
+class GoRepo:
+    def __init__(self, sources: dict[str, bytes]):
+        self.sources = sources
+        self.trees: dict[str, Node] = {}
+        self.imports: dict[str, dict[str, str]] = {}   # file -> local name -> import path
+        self.funcs: dict[tuple[str, str], tuple[str, Node]] = {}     # (dir, name) -> (file, node)
+        self.methods: dict[tuple[str, str, str], tuple[str, Node]] = {}  # (dir, recv, name)
+        for rel, src in sources.items():
+            if not rel.endswith(".go"):
+                continue
+            tree = _PARSER.parse(src)
+            self.trees[rel] = tree.root_node
+            self.imports[rel] = self._imports(tree.root_node)
+            for n in tree.root_node.named_children:
+                d = posixpath.dirname(rel)
+                if n.type == "function_declaration":
+                    nm = n.child_by_field_name("name")
+                    if nm is not None:
+                        self.funcs[(d, _text(nm))] = (rel, n)
+                elif n.type == "method_declaration":
+                    nm, recv = n.child_by_field_name("name"), n.child_by_field_name("receiver")
+                    rt = _recv_type(recv)
+                    if nm is not None and rt:
+                        self.methods[(d, rt, _text(nm))] = (rel, n)
+
+    @staticmethod
+    def _imports(root: Node) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for n in _walk(root):
+            if n.type == "import_spec":
+                path = _strval(n.child_by_field_name("path"))
+                if not path:
+                    continue
+                alias = n.child_by_field_name("name")
+                segs = path.rstrip("/").split("/")
+                if len(segs) > 1 and re.fullmatch(r"v\d+", segs[-1]):
+                    segs = segs[:-1]  # github.com/labstack/echo/v4 imports as `echo`
+                local = _text(alias) if alias is not None else segs[-1]
+                if local in {"_", "."}:
+                    continue
+                out[local] = path
+        return out
+
+    def pkg_of(self, rel: str, local: str) -> str:
+        return self.imports.get(rel, {}).get(local, "")
+
+    def resolve_handler(self, rel: str, expr: Node | None, depth: int = 0) -> tuple[str, Node] | None:
+        if expr is None or depth > 4:
+            return None
+        if expr.type == "func_literal":
+            return rel, expr
+        if expr.type == "parenthesized_expression" and expr.named_children:
+            return self.resolve_handler(rel, expr.named_children[0], depth + 1)
+        d = posixpath.dirname(rel)
+        if expr.type == "identifier":
+            hit = self.funcs.get((d, _text(expr)))
+            if hit:
+                return hit
+            return None
+        if expr.type == "selector_expression":
+            op, fld = expr.child_by_field_name("operand"), expr.child_by_field_name("field")
+            if op is None or fld is None:
+                return None
+            recv_type = _recv_var_type(op)
+            if recv_type:
+                hit = self.methods.get((d, recv_type, _text(fld)))
+                if hit:
+                    return hit
+            # package-qualified handler: http.HandlerFunc(h) / handlers.Ping
+            if op.type == "identifier" and _text(op) in self.imports.get(rel, {}):
+                hit = self.funcs.get((d, _text(fld)))
+                if hit:
+                    return hit
+            if op.type == "identifier":
+                for key, val in self.methods.items():
+                    if key[0] == d and key[2] == _text(fld):
+                        return val
+        if expr.type == "call_expression":
+            fn = expr.child_by_field_name("function")
+            args = expr.child_by_field_name("arguments")
+            # http.HandlerFunc(h) / gin.WrapF(h) / echo.HandlerFunc(h)
+            if fn is not None and args is not None and args.named_children:
+                return self.resolve_handler(rel, args.named_children[-1], depth + 1)
+        return None
+
+
+def _recv_type(recv: Node | None) -> str | None:
+    if recv is None:
+        return None
+    for n in _walk(recv):
+        if n.type in {"type_identifier", "qualified_type"}:
+            return _text(n).split(".")[-1]
+    return None
+
+
+def _recv_var_type(op: Node) -> str | None:
+    """`srv.handle` -> 'Server' when the receiver variable is named after the type (`s *Server`)."""
+    if op.type == "identifier":
+        nm = _text(op)
+        return nm[:1].upper() + nm[1:] if nm else None
+    return None
+
+
+def _func_params(fn: Node) -> list[tuple[str | None, str]]:
+    """(name, type text) for each parameter of a function declaration or literal."""
+    out: list[tuple[str | None, str]] = []
+    params = fn.child_by_field_name("parameters")
+    if params is None:
+        return out
+    for p in params.named_children:
+        if p.type == "parameter_declaration":
+            names = [c for c in p.named_children if c.type == "identifier"]
+            ty = p.child_by_field_name("type")
+            ty_text = _text(ty) if ty is not None else ""
+            if names:
+                out += [(_text(x), ty_text) for x in names]
+            else:
+                out.append((None, ty_text))
+        elif p.type == "variadic_parameter_declaration":
+            nm = p.child_by_field_name("name")
+            ty = p.child_by_field_name("type")
+            out.append((_text(nm) if nm is not None else None, _text(ty) if ty is not None else ""))
+    return out
+
+
+def _handler_kind(fn: Node) -> tuple[str, str | None]:
+    """('nethttp', request var) | ('gin'|'echo'|'fiber', context var) | ('', None)."""
+    for name, ty in _func_params(fn):
+        if "http.Request" in ty and "http.ResponseWriter" in " ".join(t for _, t in _func_params(fn)):
+            if ty.lstrip("*").endswith("http.Request"):
+                return "nethttp", name
+        if ty.lstrip("*").endswith("gin.Context"):
+            return "gin", name
+        if ty.lstrip("*").endswith("echo.Context"):
+            return "echo", name
+        if ty.lstrip("*").endswith("fiber.Ctx"):
+            return "fiber", name
+    # net/http handler with only the request typed oddly, or an unnamed request parameter
+    params = _func_params(fn)
+    for name, ty in params:
+        if ty.lstrip("*").endswith("http.Request"):
+            return "nethttp", name
+    return "", None
+
+
+# ---------- route discovery ----------
+
+class GoRoute:
+    def __init__(self, method: str, full_path: str, rel_path: str, file: str, line: int,
+                 handler: tuple[str, Node] | None, confidence: str = "high"):
+        self.method, self.full_path, self.rel_path = method, full_path, rel_path
+        self.file, self.line, self.handler, self.confidence = file, line, handler, confidence
+
+
+def _router_ctor(repo: GoRepo, rel: str, n: Node) -> str | None:
+    """Which router constructor `n` is: gin | echo | fiber | chi | mux | nethttp."""
+    if n.type != "call_expression":
+        return None
+    fn = n.child_by_field_name("function")
+    if fn is None or fn.type != "selector_expression":
+        return None
+    op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
+    if op is None or fld is None or op.type != "identifier":
+        return None
+    pkg, name = repo.pkg_of(rel, _text(op)), _text(fld)
+    if pkg == "github.com/gin-gonic/gin" and name in {"Default", "New"}:
+        return "gin"
+    if pkg == "github.com/labstack/echo/v4" or pkg.endswith("/echo/v4"):
+        return "echo" if name == "New" else None
+    if pkg == "github.com/gofiber/fiber/v2" and name == "New":
+        return "fiber"
+    if pkg == "github.com/go-chi/chi/v5" or pkg.endswith("/chi/v5"):
+        return "chi" if name in {"NewRouter"} else None
+    if pkg == "github.com/gorilla/mux" and name == "NewRouter":
+        return "mux"
+    if pkg == "net/http" and name == "NewServeMux":
+        return "nethttp"
+    return None
+
+
+def _is_nethttp_default(repo: GoRepo, rel: str, n: Node) -> bool:
+    if n.type != "selector_expression":
+        return False
+    op, fld = n.child_by_field_name("operand"), n.child_by_field_name("field")
+    return (op is not None and fld is not None and op.type == "identifier"
+            and repo.pkg_of(rel, _text(op)) == "net/http" and _text(fld) == "DefaultServeMux")
+
+
+ROUTER_TYPES = {"gin.Engine": "gin", "echo.Echo": "echo", "fiber.App": "fiber",
+                "chi.Router": "chi", "mux.Router": "mux", "http.ServeMux": "nethttp"}
+
+
+def _param_router_kind(ty: str) -> str | None:
+    t = ty.lstrip("*").strip()
+    for suffix, kind in ROUTER_TYPES.items():
+        if t.endswith(suffix):
+            return kind
+    return None
+
+
+def _collect_vars(repo: GoRepo, rel: str, node: Node, vars_: dict[str, tuple[str, str]]) -> None:
+    for n in _walk(node):
+        if n.type not in {"short_var_declaration", "assignment_statement"}:
+            continue
+        left = n.child_by_field_name("left")
+        right = n.child_by_field_name("right")
+        if left is None or right is None or len(left.named_children) != 1:
+            continue
+        v = _text(left.named_children[0])
+        rhs = right.named_children[0] if right.named_children else None
+        if rhs is None:
+            continue
+        kind = _router_ctor(repo, rel, rhs)
+        if kind:
+            vars_[v] = (kind, "")
+            continue
+        if _is_nethttp_default(repo, rel, rhs):
+            vars_[v] = ("nethttp", "")
+            continue
+        g = _group_binding(repo, rel, rhs, vars_)
+        if g:
+            vars_[v] = g
+        elif v in vars_ and rhs.type == "identifier" and _text(rhs) in vars_:
+            vars_[v] = vars_[_text(rhs)]
+
+
+def go_routes(repo: GoRepo) -> list[GoRoute]:
+    out: list[GoRoute] = []
+    for rel, root in repo.trees.items():
+        vars_: dict[str, tuple[str, str]] = {}  # var -> (kind, prefix)
+        _collect_vars(repo, rel, root, vars_)
+        _scan_routes(repo, rel, root, vars_, "", out)
+        # router parameters: func setup(r *gin.Engine) { api := r.Group("/api"); api.GET(...) }
+        for n in root.named_children:
+            if n.type not in {"function_declaration", "method_declaration"}:
+                continue
+            pv = dict(vars_)
+            for name, ty in _func_params(n):
+                kind = _param_router_kind(ty)
+                if name and kind:
+                    pv[name] = (kind, "")
+            if len(pv) == len(vars_):
+                continue
+            body = n.child_by_field_name("body") or n
+            _collect_vars(repo, rel, body, pv)
+            _scan_routes(repo, rel, body, pv, "", out)
+    return out
+
+
+def _group_binding(repo: GoRepo, rel: str, rhs: Node, vars_: dict[str, tuple[str, str]]):
+    if rhs.type != "call_expression":
+        return None
+    fn = rhs.child_by_field_name("function")
+    if fn is None or fn.type != "selector_expression":
+        return None
+    op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
+    if op is None or fld is None:
+        return None
+    name = _text(fld)
+    if name == "Group":
+        base = _base_kind(op, vars_)
+        args = rhs.child_by_field_name("arguments")
+        if base and args and args.named_children:
+            p = _strval(args.named_children[0])
+            if p is not None:
+                return base[0], _join(base[1], p)
+    if name == "Subrouter":
+        # r.PathPrefix("/x").Subrouter()
+        inner = op
+        if inner.type == "call_expression":
+            ifn = inner.child_by_field_name("function")
+            if ifn is not None and ifn.type == "selector_expression" \
+                    and _text(ifn.child_by_field_name("field")) == "PathPrefix":
+                base = _base_kind(ifn.child_by_field_name("operand"), vars_)
+                args = inner.child_by_field_name("arguments")
+                if base and args and args.named_children:
+                    p = _strval(args.named_children[0])
+                    if p is not None:
+                        return base[0], _join(base[1], p)
+        return _base_kind(op, vars_)
+    return None
+
+
+def _base_kind(n: Node, vars_: dict[str, tuple[str, str]]):
+    if n.type == "identifier" and _text(n) in vars_:
+        return vars_[_text(n)]
+    return None
+
+
+def _walk_skip(n: Node, skip: set[int]):
+    yield n
+    for c in n.children:
+        if c.id in skip:
+            continue
+        yield from _walk_skip(c, skip)
+
+
+def _scan_routes(repo: GoRepo, rel: str, node: Node, vars_: dict[str, tuple[str, str]],
+                 prefix: str, out: list[GoRoute]) -> None:
+    # a `r.Route("/x", func(r chi.Router) { ... })` body is scanned once, under its prefix
+    skip: set[int] = set()
+    for n in _walk(node):
+        if n.type == "call_expression":
+            fn = n.child_by_field_name("function")
+            args = n.child_by_field_name("arguments")
+            if fn is not None and fn.type == "selector_expression" and args is not None \
+                    and _text(fn.child_by_field_name("field")) == "Route":
+                an = args.named_children
+                if len(an) == 2 and an[1].type == "func_literal":
+                    skip.add(an[1].id)
+    for n in _walk_skip(node, skip):
+        if n.type != "call_expression":
+            continue
+        fn = n.child_by_field_name("function")
+        if fn is None or fn.type != "selector_expression":
+            continue
+        op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
+        if op is None or fld is None:
+            continue
+        name = _text(fld)
+        args = n.child_by_field_name("arguments")
+        arg_nodes = list(args.named_children) if args is not None else []
+
+        # chi: r.Route("/users", func(r chi.Router) { r.Get(...) })
+        if name == "Route" and len(arg_nodes) == 2 and arg_nodes[1].type == "func_literal":
+            base = _base_kind(op, vars_)
+            p = _strval(arg_nodes[0])
+            if base and p is not None:
+                inner: list[GoRoute] = []
+                _scan_routes(repo, rel, arg_nodes[1], vars_, _join(prefix, base[1], p), inner)
+                out += inner
+            continue
+        # chi/gorilla: r.Mount("/api", sub)
+        if name == "Mount" and len(arg_nodes) == 2:
+            base = _base_kind(op, vars_)
+            p = _strval(arg_nodes[0])
+            sub = _base_kind(arg_nodes[1], vars_)
+            if base and sub and p is not None:
+                # routes already scanned for `sub` carry no prefix; re-scan the subtree under the mount
+                _scan_routes(repo, rel, node.parent or node, vars_, _join(prefix, base[1], p), out)
+            continue
+        # net/http: http.HandleFunc("/x", h) / mux.HandleFunc / http.Handle("/x", h)
+        pkg = repo.pkg_of(rel, _text(op)) if op.type == "identifier" else ""
+        if pkg == "net/http" and name in {"HandleFunc", "Handle"} and len(arg_nodes) >= 2:
+            p = _strval(arg_nodes[0])
+            if p is not None:
+                h = repo.resolve_handler(rel, arg_nodes[-1])
+                out.append(GoRoute("ANY", _path_norm(_join(prefix, p)), rel, rel, _line(n), h))
+            continue
+        if name in {"HandleFunc", "Handle"} and _base_kind(op, vars_):
+            base = _base_kind(op, vars_)
+            if base and base[0] == "nethttp" and len(arg_nodes) >= 2:
+                p = _strval(arg_nodes[0])
+                if p is not None:
+                    h = repo.resolve_handler(rel, arg_nodes[-1])
+                    out.append(GoRoute("ANY", _path_norm(_join(prefix, base[1], p)), rel, rel, _line(n), h))
+                continue
+
+        # gorilla: r.HandleFunc("/x", h).Methods("GET", "POST")
+        if name == "Methods" and op.type == "call_expression":
+            inner_fn = op.child_by_field_name("function")
+            if inner_fn is not None and inner_fn.type == "selector_expression" \
+                    and _text(inner_fn.child_by_field_name("field")) == "HandleFunc":
+                recv = inner_fn.child_by_field_name("operand")
+                base = _base_kind(recv, vars_)
+                iargs = op.child_by_field_name("arguments")
+                ia = list(iargs.named_children) if iargs is not None else []
+                p = _strval(ia[0]) if ia else None
+                if base and p is not None and len(ia) >= 2:
+                    h = repo.resolve_handler(rel, ia[-1])
+                    methods = [_strval(a) for a in arg_nodes if a.type == "interpreted_string_literal"]
+                    methods = [m.upper() for m in methods if m]
+                    if not methods:
+                        methods = ["ANY"]
+                    for m in methods:
+                        out.append(GoRoute(m, _path_norm(_join(prefix, base[1], p)), rel, rel,
+                                           _line(n), h))
+            continue
+
+        # method-style routes: r.GET("/x", h), app.Post(...), e.Any(...)
+        method = name.upper()
+        if method == "ALL":
+            method = "ANY"
+        if method not in HTTP_METHODS and method != "ANY":
+            continue
+        base = _base_kind(op, vars_)
+        if not base or len(arg_nodes) < 2:
+            continue
+        p = _strval(arg_nodes[0])
+        if p is None:
+            continue
+        if base[0] in {"gin", "echo", "chi", "fiber", "mux"}:
+            h = repo.resolve_handler(rel, arg_nodes[-1])
+            out.append(GoRoute(method, _path_norm(_join(prefix, base[1], p)), rel, rel, _line(n), h))
+    return None
+
+
+# ---------- taint + sinks ----------
+
+class _Ctx:
+    def __init__(self, repo: GoRepo, rel: str, kind: str, var: str | None):
+        self.repo, self.rel, self.kind, self.var = repo, rel, kind, var
+        self.env: dict[str, str] = {}
+        self.sources: dict[str, int] = {}
+
+    def source(self, label: str, line: int) -> str:
+        trace = f"{label} ({self.rel}:{line})"
+        self.sources.setdefault(trace, line)
+        return trace
+
+    def is_ctx(self, n: Node) -> bool:
+        return self.var is not None and n.type == "identifier" and _text(n) == self.var
+
+
+def _taint_of(ctx: _Ctx, n: Node | None, depth: int = 0) -> str | None:
+    if n is None or depth > 12:
+        return None
+    if n.type in {"interpreted_string_literal", "raw_string_literal", "int_literal",
+                  "float_literal", "true", "false", "nil"}:
+        return None
+    if n.type == "identifier":
+        return ctx.env.get(_text(n))
+    if n.type == "parenthesized_expression" and n.named_children:
+        return _taint_of(ctx, n.named_children[0], depth + 1)
+    if n.type == "binary_expression":
+        left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+        return _taint_of(ctx, left, depth + 1) or _taint_of(ctx, right, depth + 1)
+    if n.type == "unary_expression" and n.named_children:
+        return _taint_of(ctx, n.named_children[-1], depth + 1)
+    if n.type == "selector_expression":
+        hit = _source_of_selector(ctx, n)
+        if hit:
+            return hit
+        op = n.child_by_field_name("operand")
+        if op is not None and op.type == "identifier":
+            return ctx.env.get(_text(op))
+        return None
+    if n.type == "index_expression":
+        obj = n.child_by_field_name("operand")
+        return _taint_of(ctx, obj, depth + 1)
+    if n.type == "call_expression":
+        return _taint_of_call(ctx, n, depth)
+    if n.type == "type_conversion_expression":
+        return _taint_of(ctx, n.named_children[-1], depth + 1) if n.named_children else None
+    return None
+
+
+def _source_of_selector(ctx: _Ctx, n: Node) -> str | None:
+    """`r.Body`, `r.URL`, `r.Form`, `r.Header`, `r.URL.Path`, `r.URL.RawQuery` on the request var."""
+    if ctx.kind != "nethttp" or ctx.var is None:
+        return None
+    op, fld = n.child_by_field_name("operand"), n.child_by_field_name("field")
+    if op is None or fld is None:
+        return None
+    t = _text(n)
+    if op.type == "identifier" and _text(op) == ctx.var and _text(fld) in {"Body", "URL", "Form", "PostForm", "Header"}:
+        return ctx.source(t, _line(n))
+    if op.type == "selector_expression" and _text(op) == f"{ctx.var}.URL" and _text(fld) in {"Path", "RawQuery", "Query"}:
+        return ctx.source(t, _line(n))
+    return None
+
+
+def _taint_of_call(ctx: _Ctx, n: Node, depth: int) -> str | None:
+    fn = n.child_by_field_name("function")
+    args = n.child_by_field_name("arguments")
+    arg_nodes = list(args.named_children) if args is not None else []
+    if fn is None:
+        return None
+    # request input: r.URL.Query().Get("x"), r.FormValue("x"), r.Header.Get("x"), c.Query("x")
+    src = _request_call(ctx, n)
+    if src is not None:
+        return src
+    if fn.type == "selector_expression":
+        op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
+        name = _text(fld) if fld is not None else ""
+        if name in {"Sprintf", "Errorf"} or name in VALUE_WRAPPERS:
+            for a in arg_nodes:
+                hit = _taint_of(ctx, a, depth + 1)
+                if hit:
+                    return hit
+            return None
+        if name in {"ReadAll", "ReadString", "ReadBytes"} and arg_nodes:
+            return _taint_of(ctx, arg_nodes[0], depth + 1)
+        if name == "Vars" and ctx.repo.pkg_of(ctx.rel, _text(op)) == "github.com/gorilla/mux":
+            return ctx.source(_text(n), _line(n))
+        if name == "Atoi" or name == "ParseInt" or name == "ParseFloat":
+            return None  # a numeric conversion cannot carry a string payload
+        # a call on a request object (`r.URL.Query()`): the returned map is input
+        if op is not None and _text(op).endswith(".URL") and name == "Query":
+            return ctx.source(_text(n), _line(n))
+        # propagate through local function calls (one hop is handled by the caller)
+        for a in arg_nodes:
+            hit = _taint_of(ctx, a, depth + 1)
+            if hit:
+                return hit
+        return None
+    if fn.type == "identifier":
+        name = _text(fn)
+        if name in {"string", "byte", "rune"} or name in VALUE_WRAPPERS:
+            for a in arg_nodes:
+                hit = _taint_of(ctx, a, depth + 1)
+                if hit:
+                    return hit
+        # a local function called with tainted args: assume the result carries the taint
+        for a in arg_nodes:
+            hit = _taint_of(ctx, a, depth + 1)
+            if hit:
+                return hit
+    return None
+
+
+def _request_call(ctx: _Ctx, n: Node) -> str | None:
+    """Calls that read request input directly (net/http, Gin, Echo, Fiber, gorilla)."""
+    fn = n.child_by_field_name("function")
+    if fn is None or fn.type != "selector_expression":
+        return None
+    op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
+    if op is None or fld is None:
+        return None
+    name = _text(fld)
+    text = _text(n)
+    if ctx.kind == "nethttp" and ctx.var is not None:
+        # r.FormValue("x"), r.PostFormValue("x"), r.PathValue("x")
+        if op.type == "identifier" and _text(op) == ctx.var and name in REQ_INPUT_METHODS:
+            return ctx.source(text, _line(n))
+        # r.Header.Get("x")
+        if op.type == "selector_expression" and _text(op) == f"{ctx.var}.Header" and name == "Get":
+            return ctx.source(text, _line(n))
+        # r.URL.Query().Get("x"), r.URL.Query().Has("x"), r.URL.Query()["x"]
+        if op.type == "call_expression":
+            ifn = op.child_by_field_name("function")
+            if ifn is not None and ifn.type == "selector_expression" \
+                    and _text(ifn) in {f"{ctx.var}.URL.Query"} and name in {"Get", "GetAll", "Has"}:
+                return ctx.source(text, _line(n))
+    if ctx.kind in {"gin", "echo", "fiber"} and ctx.var is not None:
+        if op.type == "identifier" and _text(op) == ctx.var and name in CTX_INPUT_METHODS:
+            return ctx.source(text, _line(n))
+        if op.type == "selector_expression" and _text(op) == f"{ctx.var}.Request" and name == "FormValue":
+            return ctx.source(text, _line(n))
+    return None
+
+
+def _is_dynamic(ctx: _Ctx, n: Node | None, depth: int = 0) -> bool:
+    """True when the argument is not a plain literal: concatenation, Sprintf, a variable, a call."""
+    if n is None:
+        return False
+    if n.type in {"interpreted_string_literal", "raw_string_literal", "int_literal"}:
+        return False
+    if n.type == "binary_expression":
+        return True
+    if n.type == "identifier":
+        return True
+    if n.type == "call_expression":
+        fn = n.child_by_field_name("function")
+        if fn is not None and fn.type == "selector_expression":
+            if _text(fn.child_by_field_name("field")) in {"Sprintf", "Errorf", "Join", "string"}:
+                return True
+        if fn is not None and fn.type == "identifier" and _text(fn) == "string":
+            return True
+        return False
+    return n.type not in {"interpreted_string_literal", "raw_string_literal"}
+
+
+def _classify_call(ctx: _Ctx, n: Node) -> tuple[str, str, Node | None] | None:
+    """(kind, call label, payload argument) for a risky Go call, else None."""
+    fn = n.child_by_field_name("function")
+    args = n.child_by_field_name("arguments")
+    arg_nodes = list(args.named_children) if args is not None else []
+    if fn is None or not arg_nodes:
+        return None
+    repo = ctx.repo
+    if fn.type == "selector_expression":
+        op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
+        if op is None or fld is None:
+            return None
+        name = _text(fld)
+        pkg = repo.pkg_of(ctx.rel, _text(op)) if op.type == "identifier" else ""
+        label = f"{_text(op)}.{name}"
+        if pkg == "os/exec" and name in SHELL_FUNCS:
+            rest = arg_nodes[1:] if name == "CommandContext" else arg_nodes  # skip ctx
+            for a in rest:
+                if _taint_of(ctx, a) or _is_dynamic(ctx, a):
+                    return "shell", label, a
+            return None
+        if pkg == "os" and name in PATH_FUNCS:
+            return "path", label, arg_nodes[0]
+        if pkg in {"io/ioutil"} and name in {"ReadFile", "WriteFile"}:
+            return "path", label, arg_nodes[0]
+        if pkg == "net/http" and name in SSRF_FUNCS:
+            payload = arg_nodes[1] if name in {"NewRequest", "NewRequestWithContext"} and len(arg_nodes) > 1 else arg_nodes[0]
+            return "ssrf", label, payload
+        if pkg == "net/http" and name in REDIRECT_FUNCS and len(arg_nodes) >= 3:
+            return "open_redirect", label, arg_nodes[2]
+        if pkg == "fmt" and name in {"Fprintf", "Fprint", "Fprintln"} and len(arg_nodes) >= 2:
+            return "xss", label, arg_nodes[1]
+        if pkg == "html/template" and name == "HTML":
+            return "xss", label, arg_nodes[0]
+        # database/sql and GORM: receiver-based, no import needed
+        if name in SQL_METHODS:
+            return "sql", label, arg_nodes[0]
+        if name in ORM_METHODS and _looks_like_db(op):
+            return "sql", label, arg_nodes[0]
+        if name == "Query" and _looks_like_db(op):
+            return "sql", label, arg_nodes[0]
+        if name in {"Get", "Post", "Do"} and _looks_like_http_client(op) and pkg == "":
+            payload = arg_nodes[1] if name == "Post" and len(arg_nodes) > 1 else arg_nodes[0]
+            return "ssrf", label, payload
+        if name in {"Write"} and op is not None and _looks_like_response(op):
+            return "xss", label, arg_nodes[0]
+        return None
+    if fn.type == "identifier":
+        name = _text(fn)
+        if name in {"print", "println"}:
+            return None
+        return None
+    return None
+
+
+def _looks_like_db(n: Node) -> bool:
+    t = _text(n).lower()
+    return bool(re.search(r"\b(db|tx|conn|stmt|sql|orm|gorm|database|repo)\b|\.db\b|\.tx\b", t)) or \
+        any(x in t for x in ("db", "tx", "conn", "stmt", "gorm"))
+
+
+def _looks_like_http_client(n: Node) -> bool:
+    t = _text(n).lower()
+    return any(x in t for x in ("client", "http"))
+
+
+def _looks_like_response(n: Node) -> bool:
+    t = _text(n)
+    return t in {"w", "c.Writer"} or t.endswith("Writer") or t.endswith(".Writer")
+
+
+def _scan_body(ctx: _Ctx, body: Node | None, out: list, depth: int = 0) -> None:
+    """Statement-ordered taint and sink scan of a handler or helper body."""
+    if body is None or depth > 2:
+        return
+    for n in _walk(body):
+        if n.type in {"short_var_declaration", "assignment_statement"}:
+            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+            if left is None or right is None:
+                continue
+            lhs = list(left.named_children)
+            rhs = list(right.named_children)
+            # bind/decoder calls that fill a struct pointer: `c.ShouldBindJSON(&input)`, `json.NewDecoder(r.Body).Decode(&input)`
+            for r in rhs:
+                for target in _decode_targets(ctx, r):
+                    ctx.env[target] = ctx.source(_text(r), _line(r))
+            for i, l in enumerate(lhs):
+                if l.type != "identifier":
+                    continue
+                r = rhs[i] if i < len(rhs) else (rhs[0] if len(rhs) == 1 else None)
+                if r is None:
+                    continue
+                hit = _taint_of(ctx, r)
+                if hit:
+                    ctx.env[_text(l)] = hit
+                else:
+                    ctx.env.pop(_text(l), None)
+        elif n.type == "var_spec":
+            name = n.child_by_field_name("name")
+            value = n.child_by_field_name("value")
+            if name is None:
+                continue
+            vals = list(value.named_children) if value is not None else []
+            for i, nm in enumerate(n.named_children):
+                if nm.type != "identifier":
+                    continue
+                r = vals[i] if i < len(vals) else None
+                hit = _taint_of(ctx, r) if r is not None else None
+                if hit:
+                    ctx.env[_text(nm)] = hit
+        elif n.type == "call_expression":
+            for target in _decode_targets(ctx, n):
+                ctx.env[target] = ctx.source(_text(n), _line(n))
+            cls = _classify_call(ctx, n)
+            if cls:
+                kind, label, payload = cls
+                hit = _taint_of(ctx, payload)
+                dynamic = _is_dynamic(ctx, payload)
+                if not dynamic and not hit:
+                    continue
+                out.append((kind, label, n, payload, hit or "", dynamic))
+            # one hop into local functions/methods called with tainted arguments
+            _scan_callee(ctx, n, out, depth)
+
+
+def _decode_targets(ctx: _Ctx, n: Node) -> list[str]:
+    """Variables filled from the request body by a decode/bind call."""
+    if n.type != "call_expression":
+        return []
+    fn = n.child_by_field_name("function")
+    args = n.child_by_field_name("arguments")
+    if fn is None or args is None:
+        return []
+    text = _text(fn)
+    if not (text.endswith(".Decode") or text.endswith(".ShouldBindJSON") or text.endswith(".ShouldBind")
+            or text.endswith(".BindJSON") or text.endswith(".Bind") or text.endswith(".BodyParser")):
+        return []
+    out: list[str] = []
+    for a in args.named_children:
+        if a.type == "unary_expression":
+            for c in a.named_children:
+                if c.type == "identifier":
+                    out.append(_text(c))
+        elif a.type == "identifier":
+            out.append(_text(a))
+    return out
+
+
+def _scan_callee(ctx: _Ctx, n: Node, out: list, depth: int) -> None:
+    fn = n.child_by_field_name("function")
+    args = n.child_by_field_name("arguments")
+    if fn is None or args is None:
+        return
+    arg_nodes = list(args.named_children)
+    tainted_args = [(i, _taint_of(ctx, a)) for i, a in enumerate(arg_nodes)]
+    tainted_args = [(i, h) for i, h in tainted_args if h]
+    if not tainted_args:
+        return
+    rel, node = ctx.rel, fn
+    if fn.type == "identifier":
+        hit = ctx.repo.funcs.get((posixpath.dirname(ctx.rel), _text(fn)))
+        if not hit:
+            return
+        rel, node = hit
+    elif fn.type == "selector_expression":
+        op, fld = fn.child_by_field_name("operand"), fn.child_by_field_name("field")
+        if op is None or fld is None or op.type != "identifier":
+            return
+        hit = ctx.repo.methods.get((posixpath.dirname(ctx.rel), _recv_var_type(op) or "", _text(fld)))
+        if not hit:
+            hit = ctx.repo.methods.get((posixpath.dirname(ctx.rel), _text(op), _text(fld)))
+        if not hit:
+            return
+        rel, node = hit
+    else:
+        return
+    params = _func_params(node)
+    sub = _Ctx(ctx.repo, rel, "", None)
+    for i, trace in tainted_args:
+        if i < len(params) and params[i][0]:
+            sub.env[params[i][0]] = trace
+    _scan_body(sub, node.child_by_field_name("body"), out, depth + 1)
+    ctx.sources.update(sub.sources)
+
+
+def map_go(sources: dict[str, bytes]) -> list:
+    """Map every Go route to its risky calls, as Path_ records (`lang="go"`)."""
+    from .ir import fingerprint_path
+    from .mapper import Path_, Sink, Source
+    repo = GoRepo(sources)
+    paths: list = []
+    for r in go_routes(repo):
+        if r.handler is None:
+            continue
+        hrel, hnode = r.handler
+        kind, var = _handler_kind(hnode)
+        ctx = _Ctx(repo, hrel, kind, var)
+        found: list = []
+        _scan_body(ctx, hnode.child_by_field_name("body"), found)
+        if not found:
+            continue
+        # request parameters are sources even if no accessor was read (e.g. a bind-only handler)
+        if not ctx.sources and var is not None:
+            ctx.sources[ctx.source(var, _line(hnode))] = _line(hnode)
+        srcs = [Source(expr, line) for expr, line in sorted(ctx.sources.items(), key=lambda x: x[1])]
+        snippet = _text(hnode)
+        for i, (sink_kind, label, call, payload, trace, dynamic) in enumerate(found):
+            s = Sink(sink_kind, label, _line(call), dynamic, hrel, tainted=bool(trace), trace=trace)
+            p = Path_(id=f"{r.method} {r.full_path}:{hrel}:{_line(call)}:{i}", file=hrel,
+                      route=r.full_path, method=r.method, handler_line=_line(hnode), sources=srcs,
+                      sink=s, route_file=r.rel_path, snippet=snippet, lang="go",
+                      confidence=r.confidence)
+            p.fingerprint = fingerprint_path(p.to_dict())
+            paths.append(p)
+    return paths

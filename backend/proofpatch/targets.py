@@ -62,6 +62,18 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         path=REPO_ROOT / "targets" / "vuln-hono", workdir="/app",
     ),
     AllowedTarget(
+        key="vuln-go-nethttp", label="Go net/http app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-go-nethttp",),
+        path=REPO_ROOT / "targets" / "vuln-go-nethttp", workdir="/app",
+        user="65534", chown="65534:65534",
+    ),
+    AllowedTarget(
+        key="vuln-go-gin", label="Go Gin app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-go-gin",),
+        path=REPO_ROOT / "targets" / "vuln-go-gin", workdir="/app",
+        user="65534", chown="65534:65534",
+    ),
+    AllowedTarget(
         key="vuln-fastapi", label="FastAPI app",
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-fastapi",),
         path=REPO_ROOT / "targets" / "vuln-fastapi", workdir="/app",
