@@ -27,7 +27,7 @@ def test_audit_records_metrics_in_result_and_report(tmp_path):
     res = cli_audit(str(TARGET), settings(tmp_path), nexus=fake_nexus(tmp_path, reply),
                     run_dir=tmp_path / "run", exploit=False)
     m = res["metrics"]
-    assert m["schema_version"] == "1.2"
+    assert m["schema_version"] == "1.3"
     assert {"ingest", "map", "triage", "exploit", "report"} <= set(m["phases_ms"])
     assert all(v >= 0 for v in m["phases_ms"].values())
     assert m["mapper"]["routes"] >= 1 and m["mapper"]["handlers_analysed"] >= 1
@@ -35,7 +35,7 @@ def test_audit_records_metrics_in_result_and_report(tmp_path):
     assert m["model"]["calls"] == 1 and m["model"]["total_tokens"] == 5
     assert m["budgets"]["file_cap"] is False and m["budgets"]["hop_cap_hits"] == 0
     assert m["budgets"]["analysis_partial"] is False
-    assert res["schema_version"] == "1.2"
+    assert res["schema_version"] == "1.3"
     saved = __import__("json").loads((tmp_path / "run" / "result.json").read_text())
     assert saved["metrics"]["model"]["calls"] == 1
     assert "## Run metrics" in (tmp_path / "run" / "report.md").read_text()

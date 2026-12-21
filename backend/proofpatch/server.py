@@ -32,7 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
-from . import db, github_app, guard as guard_mod, pipeline, remote, targets
+from . import db, github_app, guard as guard_mod, pipeline, remote, suites, targets
 from .config import Settings
 from .dataflow import SCHEMA_VERSION
 from .ir import migrate_result
@@ -192,6 +192,10 @@ def summarize(result: dict) -> dict:
         f = next((f for f in result["findings"] if f["path"]["id"] == pr["finding_id"]), None)
         proven_card = f and pipeline.finding_card(f)
     rp = result.get("report") or {}
+    sf = result.get("suite_findings") or []
+    by_family: dict[str, int] = {}
+    for f in sf:
+        by_family[f["family"]] = by_family.get(f["family"], 0) + 1
     return {"source": result["source"], "mode": result.get("mode", "full"), "files": result["files"],
             "findings": len(result["findings"]), "leads": sum(f["exploitable"] for f in result["findings"]),
             "proven": proven_card, "proof": pr and pr["proof"], "fixed": bool(pt.get("fixed")),
@@ -199,7 +203,9 @@ def summarize(result: dict) -> dict:
             "verification": result.get("verification"),
             "summary": (rp.get("prose") or {}).get("summary"), "error": ex.get("error"),
             "benchmark": (result.get("benchmark") or {}).get("summary"),
-            "unsupported": result.get("unsupported"), "stack": result.get("stack")}
+            "unsupported": result.get("unsupported"), "stack": result.get("stack"),
+            "suite_findings": {"total": len(sf), "by_family": by_family},
+            "suite_findings_cards": [suites.card(f) for f in sf]}
 
 
 def _guard_from_env(runs_dir: Path):

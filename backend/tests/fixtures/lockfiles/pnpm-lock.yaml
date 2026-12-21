@@ -1,0 +1,29 @@
+lockfileVersion: '6.0'
+
+importers:
+
+  .:
+    dependencies:
+      express:
+        specifier: ^4.18.2
+        version: 4.18.2
+      '@babel/core':
+        specifier: ^7.22.0
+        version: 7.22.5(supports-color@8.1.1)
+      local:
+        specifier: workspace:*
+        version: link:packages/local
+
+packages:
+
+  /@babel/core@7.22.5(supports-color@8.1.1):
+    resolution: {integrity: sha512-aaa}
+    dev: false
+
+  /express@4.18.2:
+    resolution: {integrity: sha512-bbb}
+    dev: false
+
+  /qs@6.11.0:
+    resolution: {integrity: sha512-ccc}
+    dev: false

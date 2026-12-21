@@ -2,7 +2,7 @@
 
 Keyed by the mapper's sink kind, which is decided by code, not by the model's free-text vuln_type.
 ASVS requirement IDs and wording were checked against the OWASP/ASVS repository at tag v5.0.0
-(5.0/en: V1 Encoding and Sanitization, V5 File Handling, V13 Configuration). IDs are written in
+(5.0/en: V1 Encoding and Sanitization, V5 File Handling, V13 Configuration, V15 Secure Coding and Architecture). IDs are written in
 ASVS's own citation form, v5.0.0-<chapter>.<section>.<requirement>.
 """
 
@@ -90,6 +90,12 @@ STANDARDS: dict[str, dict] = {
                  "(`__proto__`, `constructor`, `prototype`) and only merge trusted key sets.",
                  "0x10-V1-Encoding-and-Sanitization.md"),
     },
+    "dep_cve": {
+        "title": "Vulnerable third-party dependency",
+        "cwe": ("CWE-1104", "Use of Unmaintained Third Party Components"),
+        "asvs": ("v5.0.0-15.2.1", "Verify that the application only contains components which have not breached "
+                 "the documented update and remediation time frames.", "0x24-V15-Secure-Coding-and-Architecture.md"),
+    },
 }
 
 # Plain-language report explanations per sink family (the report also shows the CWE/ASVS tags).
@@ -105,6 +111,7 @@ FAMILY_EXPLANATIONS = {
     "xss": "Request input is written into an HTML response without context-appropriate encoding, so attacker script can run in a victim's browser.",
     "ssti": "Request input is compiled as template source, so template expressions chosen by the attacker can execute on the server.",
     "deserialization": "Request input is deserialized with an unsafe format, so crafted bytes can construct objects or execute code.",
+    "dep_cve": "A pinned third-party package version matches a published security advisory, so the application ships a known-vulnerable component.",
     "prototype_pollution": "Request-controlled keys reach an object merge or path setter, so the JavaScript object prototype can be modified for other code in the process.",
 }
 

@@ -1,0 +1,6 @@
+# pinned deps
+-r base.txt
+requests[security]==2.31.0
+urllib3==1.26.5 ; python_version >= "3.8"
+Flask_Cors==4.0.0
+django>=4.0

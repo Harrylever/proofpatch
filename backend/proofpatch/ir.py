@@ -279,6 +279,10 @@ def migrate_result(result: dict) -> dict:
         if not f.get("fingerprint"):
             f["fingerprint"] = p["fingerprint"]
         f.setdefault("evidence_state", p["evidence_state"])
+    for f in findings:
+        f.setdefault("type", "route-path")
+    out["suite_findings"] = out.get("suite_findings") or []
+    out["suites"] = out.get("suites") or {}
     out["verification"] = verification_summary(patch if proven_id else None)
     if "ir" not in out:
         paths = [f.get("path") for f in findings if f.get("path")]

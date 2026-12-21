@@ -1,0 +1,12 @@
+{
+  "generated_at": "2026-12-21T00:00:00+00:00",
+  "entries": {
+    "npm:lodash@4.17.20": [
+      {"id": "GHSA-p6mc-m468-83gw", "aliases": ["CVE-2020-8203"], "summary": "Prototype pollution in lodash", "severity": "HIGH", "cvss": 7.4, "fixed": "4.17.21", "url": "https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw", "withdrawn": false},
+      {"id": "GHSA-wdrn-0000-0000", "aliases": [], "summary": "Withdrawn advisory", "severity": "HIGH", "cvss": 9.9, "fixed": null, "url": "https://osv.dev/vulnerability/GHSA-wdrn-0000-0000", "withdrawn": true}
+    ],
+    "PyPI:withdrawn-only@1.0.0": [
+      {"id": "PYSEC-0000-1", "aliases": [], "summary": "Withdrawn", "severity": "", "cvss": null, "fixed": null, "url": "https://osv.dev/vulnerability/PYSEC-0000-1", "withdrawn": true}
+    ]
+  }
+}
