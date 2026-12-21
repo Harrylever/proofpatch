@@ -1,0 +1,68 @@
+# Parity with the redesign artifact
+
+Source of truth for the target: the "proofpatch redesign" canvas
+(https://claude.ai/artifact/9wJ3qcbgmoRDsXdqHYxDxE, slug `9wJ3qcbgmoRDsXdqHYxDxE`),
+artboards `Main.dc.html` (landing), `Proof.dc.html` (run page), `Guard.dc.html`
+(workspace / PR Guard), `PRCheck.dc.html` (pull request check), `Mobile.dc.html`
+(phone), and the "ProofPatch design system" artifact (`SNAnmcDFceyMGMV6BNVvDz`).
+
+Goal: every feature shown in the artifact is tracked here, and proofpatch either
+**matches or beats** it. A feature the artifact marks "New · proposed, not live yet"
+must stay labelled that way on the site until its done-when test passes.
+
+## Status values
+
+- `missing` — not built
+- `partial` — something equivalent exists, but not to the artifact's level
+- `have` — shipped and verified; keep it
+- `keep` — exists here and is *not* in the artifact; keep it (do not regress)
+- `wont-do` — decided against, with a reason
+
+## Register
+
+| ID | Feature (artifact) | Where | State | Gap / done-when | Size |
+|---|---|---|---|---|---|
+| D1 | Landing redesign: before/after hero, stats strip, live sandbox strip, ledger strip, "Why proof" comparison, "The loop", platform cards, benchmarks table, pricing, closing CTA, new nav/footer | Main | partial | Current landing has its own design (HeroLoop, Cost, Gallery, Coverage, ClosingCta). Done when the artifact's sections and copy exist, backed by real data or marked proposed | L |
+| D2 | Run page redesign: repo/branch/commit header, duration, replay scrubber, before/after cards, attack-path hops, diff, receipt card, model calls with timings, "also tried", workspace sidebar | Proof | partial | Current run view has StepRail, ProofBench, Report, Findings, TracePanel, share link, MD/PDF download. Done when the artifact's layout and replay timeline are live on real runs | L |
+| D3 | Phone landing | Mobile | partial | Current site is responsive; done when the phone artboard's layout is checked at 390px and passes | S |
+| D4 | Design tokens from the ProofPatch design system | tokens | partial | Tailwind theme is close but not taken from the system artifact; done when tokens (colour, type, spacing) are installed and the landing uses them | S |
+| D5 | PathFunnel elastic strands (hover/drag, reduced-motion fallback) | — | keep | Not in the artifact (its loop is a static 5-step list); re-skin to the new tokens, never drop | S |
+| N1 | Docs page (nav "Docs") | Main | missing | No docs page; README only. Done when a docs route covers setup, CLI, worker API, sandbox rules | M |
+| N2 | Proof ledger page (nav "Proof ledger") | Main | partial | Gallery is inline on the landing; done when a full ledger page lists saved runs with status and replay links | M |
+| N3 | Benchmarks table (mapped / proven / fixed / run date, failures included) | Main | partial | README table + run-view bench exist; done when a public page/section shows the table with replay links | S |
+| N4 | Pricing (Open / Team / Enterprise) | Main | missing | Done when pricing is published, with `[YOUR PRICE]` resolved or shown as coming soon | S |
+| N5 | Sign in (Clerk) | Main, Proof, Guard | missing | Done when Clerk is wired in Next.js (GitHub OAuth), the worker verifies session tokens via JWKS, and routes are gated | M |
+| N6 | "See what's new" changelog entry | Main | missing | BUILD_LOG exists; done when the site links a short public changelog | S |
+| P1 | Proof receipts: signed bundle (`receipt.json`, `exploit.har`, `patch.diff`, sha256) downloadable and verifiable | Proof | missing | Only MD/PDF export today. Done when a run produces a receipt that verifies offline | M |
+| P2 | Open pull request from a run | Proof | missing | Diff is only shown. Done when a signed-in user can open a PR from a proven patch (GitHub App) | M |
+| P3 | "Guard this exploit" action | Proof | missing | Depends on G2; done when a proven exploit can be registered for PR Guard from the run page | S |
+| P4 | "Also tried on this run" (not proven, with scores) | Proof | partial | Findings list shows leads; done when it shows the artifact's score + not-proven rows | S |
+| G1 | GitHub App: "Add a repository" install flow, private repo read (`contents: read`), webhooks, installation tokens | Guard | missing | Done when an org can install the App and the worker receives signed `pull_request` webhooks | M |
+| G2 | PR Guard: re-fire every proven exploit on each PR, post check (`checks: write`), PR comment (`pull_requests: write`), block merge | Guard, PRCheck | missing | Largest item; done when a PR that reintroduces a proven flaw gets a failing check and is blocked, re-fired in a throwaway Railway sandbox | L |
+| G3 | Suggested fix in the PR comment, re-fired and failing before posting | PRCheck | missing | Done when a fix suggestion is only posted after it passes the re-fire | M |
+| G4 | Workspace: overview, runs, repos table, receipts, settings, team | Guard | missing | Depends on N5; done when each section reads real data for the signed-in org | L |
+| G5 | Live targets: staging URL, recorded login, route mapping back to code, nightly run | Guard | missing | Proposed; done when a recorded session maps live routes to source lines | L |
+| G6 | Attack chains: compose two flaws (e.g. open redirect → SSRF) and prove end to end | Guard | missing | Proposed; done when the pipeline can attempt and prove a two-flaw chain | L |
+| G7 | Agent mode: MCP server + `npx proofpatch prove …` | Main | partial | Python `python -m proofpatch` CLI exists; done when an npm-runnable CLI and an MCP server wrap it | M |
+| G8 | Benchmarks: OWASP Juice Shop, DVWA | Main | missing | Done when both targets are prepared and scored like NodeGoat | M |
+| G9 | Frameworks: Fastify, Koa | Main | missing | Done when both are mapped, triaged, proven and fixed like the other seven | M |
+| G10 | Team accounts (Clerk Organizations: members, roles, invites, per-org repos and guarded exploits) | Guard | missing | Depends on N5; done when a second member can join an org and see its guarded exploits | M |
+| G11 | Public ledger opt-in (public repos listed, live status) | Main | partial | Saved gallery exists; done when repo owners can opt in and status shows live | M |
+
+## Already shipped (keep, verify each release)
+
+- Seven frameworks mapped, triaged, proven in the sandbox and fixed (Express, NestJS, Next.js, FastAPI, Flask, Django, Laravel).
+- Marker/nonce-bound proof, patch re-fire with payload variants, normal-use regression, root-cause outcome.
+- Dependency CVE scan (OSV snapshot + live lookup) with coverage line.
+- SSE streaming, replay of saved runs, share links with OG cards, gallery of nine saved runs.
+- NodeGoat 2/2 in-scope flaws proven; under 1¢ model spend per small-app run.
+- Markdown/PDF report download and copy-fix-prompt.
+- Sandbox hardening and public-mode limits (never weakened).
+
+## Rules
+
+- Every change that closes or moves an item updates its row here and adds a line to `BUILD_LOG.md`.
+- Done-when is a testable check, not a mockup.
+- Proposed features stay labelled "proposed, not live" on the site until shipped.
+- Never weaken the sandbox or public-mode limits.
+- Work in a worktree/branch; confirm before anything reaches `main`.
