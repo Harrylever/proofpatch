@@ -151,8 +151,21 @@ def test_redaction_is_linear_on_pathological_input():
     ("https://user:p?ss@host/x", "https://***@host/x"),
     ("https://user:p#ss@host/x", "https://***@host/x"),
     ("https://host.example?x=a@b", "https://host.example?x=a@b"),
-    ("https://host.example:8080?x=a@b", "https://host.example:8080?x=a@b"),
+    ("https://host.example:8080?x=a", "https://host.example:8080?x=a"),
+    ("https://host.example:8080?x=a@b", "https://***@b"),  # ambiguous host:port vs raw password: redact
+    ("git+https://user:123?ss@host/x", "git+https://***@host/x"),
+    ("git+https://user:123#ss@host/x", "git+https://***@host/x"),
     ("see http://plain/y?x=a@b ok", "see http://plain/y?x=a@b ok"),
 ])
 def test_redaction_consumes_complete_userinfo(url, expected):
     assert lockfiles._redact(url) == expected
+
+
+def test_redaction_is_linear_on_repeated_urls():
+    import time
+    text = "https://a/x " * 40000
+    t0 = time.perf_counter()
+    assert lockfiles._redact(text) == text
+    assert time.perf_counter() - t0 < 1.0
+    assert lockfiles._redact("https://a/x " * 40000 + "git+https://user:s3cret@host/r.git") == (
+        "https://a/x " * 40000 + "git+https://***@host/r.git")
