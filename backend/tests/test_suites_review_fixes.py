@@ -141,14 +141,15 @@ def test_redaction_is_linear_on_pathological_input():
     assert lockfiles._redact("see https://u:p@host/x and http://plain/y") == "see https://***@host/x and http://plain/y"
 
 
-@pytest.mark.parametrize("url,secret", [
-    ("git+https://user:p@ss@github.com/o/r.git", "p@ss"),
-    ("https://user:p'ass@host/pkg", "p'ass"),
-    ('https://user:p"ss@host/pkg', 'p"ss'),
-    ("https://user:p%40ss@host/pkg", "p%40ss"),
-    ("https://user:pass@host/pkg", "pass"),
+@pytest.mark.parametrize("url,expected", [
+    ("git+https://user:p@ss@github.com/o/r.git", "git+https://***@github.com/o/r.git"),
+    ("https://user:p'ass@host/pkg", "https://***@host/pkg"),
+    ('https://user:p"ss@host/pkg', "https://***@host/pkg"),
+    ("https://user:p%40ss@host/pkg", "https://***@host/pkg"),
+    ("https://user:pass@host/pkg", "https://***@host/pkg"),
+    ("https://user:pw@host.example?x=a@b", "https://***@host.example?x=a@b"),
+    ("https://user:p?ss@host/x", "https://***@host/x"),
+    ("https://user:p#ss@host/x", "https://***@host/x"),
 ])
-def test_redaction_consumes_complete_userinfo(url, secret):
-    out = lockfiles._redact(url)
-    assert secret not in out
-    assert "***@" in out and out.endswith("@host/pkg") or out.endswith("@github.com/o/r.git")
+def test_redaction_consumes_complete_userinfo(url, expected):
+    assert lockfiles._redact(url) == expected
