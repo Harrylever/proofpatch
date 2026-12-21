@@ -116,3 +116,4 @@ Add a line here for every user-visible change (see CONTRIBUTING.md).
 - footer layout after the Memora reference (our palette and links): tagline and links row, hairline, mark + copyright row, then the proofpatch wordmark set edge to edge, flush to the bottom of the page and fading out towards it; no outer card.
 - footer tune: wordmark now a soft warm grey fading out (no stark black-to-white contrast), and the footer mark is mono instead of red/green.
 - footer wordmark pixelated: an SVG filter samples the glyphs on a 6-unit grid and thickens each cell into a block, keeping the soft fade to the bottom edge.
+- footer art: the pixelated wordmark became a pixel skyline — fourteen block buildings of different heights with checker window holes and antennae, drawn as an 8-unit SVG cell grid, edge to edge, flush to the bottom and fading out in the same soft grey.
