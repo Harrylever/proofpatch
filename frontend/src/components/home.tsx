@@ -143,7 +143,7 @@ export function Home() {
               <a href="#cost" className="transition-colors hover:text-foreground">Cost</a>
               <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
               <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
-              <a href="#coverage" className="transition-colors hover:text-foreground">Coverage</a>
+              <a href="#coverage" className="transition-colors hover:text-foreground">What it scans</a>
             </nav>
           )}
           <div className="flex items-center gap-3">
