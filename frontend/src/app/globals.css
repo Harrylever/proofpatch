@@ -240,16 +240,22 @@
 /* Arming hides instantly (no transition); the transition runs only when shown. */
 [data-reveal][data-armed]:not([data-shown]) {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(24px);
 }
 [data-reveal="draw"][data-armed]:not([data-shown]) {
   transform: scaleX(0);
 }
 [data-reveal][data-armed][data-shown] {
   transition:
-    opacity 0.22s cubic-bezier(0.2, 0, 0, 1),
-    transform 0.22s cubic-bezier(0.2, 0, 0, 1);
+    opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
   transition-delay: var(--reveal-delay, 0ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-reveal][data-armed]:not([data-shown]) {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .tw-word {

@@ -5,6 +5,7 @@ import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Reveal } from "@/components/motion/reveal";
 import { type Health, type Mode, normalizeRepoUrl, startRun } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -24,13 +25,13 @@ const HEAD = "mb-12 sm:mb-16";
 
 function SectionHead({ eyebrow, title, lede }: { eyebrow: string; title: string; lede?: string }) {
   return (
-    <div className={cn(HEAD, "flex flex-wrap items-end justify-between gap-x-12 gap-y-6")}>
+    <Reveal className={cn(HEAD, "flex flex-wrap items-end justify-between gap-x-12 gap-y-6")}>
       <div className="max-w-[820px]">
         <p className={cn(EYEBROW, "mb-4")}>{eyebrow}</p>
         <h2 className={H2}>{title}</h2>
       </div>
       {lede && <p className="m-0 max-w-[380px] text-[15px] leading-[1.7] text-quiet">{lede}</p>}
-    </div>
+    </Reveal>
   );
 }
 
@@ -49,7 +50,7 @@ export function SeamHero({
 }) {
   return (
     <section id="top" className={cn(CONTAINER, "pt-16 pb-12 sm:pt-24 sm:pb-16")}>
-      <div className="mb-8 flex flex-wrap items-center gap-2.5">
+      <Reveal className="mb-8 flex flex-wrap items-center gap-2.5">
         <span className="inline-flex h-7 items-center gap-2 px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--ring)]">
           <span aria-hidden className="size-1.5 bg-[#00a35c]" />
           <span>
@@ -60,24 +61,28 @@ export function SeamHero({
         <a href="#platform" className="text-[13px] text-signal hover:underline">
           See what’s new →
         </a>
-      </div>
-      <h1 className="max-w-[1100px] font-heading text-[clamp(3rem,10vw,8.5rem)] leading-[0.88] font-black tracking-[-0.05em]">
-        Same attack.
-        <br />
-        Different <span className="text-pass-ink">ending.</span>
-      </h1>
-      <div className="mt-12 flex flex-wrap items-end justify-between gap-x-16 gap-y-10">
+      </Reveal>
+      <Reveal delay={70}>
+        <h1 className="max-w-[1100px] font-heading text-[clamp(3rem,10vw,8.5rem)] leading-[0.88] font-black tracking-[-0.05em]">
+          Same attack.
+          <br />
+          Different <span className="text-pass-ink">ending.</span>
+        </h1>
+      </Reveal>
+      <Reveal delay={140} className="mt-12 flex flex-wrap items-end justify-between gap-x-16 gap-y-10">
         <p className="m-0 max-w-[460px] text-lg leading-[1.6] text-quiet sm:text-xl">
           Scanners hand you a list of maybes. proofpatch exploits each finding in a sandbox, writes the fix, and fires
           the same attack again.
         </p>
         <HeroRunForm health={health} busy={busy} offline={offline} onStarted={onStarted} />
-      </div>
+      </Reveal>
 
-      <SeamFigure />
-      <p className="mt-4 text-[13px] text-quiet">
+      <Reveal delay={200}>
+        <SeamFigure />
+      </Reveal>
+      <Reveal as="p" delay={260} className="mt-4 text-[13px] text-quiet">
         A real run on the Express demo app: SQL injection on POST /login, 4 model calls, US$0.0075.
-      </p>
+      </Reveal>
     </section>
   );
 }
@@ -212,8 +217,9 @@ export function ProofStrip() {
     <section aria-label="By the numbers" className={cn(CONTAINER, "pb-8 sm:pb-12")}>
       <div className="grid grid-cols-2 border-t border-ink lg:grid-cols-4">
         {STATS.map((s, i) => (
-          <div
+          <Reveal
             key={s.label}
+            delay={i * 70}
             className={cn(
               "py-8 pr-6",
               i > 0 && "lg:border-l lg:border-hairline lg:pl-8",
@@ -229,7 +235,7 @@ export function ProofStrip() {
               {s.value}
             </div>
             <p className="mt-3 text-sm text-quiet">{s.label}</p>
-          </div>
+          </Reveal>
         ))}
       </div>
     </section>
@@ -262,7 +268,7 @@ function SandboxConsole() {
   const p = reduced ? 7 : phase;
 
   return (
-    <div className="min-w-0 flex-[999_1_560px] bg-lab-card shadow-[0_0_0_1px_rgba(255,255,255,0.12)]">
+    <div className="w-full min-w-0 bg-lab-card shadow-[0_0_0_1px_rgba(255,255,255,0.12)]">
       <div className="flex items-center justify-between gap-3 border-b border-white/12 px-5 py-4 font-mono text-xs text-lab-quiet">
         <span className="truncate">Harrylever/proofpatch/targets/vuln-express</span>
         <span className="inline-flex shrink-0 items-center gap-2 font-sans text-[10px] font-semibold tracking-[0.1em] text-pass uppercase">
@@ -327,7 +333,7 @@ const LEDGER: { repo: string; flaw: string }[] = [
 
 function LedgerStrip() {
   return (
-    <div className="min-w-0 flex-[1_1_380px]">
+    <div className="w-full min-w-0">
       <div className="mb-3 flex items-baseline justify-between gap-3">
         <span className="text-xs font-semibold tracking-[0.1em] uppercase">Proof ledger</span>
         <span className="font-mono text-[11px] text-lab-quiet">public repos · opt-in</span>
@@ -360,11 +366,17 @@ export function LabLive() {
   return (
     <section id="ledger" className="mt-12 scroll-mt-8 bg-lab text-[#fbfaf9] sm:mt-20">
       <div className={cn(CONTAINER, "py-20 sm:py-32")}>
-        <p className={cn(EYEBROW, "mb-4 text-lab-quiet")}>Live, from the sandbox</p>
-        <h2 className={cn(H2, "max-w-[760px]")}>Watch a flaw get proven, patched and re-fired.</h2>
+        <Reveal>
+          <p className={cn(EYEBROW, "mb-4 text-lab-quiet")}>Live, from the sandbox</p>
+          <h2 className={cn(H2, "max-w-[760px]")}>Watch a flaw get proven, patched and re-fired.</h2>
+        </Reveal>
         <div className="mt-14 flex flex-wrap gap-10 sm:mt-20 sm:gap-14">
-          <SandboxConsole />
-          <LedgerStrip />
+          <Reveal delay={100} className="flex min-w-0 flex-[999_1_560px]">
+            <SandboxConsole />
+          </Reveal>
+          <Reveal delay={200} className="min-w-0 flex-[1_1_380px]">
+            <LedgerStrip />
+          </Reveal>
         </div>
       </div>
     </section>
@@ -385,7 +397,7 @@ export function Comparison() {
   return (
     <section id="how" className={cn(SECTION, "scroll-mt-8")}>
       <SectionHead eyebrow="Why proof" title="Scanners flag. Pentests investigate. proofpatch proves." />
-      <div className="overflow-x-auto">
+      <Reveal delay={80} className="overflow-x-auto">
         <table className="w-full min-w-[760px] border-separate border-spacing-0 text-[15px]">
           <thead>
             <tr>
@@ -415,8 +427,8 @@ export function Comparison() {
             ))}
           </tbody>
         </table>
-      </div>
-      <p className="mt-5 text-[13px] text-quiet">Typical list prices. Units differ by product.</p>
+      </Reveal>
+      <Reveal as="p" delay={160} className="mt-5 text-[13px] text-quiet">Typical list prices. Units differ by product.</Reveal>
     </section>
   );
 }
@@ -466,8 +478,9 @@ export function Platform() {
         lede="Marked New: proposed features, not live yet."
       />
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-        {PLATFORM.map((c) => (
-          <article key={c.title} className="flex flex-col gap-4 bg-card p-8 shadow-card">
+        {PLATFORM.map((c, i) => (
+          <Reveal key={c.title} delay={(i % 3) * 90} className="flex">
+          <article className="flex flex-1 flex-col gap-4 bg-card p-8 shadow-card">
             <span className={cn("text-[10px] font-semibold tracking-[0.1em] uppercase", c.live ? "text-quiet" : "text-signal")}>
               {c.live ? "Live today" : "New"}
             </span>
@@ -475,6 +488,7 @@ export function Platform() {
             <p className="m-0 text-[15px] leading-[1.7] text-quiet">{c.body}</p>
             <div className="mt-auto bg-chip px-4 py-3 font-mono text-xs leading-[1.8]">{c.snippet}</div>
           </article>
+          </Reveal>
         ))}
       </div>
     </section>
@@ -486,7 +500,7 @@ export function Platform() {
 export function Benchmarks() {
   return (
     <section id="bench" className={cn(CONTAINER, "scroll-mt-8 py-8 sm:py-12")}>
-      <div className="flex flex-wrap gap-14 bg-lab p-8 text-[#fbfaf9] sm:p-16 lg:gap-20">
+      <Reveal className="flex flex-wrap gap-14 bg-lab p-8 text-[#fbfaf9] sm:p-16 lg:gap-20">
         <div className="flex-[1_1_320px]">
           <p className={cn(EYEBROW, "mb-4 text-lab-quiet")}>Benchmarks, in public</p>
           <h2 className={cn(H2, "text-[clamp(2rem,4vw,3rem)]")}>Scored on apps built to be broken.</h2>
@@ -535,7 +549,7 @@ export function Benchmarks() {
             </tbody>
           </table>
         </div>
-      </div>
+      </Reveal>
     </section>
   );
 }
@@ -569,8 +583,9 @@ export function Pricing() {
     <section id="pricing" className={cn(SECTION, "scroll-mt-8")}>
       <SectionHead eyebrow="Pricing" title="Pay for proofs, not seats." />
       <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-        {TIERS.map((t) => (
-          <div key={t.name} className={cn("p-9", t.dark ? "bg-ink text-paper" : "bg-card shadow-card")}>
+        {TIERS.map((t, i) => (
+          <Reveal key={t.name} delay={i * 90} className="flex">
+          <div className={cn("flex-1 p-9", t.dark ? "bg-ink text-paper" : "bg-card shadow-card")}>
             <h3 className="m-0 text-xl font-semibold">{t.name}</h3>
             <div className="mt-6 mb-2 text-5xl font-black tracking-[-0.04em]">{t.price}</div>
             <p className={cn("mb-8 text-sm", t.dark ? "text-lab-quiet" : "text-quiet")}>{t.note}</p>
@@ -580,11 +595,12 @@ export function Pricing() {
               ))}
             </ul>
           </div>
+          </Reveal>
         ))}
       </div>
-      <p className="mt-6 text-[13px] text-quiet">
+      <Reveal as="p" delay={200} className="mt-6 text-[13px] text-quiet">
         PR Guard, proof receipts and live targets are proposed features, not live yet.
-      </p>
+      </Reveal>
     </section>
   );
 }
