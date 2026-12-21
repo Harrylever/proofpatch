@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
-import { OrganizationSwitcher, Show, UserButton } from "@clerk/nextjs";
+import { Show } from "@clerk/nextjs";
+import { SignedInControls } from "@/components/auth-controls";
 import Link from "next/link";
 import { ClosingCta } from "@/components/closing";
 import { Findings } from "@/components/findings";
@@ -171,8 +172,7 @@ export function Home() {
                 </Link>
               </Show>
               <Show when="signed-in">
-                <OrganizationSwitcher hidePersonal />
-                <UserButton />
+                <SignedInControls />
               </Show>
             </div>
           </header>

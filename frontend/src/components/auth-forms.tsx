@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useSignIn, useSignUp } from "@clerk/nextjs";
+import { useAuth, useSignIn, useSignUp } from "@clerk/nextjs";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { siGithub, siGoogle } from "simple-icons";
@@ -26,6 +26,16 @@ type FinalizeFlow = {
     }) => void;
   }) => Promise<unknown>;
 };
+
+/** A signed-in visitor has no business on the auth pages: send them home. */
+function useAlreadySignedIn() {
+  const { isLoaded, isSignedIn } = useAuth();
+  const router = useRouter();
+  useEffect(() => {
+    if (isLoaded && isSignedIn) router.replace("/");
+  }, [isLoaded, isSignedIn, router]);
+  return isLoaded && !!isSignedIn;
+}
 
 function useFinish() {
   const router = useRouter();
@@ -137,6 +147,7 @@ function errorText(
 export function SignInForm() {
   const { signIn, errors, fetchStatus } = useSignIn();
   const finish = useFinish();
+  const already = useAlreadySignedIn();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -185,6 +196,14 @@ export function SignInForm() {
     if (error) return setLocal(error.message);
     if (signIn.status === "complete") return finish(signIn as unknown as FinalizeFlow);
     setLocal("That code was not accepted.");
+  }
+
+  if (already) {
+    return (
+      <div className="w-full max-w-[420px] bg-card p-10 text-center text-[15px] text-quiet shadow-panel">
+        You are already signed in. Taking you home…
+      </div>
+    );
   }
 
   return (
@@ -245,6 +264,7 @@ export function SignInForm() {
 export function SignUpForm() {
   const { signUp, errors, fetchStatus } = useSignUp();
   const finish = useFinish();
+  const already = useAlreadySignedIn();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -295,6 +315,14 @@ export function SignUpForm() {
       return finish(signUp as unknown as FinalizeFlow);
     }
     setLocal("That code was not accepted.");
+  }
+
+  if (already) {
+    return (
+      <div className="w-full max-w-[420px] bg-card p-10 text-center text-[15px] text-quiet shadow-panel">
+        You are already signed in. Taking you home…
+      </div>
+    );
   }
 
   return (
