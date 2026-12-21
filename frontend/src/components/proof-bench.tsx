@@ -107,12 +107,15 @@ export function ProofBench({
   fix,
   patching,
   patchFailed,
+  bare = false,
 }: {
   finding: FindingCard | undefined;
   proof: Proof;
   fix: Fix | null;
   patching: boolean;
   patchFailed: string | null;
+  /** The run page already carries the title, location and tags at the top. */
+  bare?: boolean;
 }) {
   const steps = proof.plan.steps;
   const hitIndex = (proof.markerSteps[0] ?? steps.length) - 1;
@@ -125,6 +128,7 @@ export function ProofBench({
 
   return (
     <section aria-labelledby="proof-title" className="flex flex-col gap-6">
+      {!bare && (
       <header className="flex flex-col gap-2">
         <SectionLabel>Proof</SectionLabel>
         <h2 id="proof-title" className="font-heading text-[34px] leading-[1.15] font-extrabold tracking-[-0.02em]">
@@ -136,6 +140,7 @@ export function ProofBench({
         </span>
         {finding?.tags && <TagLinks tags={finding.tags} className="mt-1" />}
       </header>
+      )}
 
       <div className="grid overflow-hidden bg-card shadow-popover shadow-panel md:grid-cols-2">
         <div className="flex min-w-0 flex-col">

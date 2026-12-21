@@ -1,0 +1,365 @@
+"use client";
+
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type FindingCard, type ModelCall, listRuns, type RunSummary } from "@/lib/api";
+import { CALL_LABEL, STEP_LABEL, visibleText } from "@/lib/format";
+import { STEPS, type RunState } from "@/lib/useRun";
+import { cn } from "@/lib/utils";
+
+/*
+  The run page from the redesign artifact (Proof.dc.html): a replay scrubber, an attack path,
+  a proof receipt, model calls with timings and "also tried on this run". Everything is built
+  from what the worker actually sends — step timestamps come from the event stream, spend from
+  the run list. Receipt signing and PR Guard are proposed, so they say "not live yet".
+*/
+
+const clock = (s: number) => {
+  const v = Math.max(0, Math.round(s));
+  return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`;
+};
+
+export function duration(run: RunState): number | null {
+  if (run.startedAt == null || run.endedAt == null) return null;
+  return Math.max(0, run.endedAt - run.startedAt);
+}
+
+export function durationLabel(s: number): string {
+  if (s < 60) return `${Math.round(s)}s`;
+  return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+}
+
+/* ── Replay scrubber ──────────────────────────────────────── */
+
+const REPLAY_STEPS: { step: (typeof STEPS)[number]; label: string; tone?: "fail" | "pass" }[] = [
+  { step: "ingest", label: "Clone" },
+  { step: "map", label: "Map" },
+  { step: "triage", label: "Rank" },
+  { step: "exploit", label: "Exploit" },
+  { step: "verify", label: "Proven", tone: "fail" },
+  { step: "patch", label: "Re-fired", tone: "pass" },
+  { step: "report", label: "Report" },
+];
+
+export function RunReplay({ run }: { run: RunState }) {
+  const t0 = run.startedAt;
+  const total = useMemo(() => {
+    if (t0 == null) return 0;
+    const end = run.endedAt ?? Math.max(t0, ...Object.values(run.stepTimes).map((x) => x.done ?? x.start ?? t0));
+    return Math.max(0.1, end - t0);
+  }, [run.endedAt, run.stepTimes, t0]);
+
+  const [playing, setPlaying] = useState(false);
+  const [pos, setPos] = useState(0);
+  const [reduced, setReduced] = useState(false);
+  const timer = useRef<number | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const apply = () => setReduced(mq.matches);
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
+
+  useEffect(() => {
+    if (!playing) return;
+    // replay the real duration, compressed to about 18 seconds at most
+    const speed = Math.max(1, total / 18);
+    timer.current = window.setInterval(() => {
+      setPos((p) => {
+        const next = p + speed * 0.1;
+        if (next >= total) {
+          setPlaying(false);
+          return total;
+        }
+        return next;
+      });
+    }, 100);
+    return () => {
+      if (timer.current) window.clearInterval(timer.current);
+    };
+  }, [playing, total]);
+
+  if (t0 == null) return null;
+  const at = (step: (typeof STEPS)[number], which: "start" | "done") => {
+    const v = run.stepTimes[step]?.[which];
+    return v == null ? null : Math.max(0, v - t0);
+  };
+  // paused (the default) shows the finished run; playing scrubs through it
+  const shown = playing ? Math.min(pos, total) : total;
+  const provenAt = at("verify", "done");
+  const refiredAt = at("patch", "done");
+  const pct = Math.min(100, (shown / total) * 100);
+
+  return (
+    <section aria-label="Replay" className="bg-lab px-6 py-6 text-[#fbfaf9] sm:px-7">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <button
+            type="button"
+            aria-label={playing ? "Pause replay" : "Play replay"}
+            disabled={reduced}
+            onClick={() => {
+              if (!playing) setPos(0);
+              setPlaying((v) => !v);
+            }}
+            className="grid size-10 place-items-center border border-white/40 text-[#fbfaf9] transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              {playing ? <path d="M3 2h3.5v12H3zM9.5 2H13v12H9.5z" fill="currentColor" /> : <path d="M4 2l10 6-10 6z" fill="currentColor" />}
+            </svg>
+          </button>
+          <span className="text-[15px] font-medium">Replay</span>
+        </div>
+        <span className="font-mono text-xs text-lab-quiet tabular-nums">
+          {clock(shown)} / {clock(total)}
+        </span>
+      </div>
+
+      <div className="relative mt-7 h-1 bg-white/12">
+        <div className="absolute inset-y-0 left-0 bg-[#fbfaf9]" style={{ width: `${pct}%` }} />
+        {provenAt != null && (
+          <div aria-hidden className="absolute top-[-6px] h-4 w-0.5 bg-fail" style={{ left: `${(provenAt / total) * 100}%` }} />
+        )}
+        {refiredAt != null && (
+          <div aria-hidden className="absolute top-[-6px] h-4 w-0.5 bg-pass" style={{ left: `${(refiredAt / total) * 100}%` }} />
+        )}
+      </div>
+
+      <ol className="mt-4 grid list-none grid-cols-4 gap-2 p-0 text-xs leading-4 text-lab-quiet sm:grid-cols-7">
+        {REPLAY_STEPS.map(({ step, label, tone }) => {
+          const start = at(step, "start");
+          const done = at(step, "done");
+          const reached = start != null && shown >= start;
+          const skipped = run.steps[step].status === "skipped";
+          const active = playing && reached && (done == null || shown < done) && run.steps[step].status === "start";
+          return (
+            <li
+              key={step}
+              className={cn(
+                "transition-colors",
+                reached && tone === "fail" && "text-fail",
+                reached && tone === "pass" && "text-pass",
+                active && "text-[#fbfaf9]",
+                skipped && "opacity-50",
+              )}
+              title={STEP_LABEL[step]}
+            >
+              <span className="block font-mono text-[11px] tabular-nums">{start == null ? "--:--" : clock(start)}</span>
+              {label}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+/* ── Attack path ──────────────────────────────────────────── */
+
+export function AttackPath({ finding }: { finding: FindingCard | undefined }) {
+  if (!finding) return null;
+  return (
+    <section aria-label="Attack path" className="bg-card p-6 shadow-card sm:px-7">
+      <div className="mb-5 flex flex-wrap items-baseline justify-between gap-3">
+        <h2 className="m-0 text-xl font-semibold tracking-[-0.02em]">Attack path</h2>
+        <span className="font-mono text-xs text-quiet">{finding.where}</span>
+      </div>
+      <div className="flex flex-wrap items-stretch font-mono text-[13px]">
+        <div className="min-w-0 flex-[1_1_180px] px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--ring)]">
+          <div className="mb-1.5 font-sans text-[13px] font-medium text-quiet">Request input</div>
+          <div className="break-all">{finding.route}</div>
+        </div>
+        <div aria-hidden className="grid w-10 place-items-center text-quiet">
+          →
+        </div>
+        <div className="min-w-0 flex-[1_1_180px] px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--ring)]">
+          <div className="mb-1.5 font-sans text-[13px] font-medium text-quiet">Passed to</div>
+          <div className="break-all">{finding.call}</div>
+        </div>
+        <div aria-hidden className="grid w-10 place-items-center text-quiet">
+          →
+        </div>
+        <div className="min-w-0 flex-[1_1_180px] bg-fail-soft px-4 py-3.5">
+          <div className="mb-1.5 font-sans text-[13px] font-medium text-fail-ink">Sink</div>
+          <div className="break-all">
+            {finding.where}
+            {finding.via ? ` · ${finding.via}` : ""}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ── Spend (from the run list's routing log sum) ──────────── */
+
+export function useSpend(runId: string | null): RunSummary["spend"] | null {
+  const [spend, setSpend] = useState<RunSummary["spend"] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (!runId) return;
+    listRuns()
+      .then((runs) => {
+        if (alive) setSpend(runs.find((r) => r.run_id === runId)?.spend ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [runId]);
+  return spend;
+}
+
+/* ── Proof receipt ────────────────────────────────────────── */
+
+export function RunReceipt({
+  run,
+  finding,
+  sourceLabel,
+  spend,
+}: {
+  run: RunState;
+  finding: FindingCard | undefined;
+  sourceLabel: string;
+  spend: RunSummary["spend"] | null;
+}) {
+  const proof = run.proof;
+  const steps = proof?.plan.steps ?? [];
+  const hitIndex = proof ? (proof.markerSteps[0] ?? steps.length) - 1 : -1;
+  const before = proof?.responses[hitIndex];
+  const after = run.fix?.exploitAfter[hitIndex];
+  const diffLines = run.fix?.diff.split("\n") ?? [];
+  const file = (diffLines.find((l) => l.startsWith("+++ ")) ?? "").replace(/^\+\+\+ (b\/)?/, "");
+  const adds = diffLines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
+  const dels = diffLines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
+  const marker = proof?.plan.marker ?? "";
+
+  const rows: [string, ReactNode, string?][] = [
+    ["Target", sourceLabel],
+    ["Flaw", finding ? `${finding.tags?.cwe.id ?? finding.kind} · ${finding.route}` : "—"],
+    [
+      "Before",
+      before?.status != null ? `HTTP ${before.status}${marker ? ` · ${marker} leaked` : ""}` : "—",
+      before ? "text-fail-ink" : undefined,
+    ],
+    ["After", after?.status != null ? `HTTP ${after.status} · same bytes` : "not patched", after ? "text-pass-ink" : undefined],
+    ["Patch", run.fix ? `${file || "source"} +${adds} −${dels}` : "—"],
+    ["Spend", spend ? `US$${spend.cost_usd.toFixed(4)} · ${spend.calls} calls` : `${run.models.length} model calls`],
+  ];
+
+  return (
+    <section aria-label="Proof receipt" className="bg-card shadow-panel">
+      <div className="flex items-center justify-between gap-3 border-b border-dashed border-ring px-5 py-4">
+        <h2 className="m-0 text-[15px] font-medium font-semibold">Proof receipt</h2>
+        <span className="text-xs text-quiet">not signed yet</span>
+      </div>
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 px-5 py-4 font-mono text-xs leading-5">
+        {rows.map(([k, v, tone]) => (
+          <div key={k} className="contents">
+            <dt className="text-quiet">{k}</dt>
+            <dd className={cn("m-0 text-right break-words", tone)}>{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="border-t border-dashed border-ring px-5 py-3 text-xs leading-relaxed text-quiet">
+        Downloading a signed receipt bundle is a proposed feature, not live yet.
+      </p>
+    </section>
+  );
+}
+
+/* ── Guard this exploit (proposed) ────────────────────────── */
+
+export function GuardCard() {
+  return (
+    <section aria-label="PR Guard" className="bg-card p-5 shadow-card">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <div className="text-[15px] font-semibold">Guard this exploit</div>
+          <div className="mt-1 text-[13px] text-quiet">Re-fire it on every pull request</div>
+        </div>
+        <span className="flex items-center gap-2 text-xs text-quiet">
+          Not live yet
+          <span aria-hidden className="relative inline-block h-6 w-11 bg-muted opacity-60">
+            <span className="absolute top-[3px] left-[3px] size-[18px] bg-quiet" />
+          </span>
+        </span>
+      </div>
+    </section>
+  );
+}
+
+/* ── Model calls ──────────────────────────────────────────── */
+
+export function ModelCalls({ calls, live, finished = false }: { calls: ModelCall[]; live: boolean; finished?: boolean }) {
+  return (
+    <section aria-label="Model calls" className="bg-card shadow-card">
+      <div className="flex items-center justify-between gap-3 border-b border-hairline px-5 py-4">
+        <h2 className="m-0 flex items-center gap-2 text-[15px] font-semibold">
+          {live && <span aria-hidden className="inline-block size-1.5 bg-signal motion-safe:animate-[pulse-dot_1.2s_ease-in-out_infinite]" />}
+          Model calls
+        </h2>
+        <span className="font-mono text-[11px] text-quiet">Fireworks Nexus</span>
+      </div>
+      {calls.length === 0 ? (
+        <p className="px-5 py-6 text-center text-sm text-quiet">
+          {finished ? "No model calls: the run stopped before ranking the risks." : "Model calls appear here as the run goes."}
+        </p>
+      ) : (
+        <ul className="m-0 list-none p-0 text-sm" aria-live="polite">
+          {calls.map((c) => (
+            <li key={c.id} className={cn("flex items-baseline justify-between gap-3 border-b border-hairline px-5 py-3 last:border-b-0", c.error && "bg-fail-soft")}>
+              <span className="min-w-0">
+                <span className="block">{CALL_LABEL[c.step] ?? c.step}</span>
+                <span className={cn("block truncate font-mono text-[11px]", c.error ? "text-fail-ink" : "text-signal")}>
+                  {c.error ? `${c.error}${c.attempt === 1 ? ", retrying" : ""}` : c.model}
+                  {c.finish_reason === "length" && <span className="text-quiet"> (ran out of room)</span>}
+                </span>
+              </span>
+              <span className="shrink-0 font-mono text-xs whitespace-nowrap text-quiet tabular-nums">
+                {c.latency_s !== undefined ? `${c.latency_s.toFixed(1)}s` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/* ── Also tried on this run ───────────────────────────────── */
+
+export function AlsoTried({ findings, provenId }: { findings: FindingCard[]; provenId: string | null }) {
+  const rest = findings.filter((f) => f.id !== provenId);
+  if (rest.length === 0) return null;
+  return (
+    <section aria-label="Also tried on this run" className="bg-chip p-5">
+      <h2 className="m-0 text-[15px] font-semibold">Also tried on this run</h2>
+      <ul className="m-0 mt-3 list-none p-0 font-mono text-[13px] leading-[2]">
+        {rest.slice(0, 8).map((f) => (
+          <li key={f.id} className="flex justify-between gap-4">
+            <span className="truncate">{f.route}</span>
+            <span className="shrink-0 text-quiet">not proven · {f.score}/10</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** One short line for the run header: HTTP status of the first proven response. */
+export function firstStatus(run: RunState): number | null {
+  const p = run.proof;
+  if (!p) return null;
+  const i = (p.markerSteps[0] ?? p.plan.steps.length) - 1;
+  return p.responses[i]?.status ?? null;
+}
+
+/** Text of a response for the receipt's tooltip-free summary. */
+export function responseExcerpt(run: RunState): string {
+  const p = run.proof;
+  if (!p) return "";
+  const i = (p.markerSteps[0] ?? p.plan.steps.length) - 1;
+  return visibleText(p.responses[i]?.marker_excerpt ?? p.responses[i]?.body ?? "").slice(0, 80);
+}
