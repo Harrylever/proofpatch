@@ -14,7 +14,7 @@ per-symbol property map so `obj.prop = ...; sink(obj.prop)` and `obj.prop` reads
 """
 from dataclasses import dataclass, field, replace
 
-SCHEMA_VERSION = "1.2"  # additive fields on Sink/Path_/result (never rename or remove existing keys)
+SCHEMA_VERSION = "1.3"  # additive fields on Sink/Path_/result (never rename or remove existing keys)
 MAX_STEPS = 24          # provenance is for a person/model to read: bound it
 # Bounded fixed point for loops and total analysis work per function (brief §2.1, Task 7).
 MAX_LOOP_ITERATIONS = 8

@@ -11,6 +11,8 @@ from . import pipeline
 from .config import Settings
 from .exploit import visible
 from .nexus import Nexus
+from .suites import rank_key
+from .suites.deps import coverage_line, skipped_lines
 
 
 def audit(src: str, settings: Settings, nexus: Nexus | None = None, run_dir: Path | None = None,
@@ -118,11 +120,26 @@ def render(res: dict) -> str:
             f"{p['method']} {p['route']}  {p['sink']['file'] or p['file']}:{where} "
             f"({p['sink']['kind']} via {p['sink']['call']}"
             f"{', through ' + p['via'] if p['via'] else ''})\n   {f['reason']}")
+    deps = sorted((f for f in res.get("suite_findings") or [] if f["family"] == "dep_cve"), key=rank_key)
+    dep_scan = (res.get("suites") or {}).get("deps")
+    if scan_line := coverage_line(dep_scan):
+        out.append(f"Dependency scan: {scan_line}")
+        out += [f"  {line}" for line in skipped_lines(dep_scan)]
+    if deps:
+        out.append(f"Vulnerable dependencies: {len(deps)} confirmed (advisory match)")
+        for f in deps:
+            sub = f["subject"]
+            fixed = ", ".join(sub.get("fixed") or []) or "none published"
+            reach = f["reachability"] or {}
+            where = (f"imported at {', '.join(reach.get('import_sites') or [])}" if reach.get("imported")
+                     else "not imported in scanned source")
+            out.append(f"  {sub['package']}@{sub['version']} {', '.join(sub.get('advisories') or [])} "
+                       f"{f.get('severity') or 'unknown'} fixed-in {fixed} {where}")
     if "exploit" in res:
         out += render_exploit(res["exploit"])
     if bm := res.get("benchmark"):
         out.append(f"Benchmark: {bm['summary']}")
-        out += [f"  {f['status']}: {f['title']} on {f['route']}" for f in bm["in_scope"]]
+        out += [f"  {f['status']}: {f['title']} on {f.get('route') or '—'}" for f in bm["in_scope"]]
     if rp := res.get("report"):
         if rp.get("prose"):
             out.append(f"Report: {rp['prose']['summary']}" + (" (template prose)" if rp["prose_by"] == "template" else ""))

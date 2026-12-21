@@ -88,6 +88,42 @@ export function Home() {
   // the stack check found nothing proofpatch maps, and no routes were mapped either
   const unsupported = !!run.stack && !run.stack.supported && run.steps.map.status === "skipped";
   const noCandidates = run.finished && run.candidates === 0 && !run.error && !unsupported;
+  // dependency findings are one per (package, advisory): count distinct packages for the heading
+  const depCount = new Set(
+    run.suiteFindings.map((f) => {
+      const s = f.subject as { package?: string; version?: string };
+      return `${s.package}@${s.version}`;
+    }),
+  ).size;
+  const scan = run.scanSummary as {
+    lockfiles?: string[];
+    packages?: number;
+    unchecked?: number;
+    unchecked_reason?: string;
+    error?: string;
+    snapshot_generated_at?: string;
+    skipped?: Record<string, string>;
+    skipped_entries?: Record<string, string[]>;
+    truncated?: boolean;
+  } | null;
+  const scanText = (() => {
+    if (run.scanNote) return run.scanNote;
+    if (!scan) return null;
+    if (scan.error) return `${scan.error}; results incomplete`;
+    const n = scan.packages ?? 0;
+    const parts = [
+      `${n} package${n === 1 ? "" : "s"} from ${(scan.lockfiles ?? []).join(", ")}`,
+      `${scan.unchecked ?? 0} without advisory data (not checked)` +
+        (scan.unchecked && scan.unchecked_reason ? ` (${scan.unchecked_reason})` : ""),
+    ];
+    const skipped = Object.entries(scan.skipped ?? {});
+    for (const [lf, why] of skipped) parts.push(`skipped ${lf}: ${why}`);
+    const entrySkips = Object.values(scan.skipped_entries ?? {}).reduce((sum, v) => sum + v.length, 0);
+    if (entrySkips) parts.push(`${entrySkips} entr${entrySkips === 1 ? "y" : "ies"} skipped (non-registry or unparseable, not checked)`);
+    if (scan.truncated) parts.push("package cap reached, later packages not scanned");
+    if (scan.snapshot_generated_at) parts.push(`snapshot ${String(scan.snapshot_generated_at).slice(0, 10)}`);
+    return parts.join("; ");
+  })();
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
   // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
   const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));
@@ -393,6 +429,43 @@ export function Home() {
                   )}
                 </section>
               )}
+              {(run.suiteFindings.length > 0 || scanText) && (
+                <section aria-labelledby="deps-title" className="bg-card px-5 py-6 shadow-card sm:px-7">
+                  <SectionLabel>Dependencies</SectionLabel>
+                  <h2 id="deps-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.02em]">
+                    {depCount > 0
+                      ? `${depCount} confirmed vulnerable ${depCount === 1 ? "dependency" : "dependencies"}`
+                      : "Dependency scan"}
+                  </h2>
+                  {scanText && <p className="mt-1 text-sm text-muted-foreground">Dependency scan: {scanText}.</p>}
+                  {depCount > 0 && (
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {run.suiteFindings.length} advisory match{run.suiteFindings.length === 1 ? "" : "es"} · Confirmed
+                      by advisory match against OSV, not exploited.
+                    </p>
+                  )}
+                  <ul className="mt-4 space-y-2">
+                    {run.suiteFindings.map((f) => {
+                      const sub = f.subject as { package?: string; version?: string; advisories?: string[]; fixed?: string[] };
+                      const reach = f.reachability;
+                      const where = reach?.imported
+                        ? `imported at ${(reach.import_sites ?? []).join(", ")}`
+                        : "not imported in scanned source";
+                      return (
+                        <li key={f.id} className="border-t border-border pt-2 text-sm">
+                          <span className="font-mono font-medium">
+                            {sub.package}@{sub.version}
+                          </span>{" "}
+                          <span className="text-muted-foreground">
+                            {(sub.advisories ?? []).join(", ")} · severity {f.severity} · fixed in{" "}
+                            {(sub.fixed ?? []).join(", ") || "none published"} · {where}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
               {noCandidates && (
                 <p className="border-y border-border py-5 text-sm">
                   Nothing to prove: no risky call reachable from user input was found. That is the
@@ -412,7 +485,7 @@ export function Home() {
                   </p>
                 )
               )}
-              {run.report && runId && !unsupported && (
+              {run.report && runId && (
                 <Reveal delay={80}>
                   <Report runId={runId} markdown={run.report.markdown} prose={run.report.prose} proseBy={run.report.proseBy} prompt={run.report.agentPrompt} />
                 </Reveal>

@@ -33,6 +33,19 @@ export interface FindingCard {
   unresolved?: string[]; // calls whose bodies were not available to triage
 }
 
+export interface SuiteFindingCard {
+  id: string;
+  type: string;
+  family: string;
+  title: string;
+  subject: Record<string, unknown>;
+  severity: string;
+  evidence_state: string;
+  oracle_kind: string;
+  detail: string;
+  reachability: { imported?: boolean; import_sites?: string[] } | null;
+}
+
 export interface PlanStep {
   method: string;
   path: string;
