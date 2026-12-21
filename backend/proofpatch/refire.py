@@ -24,21 +24,26 @@ def probe_complete(responses: list[dict], steps: list[dict]) -> bool:
             all(isinstance(r.get("status"), int) and "error" not in r for r in responses[:len(steps)]))
 
 
-def refire(sb, plan: dict, sink_kind: str, variants: list[dict] | None = None) -> dict:
+def refire(sb, plan: dict, sink_kind: str, variants: list[dict] | None = None, after_main=None) -> dict:
     """Fire `plan` at `sb`. `works` is True (marker found), False (every step answered and no
     marker) or None (the probe did not complete: inconclusive). When the main payload is blocked,
     each variant in `variants` (already known to work on the original app) is fired too.
 
-    Returns {"works", "complete", "responses", "variants"}: `responses` is trimmed for storage;
-    each variant carries {name, steps, marker, found, conclusive, blocked, responses}.
+    `after_main`, when given, is called between the main replay and the variants (the patch step
+    fires its normal-use check there, so variants never run before it).
+    Returns {"works", "complete", "raw", "responses", "variants"}: `raw` is the untrimmed main
+    responses (for summaries); `responses` is trimmed for storage; each variant carries
+    {name, steps, marker, found, conclusive, blocked, responses}.
     """
     responses = sb.fire(plan["steps"])
     complete = probe_complete(responses, plan["steps"])
     hit = bool(hits(sink_kind, responses, plan["marker"], sb))
     works = True if hit else (False if complete else None)
-    out: dict = {"works": works, "complete": complete, "responses": trim(responses, plan["marker"]),
-                 "variants": []}
+    out: dict = {"works": works, "complete": complete, "raw": responses,
+                 "responses": trim(responses, plan["marker"]), "variants": []}
     if works is False:
+        if after_main is not None:
+            after_main()
         for v in variants or []:
             vr = sb.fire(v["steps"])
             found = bool(hits(sink_kind, vr, v["marker"], sb))

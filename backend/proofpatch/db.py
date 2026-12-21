@@ -7,7 +7,7 @@ worker start and recorded in schema_migrations.
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 MIGRATIONS = Path(__file__).with_name("migrations")
@@ -139,11 +139,16 @@ class Store:
                 return row, True
             if requeue and row["status"] in ("done", "cancelled"):
                 # atomic: of two concurrent rerequests only one moves the row back to preparing
-                row = self._out(c.execute(
+                won = self._out(c.execute(
                     "UPDATE checks SET status = 'preparing', conclusion = NULL, title = NULL, summary = NULL, "
-                    "results = NULL, error = NULL, queued_at = now(), started_at = NULL, finished_at = NULL "
-                    "WHERE id = %s AND status IN ('done', 'cancelled') RETURNING *", (row["id"],)).fetchone())
-                return row, row is not None
+                    "results = NULL, error = NULL, published = false, queued_at = now(), started_at = NULL, "
+                    "finished_at = NULL WHERE id = %s AND status IN ('done', 'cancelled') RETURNING *",
+                    (row["id"],)).fetchone())
+                if won is not None:
+                    return won, True
+                # lost the race: hand back the row as it is now
+                row = self._out(c.execute("SELECT * FROM checks WHERE id = %s", (row["id"],)).fetchone())
+                return row, False
             return row, False
 
     def mark_queued(self, check_id: int) -> bool:
@@ -171,12 +176,21 @@ class Store:
         """Complete a check. A check already done is left alone (None): a late error never replaces a result."""
         return self._one(
             "UPDATE checks SET status = 'done', conclusion = %s, title = %s, summary = %s, results = %s, "
-            "error = %s, finished_at = now() WHERE id = %s AND status <> 'done' RETURNING *",
+            "error = %s, published = false, finished_at = now() WHERE id = %s AND status <> 'done' RETURNING *",
             (conclusion, title, summary, json.dumps(results, default=_json_default) if results is not None else None,
              error, check_id))
 
     def set_check_run(self, check_id: int, check_run_id: int) -> None:
         self._run("UPDATE checks SET check_run_id = %s WHERE id = %s", (check_run_id, check_id))
+
+    def mark_published(self, check_id: int) -> None:
+        """The conclusion has reached GitHub's check run."""
+        self._run("UPDATE checks SET published = true WHERE id = %s", (check_id,))
+
+    def pending_publication(self) -> list[dict]:
+        """Finished checks whose conclusion did not reach GitHub yet (a failed PATCH), to retry."""
+        return self._all("SELECT * FROM checks WHERE status = 'done' AND check_run_id IS NOT NULL "
+                         "AND NOT published ORDER BY id")
 
     def set_comment(self, check_id: int, comment_id: int) -> None:
         self._run("UPDATE checks SET comment_id = %s WHERE id = %s", (comment_id, check_id))
@@ -196,6 +210,25 @@ class Store:
         """One admitted check run (a rerun counts too), for the hourly and daily limits."""
         self._run("INSERT INTO executions (repo, installation_id) VALUES (%s, %s)", (repo.lower(), installation_id))
 
+    def reserve_execution(self, repo: str, installation_id: int, hour_limit: int, day_limit: int) -> str | None:
+        """Check both limits and record the execution in one transaction, serialized by an advisory
+        lock so concurrent webhooks cannot both take the last slot. Returns why not, or None when
+        the execution is reserved."""
+        now = utcnow()
+        with self._conn() as c:
+            c.execute("SELECT pg_advisory_xact_lock(hashtext('proofpatch.guard.executions'))")
+            hour = int(c.execute("SELECT count(*) AS n FROM executions WHERE installation_id = %s AND at >= %s",
+                                 (installation_id, now - timedelta(hours=1))).fetchone()["n"])
+            day = int(c.execute("SELECT count(*) AS n FROM executions WHERE at >= %s",
+                                (now - timedelta(days=1),)).fetchone()["n"])
+            if hour >= hour_limit:
+                return (f"This installation has reached its limit of {hour_limit} PR Guard checks an hour; "
+                        "try again later.")
+            if day >= day_limit:
+                return f"PR Guard has reached its daily limit of {day_limit} checks; try again tomorrow."
+            c.execute("INSERT INTO executions (repo, installation_id) VALUES (%s, %s)", (repo.lower(), installation_id))
+        return None
+
     def checks_since(self, since: datetime, installation_id: int | None = None) -> int:
         sql = "SELECT count(*) AS n FROM executions WHERE at >= %s"
         args: list = [since]
@@ -212,12 +245,14 @@ class Store:
         return r["result"] if r else None
 
     def save_base_result(self, repo: str, base_sha: str, exploit_id: int, generation: str, result: dict) -> None:
-        """Save a base result only if the exploit is still in that generation, and never over a newer one."""
+        """Save a base result only if the exploit is still in that generation. The EXISTS guard
+        rejects a stale runner (the exploit has moved on), and the current generation replaces an
+        obsolete cache entry."""
         self._run(
             "INSERT INTO base_results (repo, base_sha, exploit_id, result, generation) "
             "SELECT %s, %s, %s, %s, %s WHERE EXISTS (SELECT 1 FROM guarded_exploits WHERE id = %s AND generation = %s) "
             "ON CONFLICT (repo, base_sha, exploit_id) DO UPDATE SET result = EXCLUDED.result, "
-            "generation = EXCLUDED.generation, checked_at = now() WHERE base_results.generation = EXCLUDED.generation",
+            "generation = EXCLUDED.generation, checked_at = now()",
             (repo.lower(), base_sha, exploit_id, json.dumps(result, default=_json_default), generation,
              exploit_id, generation))
 

@@ -69,6 +69,9 @@ def test_generation_changes_with_the_replay_inputs(store):
     # an in-flight check from the old generation cannot save over the new one
     store.save_base_result("acme/demo", "bbb", e["id"], e["generation"], {"works": True})
     assert store.base_result("acme/demo", "bbb", e["id"], e2["generation"]) is None
+    # the current generation replaces the obsolete entry and is then served from cache
+    store.save_base_result("acme/demo", "bbb", e2["id"], e2["generation"], {"works": False})
+    assert store.base_result("acme/demo", "bbb", e2["id"], e2["generation"]) == {"works": False}
 
 
 def test_checks_queue_cancel_and_finish(store):
@@ -107,3 +110,25 @@ def test_comment_follows_the_pr_and_counts_and_base_results(store):
     store.record_execution("acme/demo", 8)
     assert store.checks_since(now - timedelta(hours=1)) == 3
     assert store.checks_since(now - timedelta(days=1), installation_id=7) == 2
+
+
+def test_reserve_execution_is_exact_and_counts_both_scopes(store):
+    store.record_execution("acme/demo", 7)
+    assert store.reserve_execution("acme/demo", 7, 2, 10) is None  # 2nd of 2 in the hour
+    assert "an hour" in store.reserve_execution("acme/demo", 7, 2, 10)
+    assert store.reserve_execution("acme/demo", 8, 2, 10) is None  # hourly is per installation: 1st for 8
+    assert store.reserve_execution("acme/demo", 8, 2, 10) is None  # 2nd for 8
+    assert "an hour" in store.reserve_execution("acme/demo", 8, 2, 10)  # 3rd refused
+    assert store.checks_since(db.utcnow() - timedelta(hours=1)) == 4  # refused reservations are not recorded
+    assert "daily limit" in store.reserve_execution("acme/demo", 9, 10, 3)  # daily is across all installations
+
+
+def test_publication_tracking(store):
+    c, _ = store.enqueue_check("acme/demo", 12, "aaa", "bbb")
+    store.set_check_run(c["id"], 99)
+    store.mark_queued(c["id"])
+    store.claim(c["id"])
+    store.finish(c["id"], "failure", "t", "s")
+    assert [r["id"] for r in store.pending_publication()] == [c["id"]]
+    store.mark_published(c["id"])
+    assert store.pending_publication() == []

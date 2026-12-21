@@ -69,3 +69,20 @@ def test_incomplete_steps_are_inconclusive():
     sb = FakeSandbox([{"status": 200, "body": "nothing"}])  # second step never answered
     out = refire(sb, plan, "sql")
     assert out["works"] is None
+
+
+def test_after_main_runs_between_the_main_replay_and_the_variants():
+    order = []
+    sb = FakeSandbox(ok("invalid", 401), ok("invalid", 401))
+    out = refire(sb, PLAN, "sql", [VARIANT], after_main=lambda: order.append("normal-use"))
+    assert order == ["normal-use"] and len(sb.fired) == 2
+    assert out["raw"][0]["body"] == "invalid"  # untrimmed copy kept for summaries
+    assert out["responses"][0]["body"] == "invalid"
+
+
+def test_full_response_is_kept_for_feedback_even_when_storage_is_trimmed():
+    big = "<head>" + "x" * 2500 + "</head><body>MARKER</body>"
+    sb = FakeSandbox(ok(big, 401), ok(big, 401))
+    out = refire(sb, {**PLAN, "marker": "MARKER"}, "sql", [VARIANT])
+    assert "MARKER" in out["raw"][0]["body"]  # the summary sees the whole page
+    assert len(out["responses"][0]["body"]) <= 2000

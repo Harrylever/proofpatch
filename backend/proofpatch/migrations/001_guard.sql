@@ -55,6 +55,7 @@ CREATE TABLE checks (
     summary      text,
     results      jsonb,
     error        text,
+    published    boolean NOT NULL DEFAULT false,   -- the conclusion reached GitHub's check run
     queued_at    timestamptz NOT NULL DEFAULT now(),
     started_at   timestamptz,
     finished_at  timestamptz,

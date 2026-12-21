@@ -98,7 +98,7 @@ jobs:
             busy=$(printf '%s' "$health" | python3 -c 'import json,sys; h=json.load(sys.stdin); print("" if not h.get("busy") and not h.get("guard_busy") else (h.get("busy") or "guard"))' 2>/dev/null || echo unknown)
             if [ -z "$busy" ]; then
               echo "worker is idle"
-              break ;;
+              break
             fi
             if [ "$waited" -ge "$cap" ]; then
               railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \

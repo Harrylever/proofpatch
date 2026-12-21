@@ -230,6 +230,8 @@ class SandboxRunner:
         for e in exploits:
             groups.setdefault(e.get("app_folder") or "", []).append(e)
         for folder, items in groups.items():
+            if cancel and cancel.is_set():
+                return
             app_root = (root / folder).resolve()
             if not app_root.is_relative_to(root.resolve()) or not app_root.is_dir():
                 for e in items:
@@ -283,6 +285,7 @@ class Guard:
                 self._finish_neutral(row, "The worker restarted while this check was running. Press Re-run to check again.")
             except Exception as e:  # noqa: BLE001 — the lane still starts
                 self.emit("guard", check=row["id"], error=f"recovery failed: {type(e).__name__}: {e}")
+        self._publish_pending()
         self._thread = threading.Thread(target=self._loop, daemon=True, name="guard-lane")
         self._thread.start()
 
@@ -303,6 +306,7 @@ class Guard:
             self._wake.clear()
             while not self._stop.is_set():
                 try:
+                    self._publish_pending()
                     if self.paused() or (self._runner_thread and self._runner_thread.is_alive()):
                         break  # draining, or the previous timed-out run still owns the lane
                     row = self.store.next_queued()
@@ -369,7 +373,7 @@ class Guard:
         results = []
         for e in exploits:
             b, h = base_out.get(e["id"]), head_out.get(e["id"])
-            if e["id"] not in cached and b is not None and b.get("works") is not None:
+            if e["id"] not in cached and b is not None and side_state(b) != "inconclusive":
                 self.store.save_base_result(check["repo"], check["base_sha"], e["id"], e.get("generation", ""), b)
             results.append({"exploit_id": e["id"], "finding_id": e["finding_id"], "route": e["route"],
                             "method": e["method"], "vuln_type": e["vuln_type"], "source_run_id": e["source_run_id"],
@@ -391,12 +395,28 @@ class Guard:
         if row is None:  # already completed (e.g. a late error after the real result): leave it alone
             return check
         if check.get("check_run_id"):
-            try:
-                self.app.update_check(check["installation_id"], check["repo"], check["check_run_id"],
-                                      title, summary, status="completed", conclusion=concl)
-            except GitHubError as e:
-                self.emit("guard", check=check["id"], error=f"check update failed: {e}")
+            self._publish(row, check["installation_id"])
         return row
+
+    def _publish(self, row: dict, installation_id: int | None) -> bool:
+        """Send a finished check's saved conclusion to GitHub. On failure the check stays marked
+        unpublished and is retried by `_publish_pending`; the verdict itself never changes."""
+        if not installation_id or not row.get("check_run_id"):
+            return False
+        try:
+            self.app.update_check(installation_id, row["repo"], row["check_run_id"], row.get("title") or "",
+                                  row.get("summary") or "", status="completed",
+                                  conclusion=row.get("conclusion") or "neutral")
+        except GitHubError as e:
+            self.emit("guard", check=row["id"], error=f"check update failed (will retry): {e}")
+            return False
+        self.store.mark_published(row["id"])
+        return True
+
+    def _publish_pending(self) -> None:
+        for row in self.store.pending_publication():
+            repo_row = self.store.repo(row["repo"])
+            self._publish(row, repo_row["installation_id"] if repo_row else None)
 
     def _finish_neutral(self, row: dict, reason: str) -> None:
         repo_row = self.store.repo(row["repo"])
@@ -525,6 +545,7 @@ def _queue_check(ctx: dict, store: db.Store, guard: Guard, app: GitHubApp, reque
         store.finish(row["id"], "neutral", title, body)
         check = app.create_check(install, repo, ctx["head_sha"], title, body, status="completed", conclusion="neutral")
         store.set_check_run(row["id"], check["id"])
+        store.mark_published(row["id"])  # it was created completed
         return {"event": "check", "queued": False, "reason": reason, "check_id": row["id"]}
 
     exploits = store.guarded(repo)
@@ -534,28 +555,24 @@ def _queue_check(ctx: dict, store: db.Store, guard: Guard, app: GitHubApp, reque
     if guard.paused():
         return refuse("draining", "Worker updating",
                       "The worker is updating; press Re-run on this check in a minute.")
-    why = _over_limit(store, install)  # counted before this execution is recorded, so the cap is exact
+    # one transaction: check both caps and reserve this execution, so concurrent webhooks
+    # cannot both take the last slot
+    why = store.reserve_execution(repo, install, GUARD_CHECKS_PER_HOUR, GUARD_CHECKS_PER_DAY)
     if why:
         return refuse("limit", "PR Guard limit reached", why)
-    store.record_execution(repo, install)
-    check = app.create_check(install, repo, ctx["head_sha"], f"Re-firing {len(exploits)} guarded "
-                             f"{_plural(len(exploits), 'exploit')}", "The check finishes when every exploit has "
-                             "been fired at the base branch and at this branch.", status="in_progress")
-    store.set_check_run(row["id"], check["id"])
-    store.mark_queued(row["id"])
+    try:
+        check = app.create_check(install, repo, ctx["head_sha"], f"Re-firing {len(exploits)} guarded "
+                                 f"{_plural(len(exploits), 'exploit')}", "The check finishes when every exploit has "
+                                 "been fired at the base branch and at this branch.", status="in_progress")
+        store.set_check_run(row["id"], check["id"])
+        if not store.mark_queued(row["id"]):
+            return {"event": "check", "queued": False, "reason": "already being prepared", "check_id": row["id"]}
+    except Exception as e:  # noqa: BLE001 — release the preparation so a Re-run can pick it up
+        store.finish(row["id"], "neutral", "PR Guard could not start the check",
+                     f"GitHub did not accept the check ({type(e).__name__}). Press Re-run to try again.")
+        return {"event": "check", "queued": False, "reason": "github error", "check_id": row["id"]}
     guard.wake()
     return {"event": "check", "queued": True, "check_id": row["id"], "check_run_id": check["id"]}
-
-
-def _over_limit(store: db.Store, installation_id: int) -> str | None:
-    now = db.utcnow()
-    hour = store.checks_since(now - timedelta(hours=1), installation_id)
-    if hour >= GUARD_CHECKS_PER_HOUR:
-        return f"This installation has reached its limit of {GUARD_CHECKS_PER_HOUR} PR Guard checks an hour; try again later."
-    day = store.checks_since(now - timedelta(days=1))
-    if day >= GUARD_CHECKS_PER_DAY:
-        return f"PR Guard has reached its daily limit of {GUARD_CHECKS_PER_DAY} checks; try again tomorrow."
-    return None
 
 
 # ---------------------------------------------------------------------------------------------

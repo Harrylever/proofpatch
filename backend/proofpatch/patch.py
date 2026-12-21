@@ -328,10 +328,14 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
         att["diff"] = unified_diff(texts)
         variant_results: list[dict] = []
         try:
+            check_box: dict = {}
             with Sandbox(patched, original.spec) as sb:
-                rf = refire(sb, plan, sink_kind, supported_variants)
-                exploit_after = rf["responses"]
-                check_after = sb.fire(fix["check"]["steps"])
+                # main replay, then the normal-use check, then the variants: the order the patch
+                # step always used, so a stateful variant can never disturb the normal-use check
+                rf = refire(sb, plan, sink_kind, supported_variants,
+                            after_main=lambda: check_box.update(responses=sb.fire(fix["check"]["steps"])))
+                exploit_after = rf["raw"]  # full text for the feedback summary
+                check_after = check_box.get("responses", [])
                 replay_ok = rf["complete"]
                 replay_hit = rf["works"] is True
                 exploit_blocked = replay_ok and not replay_hit
@@ -342,7 +346,7 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
             fail(att, f"patched app did not run: {e}")
             feedback = f"The patched app did not build or start: {e}"
             continue
-        att["exploit_after"] = exploit_after
+        att["exploit_after"] = rf["responses"]  # trimmed for storage
         att["check_after"] = trim(check_after, fix["check"]["marker"])
         if not replay_ok and not replay_hit:
             # the probe failed (timeout, Docker error): that is not evidence the payload is blocked

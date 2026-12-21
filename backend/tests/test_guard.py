@@ -63,14 +63,15 @@ class MemoryStore:
         for c in self.checks.values():
             if c["repo"] == repo and c["head_sha"] == head_sha and c["base_sha"] == base_sha:
                 if requeue and c["status"] in ("done", "cancelled"):
-                    c.update(status="preparing", conclusion=None, results=None, error=None, queued_at=NOW)
+                    c.update(status="preparing", conclusion=None, results=None, error=None, published=False,
+                             queued_at=NOW)
                     return c, True
                 return c, False
         self._id += 1
         c = {"id": self._id, "repo": repo, "pr_number": pr_number, "head_sha": head_sha, "base_sha": base_sha,
              "base_ref": base_ref, "head_ref": head_ref, "check_run_id": None, "comment_id": None,
              "status": "preparing", "conclusion": None, "title": None, "summary": None, "results": None,
-             "error": None, "queued_at": NOW}
+             "error": None, "published": False, "queued_at": NOW}
         self.checks[c["id"]] = c
         return c, True
 
@@ -105,8 +106,15 @@ class MemoryStore:
         c = self.checks[cid]
         if c["status"] == "done":
             return None
-        c.update(status="done", conclusion=conclusion, title=title, summary=summary, results=results, error=error)
+        c.update(status="done", conclusion=conclusion, title=title, summary=summary, results=results, error=error,
+                 published=False)
         return c
+
+    def mark_published(self, cid):
+        self.checks[cid]["published"] = True
+
+    def pending_publication(self):
+        return [c for c in self.checks.values() if c["status"] == "done" and c["check_run_id"] and not c["published"]]
 
     def set_check_run(self, cid, rid):
         self.checks[cid]["check_run_id"] = rid
@@ -125,6 +133,19 @@ class MemoryStore:
     def record_execution(self, repo, installation_id):
         self.executions.append({"repo": repo, "installation_id": installation_id, "at": datetime.now(timezone.utc)})
 
+    def reserve_execution(self, repo, installation_id, hour_limit, day_limit):
+        now = datetime.now(timezone.utc)
+        hour = sum(1 for x in self.executions if x["installation_id"] == installation_id
+                   and x["at"] >= now - timedelta(hours=1))
+        day = sum(1 for x in self.executions if x["at"] >= now - timedelta(days=1))
+        if hour >= hour_limit:
+            return (f"This installation has reached its limit of {hour_limit} PR Guard checks an hour; "
+                    "try again later.")
+        if day >= day_limit:
+            return f"PR Guard has reached its daily limit of {day_limit} checks; try again tomorrow."
+        self.record_execution(repo, installation_id)
+        return None
+
     def checks_since(self, since, installation_id=None):
         return sum(1 for x in self.executions if x["at"] >= since and
                    (installation_id is None or x["installation_id"] == installation_id))
@@ -137,18 +158,16 @@ class MemoryStore:
         e = next((x for x in self.exploits if x["id"] == exploit_id), None)
         if e is None or e["generation"] != generation:
             return
-        hit = self.base.get((repo, base_sha, exploit_id))
-        if hit and hit["generation"] != generation:
-            return
         self.base[(repo, base_sha, exploit_id)] = {"result": result, "generation": generation}
 
 
 class FakeApp:
     app_id = "6327833"
 
-    def __init__(self, fail_comment=False):
+    def __init__(self, fail_comment=False, fail_update=False):
         self.checks, self.comments, self.updated, self.edited = [], [], [], []
         self.fail_comment = fail_comment
+        self.fail_update = fail_update
         self._id = 500
 
     def create_check(self, install, repo, sha, title, summary, status="in_progress", conclusion=None, **kw):
@@ -158,6 +177,9 @@ class FakeApp:
         return {"id": self._id}
 
     def update_check(self, install, repo, run_id, title, summary, status="completed", conclusion=None, **kw):
+        if self.fail_update:
+            from proofpatch.github_app import GitHubError
+            raise GitHubError("check update timed out")
         self.updated.append({"id": run_id, "title": title, "summary": summary, "conclusion": conclusion})
         return {"id": run_id}
 
@@ -674,3 +696,48 @@ def test_the_lane_survives_a_database_error():
         assert last(store)["conclusion"] == "failure"
     finally:
         g.stop()
+
+
+# ---------------------------------------------------------------------------------------------
+# second review pass
+
+def test_a_failed_check_update_is_retried_with_the_saved_verdict():
+    store, app, g = make()
+    app.fail_update = True
+    e = seed(store)
+    run_one((store, app, g), g, ({e["id"]: BLOCKED}, {e["id"]: WORKS}))
+    assert last(store)["conclusion"] == "failure" and last(store)["published"] is False
+    assert app.updated == []
+    app.fail_update = False
+    g._publish_pending()  # noqa: SLF001
+    assert app.updated[-1]["conclusion"] == "failure" and last(store)["published"] is True
+    g._publish_pending()  # noqa: SLF001
+    assert len(app.updated) == 1  # published once, then nothing left to retry
+
+
+def test_an_inconclusive_base_replay_is_not_cached():
+    store, app, g = make()
+    e = seed(store)
+    variant_unknown = {"works": False, "responses": [{"status": 401}],
+                       "variants": [{"name": "v", "found": False, "conclusive": False, "blocked": False}]}
+    run_one((store, app, g), g, ({e["id"]: variant_unknown}, {e["id"]: WORKS}))
+    assert (("acme/demo", "bbb222", e["id"]) not in store.base)  # a transient timeout is retried next time
+    assert last(store)["conclusion"] == "neutral"
+
+
+def test_a_failed_preparation_is_released_for_a_rerun():
+    store, app, g = make()
+    seed(store)
+
+    def boom(*a, **k):
+        from proofpatch.github_app import GitHubError
+        raise GitHubError("api down")
+
+    app.create_check = boom
+    out = G.handle_event("pull_request", pr_event(), store, g, app)
+    assert out["queued"] is False and out["reason"] == "github error"
+    row = store.checks[out["check_id"]]
+    assert row["status"] == "done" and row["conclusion"] == "neutral" and "could not start" in row["title"]
+    # a Re-run can now requeue it (done rows are requeueable); it is never stuck in preparing
+    again, fresh = store.enqueue_check("acme/demo", 12, "aaa111", "bbb222", "main", "feat/fast-login", requeue=True)
+    assert fresh is True and again["status"] == "preparing"

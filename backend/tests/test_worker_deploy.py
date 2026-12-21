@@ -199,3 +199,30 @@ def test_deploy_health_check_expects_the_python_prepared_targets():
     run = next(str(s.get("run", "")) for s in d["jobs"]["update"]["steps"] if "full_sources" in str(s.get("run", "")))
     for t in targets.ALLOWED:
         assert t.key.lower() in run.lower(), t.key  # NodeGoat is spelled from its repo URL
+
+
+def test_every_deploy_shell_step_is_valid_bash():
+    """A stray `;;` or similar in a run block only shows up when the deploy runs; check them here."""
+    d, _ = load_workflow("deploy-worker.yml")
+    for job in d["jobs"].values():
+        for step in job.get("steps", []):
+            run = step.get("run")
+            if not run:
+                continue
+            r = subprocess.run(["bash", "-n"], input=str(run), capture_output=True, text=True)
+            assert r.returncode == 0, f"{step.get('name')}: {r.stderr}"
+
+
+def test_guard_secrets_are_guard_prefixed_and_the_drain_waits_for_guard_checks():
+    d, _ = load_workflow("deploy-worker.yml")
+    job = d["jobs"]["update"]
+    guard = next(s for s in job["steps"] if s.get("name") == "Write PR Guard settings to the worker sandbox")
+    assert guard["env"]["GUARD_APP_KEY"] == "${{ secrets.GUARD_APP_PRIVATE_KEY }}"
+    assert guard["env"]["GUARD_WEBHOOK_SECRET"] == "${{ secrets.GUARD_WEBHOOK_SECRET }}"
+    assert guard["env"]["GUARD_APP_ID"] == "${{ vars.GUARD_APP_ID || '6327833' }}"
+    assert "GITHUB_APP_ID" not in guard["env"] and "GITHUB_APP_PRIVATE_KEY" not in guard["env"]
+    drain = next(s for s in job["steps"] if s.get("name", "").startswith("Drain the worker"))
+    assert "guard_busy" in drain["run"]
+    health = next(s for s in job["steps"] if s.get("name") == "Check the worker health")
+    assert health["env"]["GUARD_EXPECTED"] == "${{ steps.guard.outputs.expected }}"
+    assert 'h.get("guard")' in health["run"]
