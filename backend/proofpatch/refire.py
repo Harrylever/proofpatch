@@ -41,9 +41,9 @@ def refire(sb, plan: dict, sink_kind: str, variants: list[dict] | None = None, a
     works = True if hit else (False if complete else None)
     out: dict = {"works": works, "complete": complete, "raw": responses,
                  "responses": trim(responses, plan["marker"]), "variants": []}
-    if works is False:
-        if after_main is not None:
-            after_main()
+    if after_main is not None:  # after every main replay, whether or not the exploit still works
+        after_main()
+    if works is False:  # variants are only meaningful when the main payload is blocked
         for v in variants or []:
             vr = sb.fire(v["steps"])
             found = bool(hits(sink_kind, vr, v["marker"], sb))

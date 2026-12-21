@@ -72,12 +72,26 @@ def test_incomplete_steps_are_inconclusive():
 
 
 def test_after_main_runs_between_the_main_replay_and_the_variants():
-    order = []
-    sb = FakeSandbox(ok("invalid", 401), ok("invalid", 401))
-    out = refire(sb, PLAN, "sql", [VARIANT], after_main=lambda: order.append("normal-use"))
-    assert order == ["normal-use"] and len(sb.fired) == 2
+    seq = []
+
+    class Recording(FakeSandbox):
+        def fire(self, steps):
+            body = steps[0]["body"]["u"]
+            seq.append("main" if body == "' OR 1=1 --" else "variant")
+            return super().fire(steps)
+
+    sb = Recording(ok("invalid", 401), ok("invalid", 401))
+    out = refire(sb, PLAN, "sql", [VARIANT], after_main=lambda: seq.append("normal-use"))
+    assert seq == ["main", "normal-use", "variant"]
     assert out["raw"][0]["body"] == "invalid"  # untrimmed copy kept for summaries
     assert out["responses"][0]["body"] == "invalid"
+
+
+def test_after_main_runs_even_when_the_exploit_still_works():
+    seq = []
+    sb = FakeSandbox(ok("logged in as admin"))
+    out = refire(sb, PLAN, "sql", [VARIANT], after_main=lambda: seq.append("normal-use"))
+    assert out["works"] is True and seq == ["normal-use"] and len(sb.fired) == 1
 
 
 def test_full_response_is_kept_for_feedback_even_when_storage_is_trimmed():

@@ -130,5 +130,8 @@ def test_publication_tracking(store):
     store.claim(c["id"])
     store.finish(c["id"], "failure", "t", "s")
     assert [r["id"] for r in store.pending_publication()] == [c["id"]]
-    store.mark_published(c["id"])
+    assert store.mark_published(c["id"], 98, "failure") is False  # another attempt's check run
+    assert store.mark_published(c["id"], 99, "neutral") is False  # another verdict
+    assert store.pending_publication() != []
+    assert store.mark_published(c["id"], 99, "failure") is True
     assert store.pending_publication() == []

@@ -183,9 +183,15 @@ class Store:
     def set_check_run(self, check_id: int, check_run_id: int) -> None:
         self._run("UPDATE checks SET check_run_id = %s WHERE id = %s", (check_run_id, check_id))
 
-    def mark_published(self, check_id: int) -> None:
-        """The conclusion has reached GitHub's check run."""
-        self._run("UPDATE checks SET published = true WHERE id = %s", (check_id,))
+    def mark_published(self, check_id: int, check_run_id: int | None = None, conclusion: str | None = None) -> bool:
+        """The conclusion has reached GitHub's check run. Only the attempt it was sent for is
+        acknowledged: a rerequest reuses the row with a new check run, and an older publication
+        must not mark the newer attempt as published."""
+        row = self._one(
+            "UPDATE checks SET published = true WHERE id = %s AND status = 'done' "
+            "AND check_run_id IS NOT DISTINCT FROM %s AND conclusion IS NOT DISTINCT FROM %s RETURNING id",
+            (check_id, check_run_id, conclusion))
+        return row is not None
 
     def pending_publication(self) -> list[dict]:
         """Finished checks whose conclusion did not reach GitHub yet (a failed PATCH), to retry."""

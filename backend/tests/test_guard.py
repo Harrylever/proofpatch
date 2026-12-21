@@ -110,8 +110,16 @@ class MemoryStore:
                  published=False)
         return c
 
-    def mark_published(self, cid):
-        self.checks[cid]["published"] = True
+    def mark_published(self, cid, check_run_id=None, conclusion=None):
+        c = self.checks.get(cid)
+        if not c or c["status"] != "done":
+            return False
+        if check_run_id is not None and c["check_run_id"] != check_run_id:
+            return False
+        if conclusion is not None and c["conclusion"] != conclusion:
+            return False
+        c["published"] = True
+        return True
 
     def pending_publication(self):
         return [c for c in self.checks.values() if c["status"] == "done" and c["check_run_id"] and not c["published"]]
@@ -741,3 +749,20 @@ def test_a_failed_preparation_is_released_for_a_rerun():
     # a Re-run can now requeue it (done rows are requeueable); it is never stuck in preparing
     again, fresh = store.enqueue_check("acme/demo", 12, "aaa111", "bbb222", "main", "feat/fast-login", requeue=True)
     assert fresh is True and again["status"] == "preparing"
+
+
+def test_an_older_publication_does_not_acknowledge_a_newer_attempt():
+    store, app, g = make()
+    app.fail_update = True
+    e = seed(store)
+    run_one((store, app, g), g, ({e["id"]: BLOCKED}, {e["id"]: WORKS}))
+    old = dict(last(store))
+    # a re-run starts a new attempt on the same row with a new check run
+    store.enqueue_check("acme/demo", 12, "aaa111", "bbb222", "main", "feat/x", requeue=True)
+    store.set_check_run(old["id"], 777)
+    store.mark_queued(old["id"])
+    store.claim(old["id"])
+    store.finish(old["id"], "success", "fixed", "ok")
+    # the old publication's acknowledgement arrives late: it must not mark the new attempt published
+    assert store.mark_published(old["id"], 501, "failure") is False
+    assert last(store)["published"] is False
