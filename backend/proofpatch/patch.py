@@ -19,8 +19,8 @@ from pathlib import Path
 from .exploit import _json_obj, _summary, build_context, marker_hits, parse_plan, trim
 from .ingest import JS_EXTS
 from .nexus import Nexus
+from .refire import hits as _hits, probe_complete as _probe_complete, refire
 from .sandbox import Sandbox, SandboxError
-from .families import HARNESS_KINDS, family_hits
 from .verification import classify_outcome, payload_variants
 
 SOURCE_EXTS = JS_EXTS | {".py", ".php"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
@@ -159,15 +159,6 @@ def _passes(responses: list[dict], marker: str) -> bool:
     return bool(marker_hits(responses, marker))
 
 
-def _hits(kind: str, responses: list[dict], marker: str, sb) -> list[int]:
-    """Did the exploit (or a variant) still work on the patched app? SSRF, open redirect and XSS
-    use the harness's structural oracle (families.family_hits); the rest use the marker."""
-    if kind in HARNESS_KINDS:
-        log = sb.canary_log() if kind == "ssrf" and hasattr(sb, "canary_log") else ""
-        return family_hits(kind, responses, marker, log)
-    return marker_hits(responses, marker)
-
-
 def _quiet(*_a, **_k) -> None:
     pass
 
@@ -228,13 +219,6 @@ def _related_route_checks(sb: Sandbox, controls: list[dict]) -> list[dict]:
         out.append({"route": c["route"], "probe": c["probe"], "original_status": c["original_status"],
                     "status": after.get("status"), "error": after.get("error"), "reachable": reachable})
     return out
-
-
-def _probe_complete(responses: list[dict], steps: list[dict]) -> bool:
-    """Every step answered (a status, no probe error). A timed-out or failed probe returns error-only
-    rows with no marker, which must not read as 'the payload was blocked'."""
-    return (len(responses) >= len(steps) and
-            all(isinstance(r.get("status"), int) and "error" not in r for r in responses[:len(steps)]))
 
 
 def _route_regex(route: str) -> re.Pattern:
@@ -344,27 +328,20 @@ def patch_and_reprove(finding: dict, proven: dict, original: Sandbox, nexus: Nex
         variant_results: list[dict] = []
         try:
             with Sandbox(patched, original.spec) as sb:
-                exploit_after = sb.fire(plan["steps"])
+                rf = refire(sb, plan, sink_kind, supported_variants)
+                exploit_after = rf["responses"]
                 check_after = sb.fire(fix["check"]["steps"])
-                replay_ok = _probe_complete(exploit_after, plan["steps"])
-                replay_hit = bool(_hits(sink_kind, exploit_after, plan["marker"], sb))
+                replay_ok = rf["complete"]
+                replay_hit = rf["works"] is True
                 exploit_blocked = replay_ok and not replay_hit
-                if exploit_blocked:  # only meaningful when the original payload is blocked
-                    for v in supported_variants:
-                        vr = sb.fire(v["steps"])
-                        found = bool(_hits(sink_kind, vr, v["marker"], sb))
-                        complete = _probe_complete(vr, v["steps"])
-                        variant_results.append({"name": v["name"], "steps": v["steps"], "marker": v["marker"],
-                                                "found": found, "conclusive": complete or found,
-                                                "blocked": complete and not found,
-                                                "responses": trim(vr, v["marker"])})
+                variant_results = rf["variants"]
                 related_results = _related_route_checks(sb, route_controls)
                 att["logs_after"] = sb.logs()
         except SandboxError as e:  # e.g. the patch broke the build or the app no longer starts
             fail(att, f"patched app did not run: {e}")
             feedback = f"The patched app did not build or start: {e}"
             continue
-        att["exploit_after"] = trim(exploit_after, plan["marker"])
+        att["exploit_after"] = exploit_after
         att["check_after"] = trim(check_after, fix["check"]["marker"])
         if not replay_ok and not replay_hit:
             # the probe failed (timeout, Docker error): that is not evidence the payload is blocked

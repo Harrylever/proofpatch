@@ -1,0 +1,565 @@
+"""PR Guard (G2): re-fire every exploit proven on a repo against each pull request.
+
+Verdicts fail only on regressions: an exploit that works on the PR's base branch AND on its head
+came back (failure); one that works on the base only is fixed by this PR (success); one that works
+on both is still open on the base (neutral, not this PR's fault); one that works on neither is
+still failing (success). A side whose build or probe did not complete is inconclusive (neutral).
+
+The lane runs one check at a time on its own thread, apart from the visitor run slot: all building
+and running happens on throwaway Railway sandboxes (remote.RemoteDocker), never on the worker.
+"""
+import io
+import re
+import os
+import shutil
+import tarfile
+import threading
+import time
+from datetime import timedelta
+from pathlib import Path
+
+from . import db
+from .github_app import CHECK_NAME, GitHubApp, GitHubError
+from .refire import refire
+
+# verdicts
+CAME_BACK = "came_back"
+FIXED = "fixed"
+STILL_OPEN = "still_open"
+STILL_BLOCKED = "still_blocked"
+INCONCLUSIVE = "inconclusive"
+
+VERDICT_TEXT = {
+    CAME_BACK: "came back",
+    FIXED: "fixed by this PR",
+    STILL_OPEN: "still open on the base branch",
+    STILL_BLOCKED: "still failing",
+    INCONCLUSIVE: "could not be checked",
+}
+
+GUARD_CHECKS_PER_HOUR = int(os.environ.get("GUARD_CHECKS_PER_HOUR", "6"))
+GUARD_CHECKS_PER_DAY = int(os.environ.get("GUARD_CHECKS_PER_DAY", "40"))
+SITE_URL = os.environ.get("SITE_URL", "").rstrip("/")
+
+
+# ---------------------------------------------------------------------------------------------
+# verdicts (pure)
+
+def side_state(result: dict | None) -> str:
+    """'works', 'blocked' or 'inconclusive' from one side's refire() result."""
+    if not result:
+        return "inconclusive"
+    if result.get("works") is True or any(v.get("found") for v in result.get("variants") or []):
+        return "works"
+    if result.get("works") is False:
+        return "blocked"
+    return "inconclusive"
+
+
+def verdict(base: dict | None, head: dict | None) -> str:
+    b, h = side_state(base), side_state(head)
+    if "inconclusive" in (b, h):
+        return INCONCLUSIVE
+    if b == "blocked" and h == "works":
+        return CAME_BACK
+    if b == "works" and h == "blocked":
+        return FIXED
+    if b == "works" and h == "works":
+        return STILL_OPEN
+    return STILL_BLOCKED
+
+
+def conclusion(verdicts: list[str]) -> str:
+    """The check's conclusion: the worst verdict."""
+    if any(v == CAME_BACK for v in verdicts):
+        return "failure"
+    if not verdicts or any(v in (INCONCLUSIVE, STILL_OPEN) for v in verdicts):
+        return "neutral"
+    return "success"
+
+
+def _plural(n: int, one: str, many: str | None = None) -> str:
+    return one if n == 1 else (many or one + "s")
+
+
+def title_for(conclusion_: str, verdicts: list[str]) -> str:
+    total = len(verdicts)
+    back = verdicts.count(CAME_BACK)
+    fixed = verdicts.count(FIXED)
+    open_ = verdicts.count(STILL_OPEN)
+    unknown = verdicts.count(INCONCLUSIVE)
+    if conclusion_ == "failure":
+        return f"{back} of {total} guarded {_plural(total, 'exploit')} came back"
+    if conclusion_ == "neutral":
+        if unknown and not open_:
+            return "Re-fire could not finish"
+        if unknown:
+            return f"{open_} still open on the base branch, {unknown} could not be checked"
+        return f"{open_} guarded {_plural(open_, 'exploit')} still open on the base branch"
+    if fixed:
+        return f"{fixed} {_plural(fixed, 'exploit')} fixed by this PR"
+    return f"All {total} guarded {_plural(total, 'exploit')} still failing"
+
+
+def _side_line(r: dict | None) -> str:
+    """The one-line evidence for a side, e.g. '← HTTP 401' or '← HTTP 200 · marker in body'."""
+    if not r:
+        return "not checked"
+    responses = r.get("responses") or []
+    status = next((x.get("status") for x in reversed(responses) if isinstance(x.get("status"), int)), None)
+    if r.get("works") is None and status is None:
+        return "no answer (inconclusive)"
+    if r.get("works") is True or any(v.get("found") for v in r.get("variants") or []):
+        return f"← HTTP {status} · marker in body"
+    if r.get("works") is False:
+        return f"← HTTP {status}" if status is not None else "blocked"
+    return f"← HTTP {status} · inconclusive" if status is not None else "no answer (inconclusive)"
+
+
+def summary_markdown(results: list[dict], base_ref: str, head_ref: str, site_url: str = "") -> str:
+    """The check's summary: one row per exploit with its verdict and both sides' answers."""
+    lines = ["| Exploit | Verdict | " + (base_ref or "base") + " | " + (head_ref or "this branch") + " |",
+             "|---|---|---|---|"]
+    for r in results:
+        route = f"`{r.get('method', '')} {r.get('route', '')}`".strip("` ")
+        lines.append(f"| {r.get('vuln_type') or 'Exploit'} on {route} | {VERDICT_TEXT.get(r['verdict'], r['verdict'])} "
+                     f"| {_side_line(r.get('base'))} | {_side_line(r.get('head'))} |")
+    out = "\n".join(lines)
+    if site_url:
+        out += f"\n\n[Run proofpatch on this repo]({site_url})"
+    return out
+
+
+def comment_markdown(results: list[dict], base_ref: str, head_ref: str, run_id: str, site_url: str = "") -> str:
+    """The PR comment posted when a guarded exploit comes back."""
+    back = [r for r in results if r["verdict"] == CAME_BACK]
+    total = len(results)
+    head = f"### proofpatch: {len(back)} of {total} guarded {_plural(total, 'exploit')} came back on this branch\n\n"
+    rows = ["| Exploit | " + (base_ref or "base") + " | `" + (head_ref or "this branch") + "` |", "|---|---|---|"]
+    for r in back:
+        route = f"`{r.get('method', '')} {r.get('route', '')}`".strip("` ")
+        rows.append(f"| {r.get('vuln_type') or 'Exploit'} on {route} | {_side_line(r.get('base'))} | {_side_line(r.get('head'))} |")
+    body = head + "\n".join(rows) + "\n\n"
+    run = f"`{run_id}`"
+    if site_url and run_id:
+        run = f"[`{run_id}`]({site_url})"
+    body += (f"The exploit proven in run {run} works again against this branch. "
+             "Fix it, or push a fix and the check will run again.\n")
+    return body
+
+
+# ---------------------------------------------------------------------------------------------
+# the sandbox side (real re-fire; tests replace this)
+
+def extract_tarball(data: bytes, dest: Path) -> Path:
+    """Extract a GitHub tarball (one top-level folder) into `dest` and return that folder."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            parts = Path(m.name).parts
+            if len(parts) < 2 or m.issym() or m.islnk() or ".." in parts:
+                continue  # skip the top folder itself, links and anything escaping the tree
+            target = dest.joinpath(*parts[1:])
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif m.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tf.extractfile(m) as src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out)
+    roots = [p for p in dest.iterdir() if p.is_dir()]
+    if len(roots) != 1:
+        raise RuntimeError(f"unexpected tarball layout: {len(roots)} top-level folders")
+    return roots[0]
+
+
+def _lang_of(stack: dict) -> str:
+    apps = stack.get("apps") or []
+    lang = (apps[0].get("language") if apps else "") or ""
+    return {"Python": "python", "PHP": "php"}.get(lang, "js")
+
+
+class SandboxRunner:
+    """Builds a repo at one commit in a throwaway Railway sandbox and fires the guarded exploits."""
+
+    def __init__(self, app: GitHubApp, runs_dir: Path, emit=lambda *a, **k: None):
+        self.app, self.runs_dir, self.emit = app, Path(runs_dir), emit
+
+    def run(self, check: dict, exploits: list[dict], base_sha: str, cached: dict[int, dict],
+            need_head: bool = True) -> tuple[dict[int, dict], dict[int, dict]]:
+        """Returns (base_results, head_results) keyed by exploit id. Base results already in
+        `cached` are reused; the base side is only built when something is missing."""
+        from . import remote
+
+        work = self.runs_dir / "guard" / f"{check['id']}"
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True)
+        base_out = dict(cached)
+        head_out: dict[int, dict] = {}
+        repo, install = check["repo"], check["installation_id"]
+        base_missing = [e for e in exploits if e["id"] not in base_out]
+        ledger = remote.Ledger(self.runs_dir / "remote_sandboxes.json")
+        try:
+            with remote.RemoteDocker(ledger, self.emit) as docker_env:
+                if base_missing:
+                    root = self._tree(repo, install, base_sha, work / "base")
+                    self._fire_side(root, base_missing, docker_env, base_out, work / "base")
+                if need_head:
+                    root = self._tree(repo, install, check["head_sha"], work / "head")
+                    self._fire_side(root, exploits, docker_env, head_out, work / "head")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return base_out, head_out
+
+    def _tree(self, repo: str, install: int, sha: str, dest: Path) -> Path:
+        data = self.app.download_tarball(install, repo, sha)
+        return extract_tarball(data, dest)
+
+    def _fire_side(self, root: Path, exploits: list[dict], docker_env: dict, out: dict, work: Path) -> None:
+        from . import detect, sandbox as sbx
+        from .ingest import collect_files
+
+        # every guarded exploit of one repo normally shares one app folder; group by it
+        groups: dict[str, list[dict]] = {}
+        for e in exploits:
+            groups.setdefault(e.get("app_folder") or "", []).append(e)
+        for folder, items in groups.items():
+            app_root = (root / folder).resolve()
+            if not app_root.is_relative_to(root.resolve()) or not app_root.is_dir():
+                for e in items:
+                    out[e["id"]] = {"works": None, "error": f"app folder {folder!r} not found at this commit"}
+                continue
+            ing = collect_files(app_root, 200)
+            stack = detect.detect(app_root)
+            lang = _lang_of(stack)
+            spec = sbx.detect_spec(app_root, lang=lang)
+            spec.docker_env = docker_env
+            if any((e.get("sink_kind") == "ssrf") for e in items):
+                spec.services = [*spec.services, sbx.CANARY]
+            src = sbx.copy_source(app_root, work / "src")
+            try:
+                with sbx.Sandbox(src, spec) as sb:
+                    for e in items:
+                        try:
+                            out[e["id"]] = refire(sb, e["plan"], e.get("sink_kind", ""), e.get("variants") or [])
+                        except Exception as ex:  # one exploit's probe failure does not lose the rest
+                            out[e["id"]] = {"works": None, "error": f"{type(ex).__name__}: {ex}"}
+            except Exception as ex:  # build or startup failure: every exploit in this folder is inconclusive
+                why = f"{type(ex).__name__}: {ex}"
+                for e in items:
+                    out.setdefault(e["id"], {"works": None, "error": why})
+
+
+# ---------------------------------------------------------------------------------------------
+# the lane
+
+class Guard:
+    def __init__(self, store: db.Store, app: GitHubApp, runner, *, site_url: str = SITE_URL,
+                 timeout_s: int | None = None, emit=lambda *a, **k: None):
+        self.store, self.app, self.runner = store, app, runner
+        self.site_url = site_url
+        self.timeout_s = timeout_s if timeout_s is not None else int(os.environ.get("RUN_TIMEOUT_S", "1200"))
+        self.emit = emit
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    # lifecycle -------------------------------------------------------------------------------
+    def start(self) -> None:
+        """Finish checks a previous process left behind, then start the lane thread."""
+        for row in self.store.interrupted():
+            self._finish_neutral(row, "The worker restarted while this check was running. Press Re-run to check again.")
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="guard-lane")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(timeout=15)
+            self._wake.clear()
+            while not self._stop.is_set():
+                row = self.store.next_queued()
+                if not row:
+                    break
+                claimed = self.store.claim(row["id"])
+                if not claimed:
+                    continue
+                try:
+                    self.run_check(claimed)
+                except Exception as e:  # never leave a check in progress
+                    self.emit("guard", check=claimed["id"], error=f"{type(e).__name__}: {e}")
+                    self._finish_neutral(claimed, f"The check could not finish: {type(e).__name__}: {e}")
+
+    # one check -------------------------------------------------------------------------------
+    def run_check(self, check: dict) -> dict:
+        repo_row = self.store.repo(check["repo"])
+        if not repo_row:
+            return self._finish(check, "neutral", "No guarded exploits yet",
+                                "The App is no longer installed on this repository.")
+        install = repo_row["installation_id"]
+        check = dict(check, installation_id=install)
+        exploits = self.store.guarded(check["repo"])
+        if not exploits:
+            return self._finish(check, "neutral", "No guarded exploits yet",
+                                "Run proofpatch on this repository first; every exploit it proves is guarded automatically.")
+        cached: dict[int, dict] = {}
+        for e in exploits:
+            r = self.store.base_result(check["repo"], check["base_sha"], e["id"])
+            if r is not None:
+                cached[e["id"]] = r
+        box: dict = {}
+
+        def work():
+            try:
+                box["base"], box["head"] = self.runner.run(check, exploits, check["base_sha"], cached)
+            except Exception as e:  # noqa: BLE001 — reported as a neutral check, never a pass
+                box["error"] = f"{type(e).__name__}: {e}"
+
+        t = threading.Thread(target=work, daemon=True, name=f"guard-{check['id']}")
+        t.start()
+        t.join(self.timeout_s)
+        if t.is_alive():
+            return self._finish(check, "neutral", "Re-fire timed out",
+                                f"Re-firing did not finish within {self.timeout_s} s. Press Re-run to try again.")
+        if "error" in box:
+            return self._finish(check, "neutral", "Re-fire could not run", box["error"], error=box["error"])
+        base_out, head_out = box.get("base", {}), box.get("head", {})
+        results = []
+        for e in exploits:
+            b, h = base_out.get(e["id"]), head_out.get(e["id"])
+            if e["id"] not in cached and b is not None and b.get("works") is not None:
+                self.store.save_base_result(check["repo"], check["base_sha"], e["id"], b)
+            results.append({"exploit_id": e["id"], "finding_id": e["finding_id"], "route": e["route"],
+                            "method": e["method"], "vuln_type": e["vuln_type"], "source_run_id": e["source_run_id"],
+                            "verdict": verdict(b, h), "base": _brief(b), "head": _brief(h)})
+        verdicts = [r["verdict"] for r in results]
+        concl = conclusion(verdicts)
+        title = title_for(concl, verdicts)
+        summary = summary_markdown(results, check.get("base_ref") or "", check.get("head_ref") or "", self.site_url)
+        self._finish(check, concl, title, summary, results=results)
+        self._comment(check, results, concl)
+        return {"conclusion": concl, "title": title, "results": results}
+
+    def _finish(self, check: dict, concl: str, title: str, summary: str, results: list | None = None,
+                error: str | None = None) -> dict:
+        row = self.store.finish(check["id"], concl, title, summary, results=results, error=error)
+        if check.get("check_run_id"):
+            try:
+                self.app.update_check(check["installation_id"], check["repo"], check["check_run_id"],
+                                      title, summary, status="completed", conclusion=concl)
+            except GitHubError as e:
+                self.emit("guard", check=check["id"], error=f"check update failed: {e}")
+        return row or check
+
+    def _finish_neutral(self, row: dict, reason: str) -> None:
+        repo_row = self.store.repo(row["repo"])
+        check = dict(row, installation_id=repo_row["installation_id"] if repo_row else None)
+        if not check.get("check_run_id") or not check.get("installation_id"):
+            self.store.finish(row["id"], "neutral", "Re-fire did not finish", reason)
+            return
+        self._finish(check, "neutral", "Re-fire did not finish", reason)
+
+    def _comment(self, check: dict, results: list[dict], concl: str) -> None:
+        """Post on failure; update that comment when the failure clears. Silent on a quiet green PR."""
+        comment_id = check.get("comment_id") or self.store.latest_comment(check["repo"], check["pr_number"])
+        if concl == "failure":
+            body = comment_markdown(results, check.get("base_ref") or "", check.get("head_ref") or "",
+                                    results[0].get("source_run_id", "") if results else "", self.site_url)
+            if comment_id:
+                self.app.update_comment(check["installation_id"], check["repo"], comment_id, body)
+            else:
+                c = self.app.create_comment(check["installation_id"], check["repo"], check["pr_number"], body)
+                self.store.set_comment(check["id"], c["id"])
+                check["comment_id"] = c["id"]
+        elif comment_id:
+            self.app.update_comment(check["installation_id"], check["repo"], comment_id,
+                                    "**proofpatch / re-fire**: this branch no longer brings back a guarded exploit.")
+
+
+def _brief(r: dict | None) -> dict | None:
+    """What is kept of one side's result in the check record (no response bodies)."""
+    if not r:
+        return None
+    return {"works": r.get("works"), "responses": r.get("responses") or [],
+            "variants": [{k: v.get(k) for k in ("name", "found", "conclusive", "blocked")}
+                         for v in r.get("variants") or []],
+            "error": r.get("error")}
+
+
+# ---------------------------------------------------------------------------------------------
+# webhooks
+
+def _pr_context(payload: dict) -> dict | None:
+    pr = payload.get("pull_request") or {}
+    repo = (payload.get("repository") or {}).get("full_name")
+    inst = (payload.get("installation") or {}).get("id")
+    head, base = pr.get("head") or {}, pr.get("base") or {}
+    if not (repo and inst and head.get("sha") and base.get("sha")):
+        return None
+    return {"repo": repo.lower(), "installation_id": inst, "pr_number": pr.get("number"),
+            "head_sha": head["sha"], "base_sha": base["sha"],
+            "head_ref": head.get("ref") or "", "base_ref": base.get("ref") or ""}
+
+
+def handle_event(event: str, payload: dict, store: db.Store, guard: Guard, app: GitHubApp) -> dict:
+    """Apply one verified webhook delivery. Returns a short record of what was done."""
+    action = payload.get("action", "")
+    if event == "installation":
+        inst = payload["installation"]
+        if action == "created":
+            store.ensure_installation(inst["id"], inst.get("account", {}).get("login", ""),
+                                      inst.get("account", {}).get("type", ""))
+            store.add_repos(inst["id"], [r["full_name"] for r in payload.get("repositories") or []])
+            return {"event": event, "action": action, "repos": len(payload.get("repositories") or [])}
+        if action == "deleted":
+            store.remove_installation(inst["id"])
+            return {"event": event, "action": action}
+        return {"event": event, "action": action, "ignored": True}
+    if event == "installation_repositories":
+        inst = payload["installation"]["id"]
+        store.add_repos(inst, [r["full_name"] for r in payload.get("repositories_added") or []])
+        store.remove_repos([r["full_name"] for r in payload.get("repositories_removed") or []])
+        return {"event": event, "action": action}
+    if event == "pull_request":
+        if action not in ("opened", "synchronize", "reopened"):
+            return {"event": event, "action": action, "ignored": True}
+        ctx = _pr_context(payload)
+        if not ctx:
+            return {"event": event, "action": action, "ignored": True}
+        if not store.repo(ctx["repo"]):
+            return {"event": event, "action": action, "ignored": "not installed"}
+        return _queue_check(ctx, store, guard, app, requeue=False)
+    if event == "check_run":
+        run = payload.get("check_run") or {}
+        if action != "rerequested" or run.get("name") != CHECK_NAME:
+            return {"event": event, "action": action, "ignored": True}
+        if str((run.get("app") or {}).get("id", "")) != str(app.app_id):
+            return {"event": event, "action": action, "ignored": "not our check"}
+        repo = (payload.get("repository") or {}).get("full_name", "").lower()
+        inst = (payload.get("installation") or {}).get("id")
+        prs = run.get("pull_requests") or []
+        if not (repo and inst and prs):
+            return {"event": event, "action": action, "ignored": "no pull request on the check"}
+        pr = prs[0]
+        head = run.get("head_sha") or pr.get("head", {}).get("sha")
+        base = pr.get("base", {}).get("sha")
+        if not (head and base):
+            return {"event": event, "action": action, "ignored": True}
+        ctx = {"repo": repo, "installation_id": inst, "pr_number": pr.get("number"), "head_sha": head,
+               "base_sha": base, "head_ref": pr.get("head", {}).get("ref", ""), "base_ref": pr.get("base", {}).get("ref", "")}
+        return _queue_check(ctx, store, guard, app, requeue=True)
+    return {"event": event, "action": action, "ignored": True}
+
+
+def _queue_check(ctx: dict, store: db.Store, guard: Guard, app: GitHubApp, requeue: bool) -> dict:
+    repo, install = ctx["repo"], ctx["installation_id"]
+    # a newer push supersedes queued checks for older heads on the same PR
+    for old in store.cancel_queued(repo, ctx["pr_number"], ctx["head_sha"]):
+        if old.get("check_run_id"):
+            try:
+                app.update_check(install, repo, old["check_run_id"], "Superseded",
+                                 "A newer push to this pull request replaced this check.",
+                                 status="completed", conclusion="neutral")
+            except GitHubError:
+                pass
+    row, queued = store.enqueue_check(repo, ctx["pr_number"], ctx["head_sha"], ctx["base_sha"],
+                                      ctx["base_ref"], ctx["head_ref"], requeue=requeue)
+    if not queued:
+        return {"event": "check", "queued": False, "reason": f"already {row['status']}", "check_id": row["id"]}
+    exploits = store.guarded(repo)
+    if not exploits:
+        store.finish(row["id"], "neutral", "No guarded exploits yet",
+                     "Run proofpatch on this repository first; every exploit it proves is guarded automatically.")
+        check = app.create_check(install, repo, ctx["head_sha"], "No guarded exploits yet",
+                                 "Run proofpatch on this repository first; every exploit it proves is guarded automatically.",
+                                 status="completed", conclusion="neutral")
+        store.set_check_run(row["id"], check["id"])
+        return {"event": "check", "queued": False, "reason": "no guarded exploits", "check_id": row["id"]}
+    why = _over_limit(store, install)
+    if why:
+        store.finish(row["id"], "neutral", "PR Guard limit reached", why)
+        check = app.create_check(install, repo, ctx["head_sha"], "PR Guard limit reached", why,
+                                 status="completed", conclusion="neutral")
+        store.set_check_run(row["id"], check["id"])
+        return {"event": "check", "queued": False, "reason": "limit", "check_id": row["id"]}
+    check = app.create_check(install, repo, ctx["head_sha"], f"Re-firing {len(exploits)} guarded "
+                             f"{_plural(len(exploits), 'exploit')}", "The check finishes when every exploit has "
+                             "been fired at the base branch and at this branch.", status="in_progress")
+    store.set_check_run(row["id"], check["id"])
+    guard.wake()
+    return {"event": "check", "queued": True, "check_id": row["id"], "check_run_id": check["id"]}
+
+
+def _over_limit(store: db.Store, installation_id: int) -> str | None:
+    now = db.utcnow()
+    hour = store.checks_since(now - timedelta(hours=1), installation_id)
+    if hour >= GUARD_CHECKS_PER_HOUR:
+        return f"This installation has reached its limit of {GUARD_CHECKS_PER_HOUR} PR Guard checks an hour; try again later."
+    day = store.checks_since(now - timedelta(days=1))
+    if day >= GUARD_CHECKS_PER_DAY:
+        return f"PR Guard has reached its daily limit of {GUARD_CHECKS_PER_DAY} checks; try again tomorrow."
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# auto-guard: a proven exploit on a repo with the App installed is guarded as the run finishes
+
+GITHUB_SOURCE = re.compile(r"^https?://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:/tree/[\w.-]+(?:/(.*))?)?/?$", re.I)
+
+
+def repo_of(source: str | None) -> str | None:
+    m = GITHUB_SOURCE.match(source or "")
+    return f"{m.group(1)}/{m.group(2)}".lower() if m else None
+
+
+def app_folder_of(source: str | None) -> str:
+    m = GITHUB_SOURCE.match(source or "")
+    return (m.group(3) or "").strip("/") if m else ""
+
+
+def exploit_from_result(result: dict) -> dict | None:
+    """The guarded-exploit fields for a finished run, or None when there is nothing to guard:
+    only a marker proof can be re-fired; a judged proof has no marker."""
+    ex = result.get("exploit") or {}
+    proven = ex.get("proven")
+    if not proven or proven.get("proof") != "marker" or not (proven.get("plan") or {}).get("steps"):
+        return None
+    fid = proven["finding_id"]
+    finding = next((f for f in result.get("findings") or [] if (f.get("path") or {}).get("id") == fid), None)
+    path = (finding or {}).get("path") or {}
+    sink_kind = (path.get("sink") or {}).get("kind") or ""
+    plan = {"steps": proven["plan"]["steps"], "marker": proven["plan"]["marker"]}
+    variants: list[dict] = []
+    patch = ex.get("patch") or {}
+    if patch and not patch.get("skipped"):
+        from .verification import payload_variants
+        hit_steps = next((a["marker_found_in_steps"] for a in reversed(proven.get("attempts") or [])
+                          if a.get("marker_found_in_steps")), None)
+        unsupported = set(patch.get("payload_variants_unsupported") or [])
+        variants = [{"name": v["name"], "steps": v["steps"], "marker": v["marker"]}
+                    for v in payload_variants(plan, sink_kind, hit_steps) if v["name"] not in unsupported]
+    return {"finding_id": fid, "route": path.get("route") or proven.get("route") or "/",
+            "method": (path.get("method") or proven.get("method") or "GET").upper(),
+            "vuln_type": finding.get("vuln_type") if finding else proven.get("vuln_type", ""),
+            "sink_kind": sink_kind, "plan": plan, "variants": variants}
+
+
+def auto_guard(result: dict, run_id: str, store: db.Store) -> bool:
+    """Guard the run's proven exploit when the App is installed on its repo. Returns True if guarded."""
+    repo = repo_of(result.get("source"))
+    if not repo or not store.repo(repo):
+        return False
+    e = exploit_from_result(result)
+    if not e:
+        return False
+    store.guard_exploit(repo, app_folder_of(result.get("source")), run_id, e["finding_id"], e["route"], e["method"],
+                        e["vuln_type"], e["sink_kind"], e["plan"], e["variants"])
+    return True

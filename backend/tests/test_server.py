@@ -141,12 +141,14 @@ def test_pipeline_error_becomes_error_event_and_frees_the_worker(make, tmp_path)
 
 
 def test_health_reports_the_active_run_limits(make, monkeypatch):
-    assert make().get("/health").json()["limits"] == {"runs_per_hour": 5, "full_runs_per_hour": 2, "full_runs_per_day": 30}
+    assert make().get("/health").json()["limits"] == {"runs_per_hour": 5, "full_runs_per_hour": 2, "full_runs_per_day": 30,
+                                                       "guard_checks_per_hour": 6, "guard_checks_per_day": 40}
     monkeypatch.setattr("proofpatch.server.RUNS_PER_HOUR", 10)
     monkeypatch.setattr("proofpatch.server.FULL_RUNS_PER_HOUR", 10)
     monkeypatch.setattr("proofpatch.server.FULL_RUNS_PER_DAY", 100)
     h = make(public=True).get("/health").json()
-    assert h["limits"] == {"runs_per_hour": 10, "full_runs_per_hour": 10, "full_runs_per_day": 100}
+    assert h["limits"] == {"runs_per_hour": 10, "full_runs_per_hour": 10, "full_runs_per_day": 100,
+                           "guard_checks_per_hour": 6, "guard_checks_per_day": 40}
 
 
 def test_full_mode_needs_docker(make, tmp_path):

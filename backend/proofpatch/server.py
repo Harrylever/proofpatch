@@ -32,7 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
-from . import pipeline, remote, targets
+from . import db, github_app, guard as guard_mod, pipeline, remote, targets
 from .config import Settings
 from .dataflow import SCHEMA_VERSION
 from .ir import migrate_result
@@ -202,9 +202,27 @@ def summarize(result: dict) -> dict:
             "unsupported": result.get("unsupported"), "stack": result.get("stack")}
 
 
+def _guard_from_env(runs_dir: Path):
+    """(store, Guard, GitHubApp) when GUARD=1 and every setting is present, else None.
+    A database that cannot be reached leaves PR Guard off; it must never stop the worker."""
+    app_ = github_app.from_env()
+    if app_ is None:
+        return None
+    try:
+        store = db.Store()
+        store.migrate()
+        g = guard_mod.Guard(store, app_, guard_mod.SandboxRunner(app_, runs_dir))
+        g.start()
+        return store, g, app_
+    except Exception as e:  # noqa: BLE001
+        print(f"PR Guard is off: {type(e).__name__}: {e}")
+        return None
+
+
 def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_available=docker_ok,
-               public: bool = PUBLIC, remote_sandbox: bool | None = None) -> FastAPI:
+               public: bool = PUBLIC, remote_sandbox: bool | None = None, guard_setup=_guard_from_env) -> FastAPI:
     st = State(settings or Settings.load())
+    st.guard = guard_setup(st.settings.runs_dir) if guard_setup else None
     # Public worker + REMOTE_SANDBOX=1: any public repo is proven on a throwaway Railway sandbox
     remote_on = public and (remote.enabled() if remote_sandbox is None else remote_sandbox)
     if remote_on and remote_sandbox is None:  # destroy sandboxes a previous worker process left behind
@@ -246,7 +264,13 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         try:
             result = audit(src, st.settings, code=req.code, mode=req.mode, exploit=True, patch=True,
                            run_dir=run.dir, emit=emit, **extra)
-            run.emit("done", run_id=run.id, **summarize(result))
+            guarded = False
+            if st.guard:
+                try:  # a repo with the App installed: the proven exploit is guarded for PR checks
+                    guarded = guard_mod.auto_guard(result, run.id, st.guard[0])
+                except Exception as e:  # noqa: BLE001 — guarding is extra; the run itself already succeeded
+                    print(f"auto-guard failed for run {run.id}: {type(e).__name__}: {e}")
+            run.emit("done", run_id=run.id, guarded=guarded, **summarize(result))
         except Exception as e:  # reported to the page; the run folder keeps whatever was written
             run.emit("error", run_id=run.id, message=f"{type(e).__name__}: {str(e)[:300]}")
         finally:
@@ -264,8 +288,11 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         full = [{"label": t.label, "url": t.urls[0]} for t in prepared()] if public and box else None
         return {"ok": True, "public": public, "sandbox": (box and (not public or bool(full))) or remote_on,
                 "full_sources": full, "remote_sandbox": remote_on, "busy": st.active, "draining": _draining(),
+                "guard": bool(st.guard),
                 "limits": {"runs_per_hour": RUNS_PER_HOUR, "full_runs_per_hour": FULL_RUNS_PER_HOUR,
-                           "full_runs_per_day": FULL_RUNS_PER_DAY}}
+                           "full_runs_per_day": FULL_RUNS_PER_DAY,
+                           "guard_checks_per_hour": guard_mod.GUARD_CHECKS_PER_HOUR,
+                           "guard_checks_per_day": guard_mod.GUARD_CHECKS_PER_DAY}}
 
     @app.post("/runs", status_code=202)
     def start(req: RunRequest, request: Request) -> dict:
@@ -371,6 +398,39 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             if "agent_prompt" not in result["report"]:  # runs saved before fix prompts existed
                 result["report"]["agent_prompt"] = saved_agent_prompt(result)
         return {"run_id": run_id, "summary": summarize(result), "result": result, "report_markdown": report}
+
+    @app.post("/github/webhook")
+    async def github_webhook(request: Request) -> dict:
+        """GitHub App webhooks (pull_request, check_run, installation*). The signature is checked
+        against the raw body before anything is parsed. The answer is quick: the check itself runs
+        later on the guard lane."""
+        from starlette.concurrency import run_in_threadpool
+        if not st.guard:
+            raise HTTPException(503, "PR Guard is not configured on this worker")
+        body = await request.body()
+        secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "")
+        if not github_app.verify_signature(secret, body, request.headers.get("x-hub-signature-256")):
+            raise HTTPException(401, "bad webhook signature")
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            raise HTTPException(400, "body is not JSON") from None
+        store, g, app_ = st.guard
+        event = request.headers.get("x-github-event", "")
+        return await run_in_threadpool(guard_mod.handle_event, event, payload, store, g, app_)
+
+    @app.get("/guard/status")
+    def guard_status(repo: str = "") -> dict:
+        """What the run page shows on its Guard card: is the App installed on this repo, and how
+        many exploits are guarded. Works without a database (configured: false)."""
+        slug = os.environ.get("GITHUB_APP_SLUG", "proofpatch-guard")
+        out = {"configured": bool(st.guard), "repo": repo, "installed": False, "guarded": 0,
+               "install_url": f"https://github.com/apps/{slug}/installations/new"}
+        if st.guard and repo:
+            store = st.guard[0]
+            out["installed"] = bool(store.repo(repo))
+            out["guarded"] = len(store.guarded(repo)) if out["installed"] else 0
+        return out
 
     @app.get("/runs")
     def list_runs(limit: int = 50) -> list[dict]:

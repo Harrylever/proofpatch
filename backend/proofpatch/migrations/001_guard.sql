@@ -1,0 +1,69 @@
+-- PR Guard state (docs/superpowers/specs/2026-12-21-pr-guard-design.md).
+
+CREATE TABLE installations (
+    installation_id bigint PRIMARY KEY,
+    account_login   text NOT NULL,
+    account_type    text NOT NULL DEFAULT '',
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    removed_at      timestamptz
+);
+
+-- One row per repository the App is installed on (lower-case owner/name).
+CREATE TABLE repos (
+    repo            text PRIMARY KEY,
+    installation_id bigint NOT NULL REFERENCES installations(installation_id),
+    added_at        timestamptz NOT NULL DEFAULT now(),
+    removed_at      timestamptz
+);
+
+-- Every exploit proven by a marker on a repo with the App installed. The plan is the saved
+-- requests + marker; variants are the payload variants that worked on the original app.
+CREATE TABLE guarded_exploits (
+    id            bigserial PRIMARY KEY,
+    repo          text NOT NULL REFERENCES repos(repo),
+    app_folder    text NOT NULL DEFAULT '',
+    source_run_id text NOT NULL,
+    finding_id    text NOT NULL,
+    route         text NOT NULL,
+    method        text NOT NULL,
+    vuln_type     text NOT NULL DEFAULT '',
+    sink_kind     text NOT NULL DEFAULT '',
+    plan          jsonb NOT NULL,
+    variants      jsonb NOT NULL DEFAULT '[]',
+    active        boolean NOT NULL DEFAULT true,
+    guarded_at    timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (repo, finding_id)
+);
+
+-- One check per (repo, head commit, base commit).
+CREATE TABLE checks (
+    id           bigserial PRIMARY KEY,
+    repo         text NOT NULL,
+    pr_number    integer NOT NULL,
+    head_sha     text NOT NULL,
+    base_sha     text NOT NULL,
+    base_ref     text NOT NULL DEFAULT '',
+    head_ref     text NOT NULL DEFAULT '',
+    check_run_id bigint,
+    comment_id   bigint,
+    status       text NOT NULL DEFAULT 'queued',   -- queued | running | done | cancelled
+    conclusion   text,                             -- success | neutral | failure
+    title        text,
+    summary      text,
+    results      jsonb,
+    error        text,
+    queued_at    timestamptz NOT NULL DEFAULT now(),
+    started_at   timestamptz,
+    finished_at  timestamptz,
+    UNIQUE (repo, head_sha, base_sha)
+);
+
+-- Base-side results are reused by every PR that targets the same base commit.
+CREATE TABLE base_results (
+    repo       text NOT NULL,
+    base_sha   text NOT NULL,
+    exploit_id bigint NOT NULL REFERENCES guarded_exploits(id) ON DELETE CASCADE,
+    result     jsonb NOT NULL,
+    checked_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (repo, base_sha, exploit_id)
+);

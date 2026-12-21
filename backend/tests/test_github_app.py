@@ -1,0 +1,80 @@
+"""The GitHub App client: webhook signatures, the App JWT, installation tokens and API calls."""
+import hashlib
+import hmac
+import json
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from proofpatch.github_app import CHECK_NAME, GitHubApp, GitHubError, verify_signature
+
+
+@pytest.fixture(scope="module")
+def key():
+    k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                           serialization.NoEncryption()).decode()
+
+
+def sign(secret, body):
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def test_signature_accepts_the_right_secret_and_rejects_the_rest():
+    body = b'{"zen":"Keep it logically awesome."}'
+    assert verify_signature("s3cret", body, sign("s3cret", body))
+    assert not verify_signature("s3cret", body, sign("other", body))
+    assert not verify_signature("s3cret", body + b" ", sign("s3cret", body))  # body changed after signing
+    assert not verify_signature("s3cret", body, None)
+    assert not verify_signature("s3cret", body, "sha1=abc")
+    assert not verify_signature("", body, sign("", body))  # no configured secret never verifies
+
+
+def test_app_jwt_is_signed_by_the_private_key_with_short_life(key):
+    app = GitHubApp(6327833, key)
+    tok = app.app_jwt(now=1_700_000_000)
+    claims = jwt.decode(tok, options={"verify_signature": False})
+    assert claims["iss"] == "6327833"
+    assert claims["iat"] <= 1_700_000_000 and claims["exp"] <= 1_700_000_600
+    pub = serialization.load_pem_private_key(key.encode(), password=None).public_key()
+    assert jwt.decode(tok, pub, algorithms=["RS256"], options={"verify_exp": False})["iss"] == "6327833"
+
+
+def test_installation_token_is_fetched_once_and_reused(key):
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        assert req.headers["authorization"].startswith("Bearer ")
+        return httpx.Response(201, json={"token": "ghs_abc", "expires_at": "2099-01-01T00:00:00Z"})
+
+    app = GitHubApp(6327833, key, transport=httpx.MockTransport(handler))
+    assert app.installation_token(42) == "ghs_abc"
+    assert app.installation_token(42) == "ghs_abc"
+    assert len(calls) == 1 and calls[0].url.path == "/app/installations/42/access_tokens"
+
+
+def test_create_check_sends_the_check_name_and_output(key):
+    seen = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["method"], seen["path"], seen["body"] = req.method, req.url.path, json.loads(req.content)
+        return httpx.Response(201, json={"id": 99})
+
+    app = GitHubApp(6327833, key, transport=httpx.MockTransport(handler))
+    app._tokens[7] = ("tok", 9e12)  # noqa: SLF001
+    out = app.create_check(7, "acme/demo", "abc123", "Re-firing 1 guarded exploit", "…")
+    assert out["id"] == 99
+    assert seen["method"] == "POST" and seen["path"] == "/repos/acme/demo/check-runs"
+    assert seen["body"]["name"] == CHECK_NAME and seen["body"]["status"] == "in_progress"
+    assert seen["body"]["head_sha"] == "abc123"
+
+
+def test_api_errors_raise_github_error(key):
+    app = GitHubApp(6327833, key, transport=httpx.MockTransport(lambda r: httpx.Response(403, text="nope")))
+    app._tokens[7] = ("tok", 9e12)  # noqa: SLF001
+    with pytest.raises(GitHubError):
+        app.create_comment(7, "acme/demo", 1, "hi")
