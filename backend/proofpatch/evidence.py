@@ -135,7 +135,8 @@ def suite_finding_state(finding: dict, patch: dict | None = None) -> str:
 
     `candidate` / `strong_candidate` stay candidates. A `confirmed` finding without a patch stays
     `confirmed`; with a patch it walks the same chain as a proven path: `fix_attempted`,
-    `exploit_blocked`, `regression_passed`, `fix_verified` (or `inconclusive` when the patch fails).
+    `exploit_blocked`, `regression_passed` (normal use passed), `fix_verified` (normal use and root cause
+    verified); `inconclusive` when the patch fails.
     Path findings keep using `finding_state`; this never reads a model verdict.
     """
     ev = finding.get("evidence_state")
@@ -150,11 +151,11 @@ def suite_finding_state(finding: dict, patch: dict | None = None) -> str:
     if not patch.get("fixed"):
         return advance(state, "patch_failed")
     state = advance(state, "original_payload_blocked")
-    # a verified root cause implies the regression step was run (the chain has no direct edge)
-    if (patch.get("regression") or {}).get("normal_use_passed") or patch.get("root_cause_verified"):
+    # each step needs its own evidence: normal use for regression_passed, then the root cause
+    if (patch.get("regression") or {}).get("normal_use_passed"):
         state = advance(state, "regression_passed")
-    if patch.get("root_cause_verified"):
-        state = advance(state, "root_cause_verified")
+        if patch.get("root_cause_verified"):
+            state = advance(state, "root_cause_verified")
     return state
 
 
