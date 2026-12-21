@@ -17,6 +17,7 @@ STATES = (
     "strong_candidate",
     "attempted",
     "proven",
+    "confirmed",
     "inconclusive",
     "fix_attempted",
     "exploit_blocked",
@@ -28,6 +29,7 @@ EVENTS = (
     "triage_strong",
     "attempt",
     "marker_observed",
+    "oracle_confirmed",
     "judged_only",
     "failed",
     "patch_attempt",
@@ -40,8 +42,15 @@ EVENTS = (
 TRANSITIONS = {
     "candidate": {"triage_strong": "strong_candidate", "attempt": "attempted"},
     "strong_candidate": {"attempt": "attempted"},
-    "attempted": {"marker_observed": "proven", "judged_only": "inconclusive", "failed": "inconclusive"},
+    "attempted": {
+        "marker_observed": "proven",
+        "oracle_confirmed": "confirmed",
+        "judged_only": "inconclusive",
+        "failed": "inconclusive",
+    },
     "proven": {"patch_attempt": "fix_attempted"},
+    # deterministic non-exploit observation (e.g. an advisory match): same patch chain as `proven`
+    "confirmed": {"patch_attempt": "fix_attempted"},
     "inconclusive": {"attempt": "attempted"},
     "fix_attempted": {
         "original_payload_blocked": "exploit_blocked",
@@ -118,6 +127,34 @@ def finding_state(path: dict, tried: dict | None = None, proven: bool = False,
         return advance(state, "judged_only") if state == "attempted" else "inconclusive"
     if tried is not None and not tried.get("confirmed"):
         return advance(state, "failed") if state == "attempted" else "inconclusive"
+    return state
+
+
+def suite_finding_state(finding: dict, patch: dict | None = None) -> str:
+    """Evidence state of a suite finding (deterministic oracle, no exploit demonstration).
+
+    `candidate` / `strong_candidate` stay candidates. A `confirmed` finding without a patch stays
+    `confirmed`; with a patch it walks the same chain as a proven path: `fix_attempted`,
+    `exploit_blocked`, `regression_passed`, `fix_verified` (or `inconclusive` when the patch fails).
+    Path findings keep using `finding_state`; this never reads a model verdict.
+    """
+    ev = finding.get("evidence_state")
+    if ev in {"candidate", "strong_candidate"}:
+        return "candidate"
+    if ev != "confirmed":
+        raise ValueError(f"suite finding evidence_state must be confirmed or candidate, got {ev!r}")
+    state = "confirmed"
+    if not patch or patch.get("skipped"):
+        return state
+    state = advance(state, "patch_attempt")
+    if not patch.get("fixed"):
+        return advance(state, "patch_failed")
+    state = advance(state, "original_payload_blocked")
+    # a verified root cause implies the regression step was run (the chain has no direct edge)
+    if (patch.get("regression") or {}).get("normal_use_passed") or patch.get("root_cause_verified"):
+        state = advance(state, "regression_passed")
+    if patch.get("root_cause_verified"):
+        state = advance(state, "root_cause_verified")
     return state
 
 
