@@ -234,7 +234,12 @@ they are listed so they can be overruled while reading:
    (`fix_lines`). An unrelated route in the same file does not count (for example
    two SQL flaws in one Nest controller). Matching is one-to-one like
    `benchmarks.score_case`'s bipartite matching: one path cannot satisfy two
-   distinct flaws. A route-string difference shows up as a separate mapper
+   distinct flaws. Exception for grouped findings: the mapper's `group_paths`
+   combines several calls in one handler into one finding that retains their
+   line numbers, so for the `flagged` tier the matching is against the
+   attributable call sites inside the group (one grouped finding can flag
+   several labelled calls in the same handler); `proven` and `fixed` credit stays
+   tied to the call actually verified. A route-string difference shows up as a separate mapper
    route-resolution signal in the report rather than as a hidden recall failure.
    The labeller still writes the route from the fix diff, never from proofpatch.
 2. **`fixed` tier.** `fixed` means `patch.fixed` — the original exploit is blocked
