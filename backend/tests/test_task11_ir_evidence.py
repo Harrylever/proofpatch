@@ -142,7 +142,7 @@ def test_migrate_result_upgrades_old_runs_without_mutating_or_breaking_keys():
     snapshot = json.dumps(old, sort_keys=True)
     m = migrate_result(old)
     assert json.dumps(old, sort_keys=True) == snapshot  # input untouched
-    assert m["schema_version"] == SCHEMA_VERSION == "1.2"
+    assert m["schema_version"] == SCHEMA_VERSION == "1.3"
     assert m["findings"][0]["path"]["fingerprint"]
     assert m["findings"][0]["evidence_state"] in {"candidate", "strong_candidate"}
     assert m["ir"]["finding_candidates"][0]["fingerprint"] == m["findings"][0]["path"]["fingerprint"]
@@ -155,7 +155,7 @@ def test_saved_gallery_runs_migrate_and_replay():
     for d in runs:
         old = json.loads((d / "result.json").read_text())
         m = migrate_result(old)
-        assert m["schema_version"] == "1.2" and m["ir"]["finding_candidates"]
+        assert m["schema_version"] == "1.3" and m["ir"]["finding_candidates"]
         assert all(f["fingerprint"] for f in m["findings"])
         from proofpatch.server import summarize
         assert summarize(old)["source"] == old["source"]
@@ -165,7 +165,7 @@ def test_pipeline_result_carries_ir_fingerprints_and_evidence_states(tmp_path):
     reply = '{"exploitable": false, "exploitable": true, "vuln_type": "SQL injection", "score": 9, "reason": "concat"}'
     res = pipeline.audit(str(TARGET), settings(tmp_path), nexus=fake_nexus(tmp_path, reply),
                          run_dir=tmp_path / "run", exploit=False)
-    assert res["schema_version"] == "1.2"
+    assert res["schema_version"] == "1.3"
     assert res["ir"]["routes"] and res["ir"]["sinks"] and res["ir"]["finding_candidates"]
     f = res["findings"][0]
     assert f["fingerprint"] == f["path"]["fingerprint"] == res["ir"]["finding_candidates"][0]["fingerprint"]
