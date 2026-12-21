@@ -153,3 +153,13 @@ def test_find_lockfiles_skips_node_modules_and_one_level(tmp_path):
     found = {p.relative_to(tmp_path).as_posix() for p in find_lockfiles(tmp_path)}
     assert found == {"package-lock.json", "apps/web/package-lock.json",
                      "services/api/requirements.txt", "requirements/dev.txt"}
+
+
+def test_requirements_pathological_line_is_fast(tmp_path):
+    import time
+    (tmp_path / "requirements.txt").write_text(
+        "a" + " " * 20000 + "x\n" + "b[x]" + " " * 20000 + "x\nok==1.0.0\n")
+    t = time.perf_counter()
+    parsed = parse_lockfile(tmp_path / "requirements.txt", tmp_path)
+    assert time.perf_counter() - t < 1.0
+    assert [(p.name, p.version) for p in parsed.packages] == [("ok", "1.0.0")]

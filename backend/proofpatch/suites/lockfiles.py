@@ -213,13 +213,13 @@ def _pnpm_ver(v: str) -> str:
 
 
 # ---------------------------------------------------------------- python
-_REQ = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([A-Za-z0-9][A-Za-z0-9._+!-]*)")
+_REQ = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\]\s*)?==\s*([A-Za-z0-9][A-Za-z0-9._+!-]*)")
 
 
 def _parse_requirements(text: str, acc: _Acc) -> None:
     for raw in text.splitlines():
         line = raw.split(" #", 1)[0].strip()
-        if not line or line.startswith(("#", "-")):
+        if not line or len(line) > 1000 or line.startswith(("#", "-")):
             continue
         m = _REQ.match(line)
         if not m:
