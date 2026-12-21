@@ -116,7 +116,7 @@ export function HeroLoop() {
     <div ref={ref} className="bg-muted/60 p-2 shadow-card select-none sm:p-6 lg:p-10">
       <p className="sr-only">
         A replay of a real proofpatch run on the Express demo app: it maps POST /login, Fireworks Nexus Auto
-        (which picks the fastest model for each step) ranks the SQL injection, writes an exploit that leaks the admin user with HTTP 200, patches the query, and the same
+        (which picks a model for each step) ranks the SQL injection, writes an exploit that leaks the admin user with HTTP 200, patches the query, and the same
         request then gets HTTP 401. Four model calls, US$0.0075 in model spend.
       </p>
 
@@ -188,7 +188,7 @@ export function HeroLoop() {
             <div className="border-b border-border px-5 py-3">
               <div className="text-[11px] font-semibold uppercase tracking-[0.1em]">Model calls</div>
               <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                routed by Fireworks Nexus Auto, which picks the fastest model for each call
+                routed by Fireworks Nexus Auto, which picks a model for each call
               </div>
             </div>
             <ol className="m-0 min-h-[236px] flex-1 list-none p-0">
