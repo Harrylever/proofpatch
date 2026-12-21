@@ -1,0 +1,32 @@
+"""Benchmark scoring of dep_cve flaws against suite_findings (advisory match, never a marker proof)."""
+from proofpatch.benchmarks import NODEGOAT, score
+
+BENCH = {"name": "T", "source": "s", "out_of_scope": [],
+         "in_scope": [{"id": "vuln-deps", "title": "Using components with known vulnerabilities",
+                       "route": None, "kind": "dep_cve", "packages": ["ejs", "marked"]}]}
+
+
+def _adv(package, state="confirmed", type_="package-advisory"):
+    return {"type": type_, "family": "dep_cve", "evidence_state": state,
+            "subject": {"package": package, "version": "1.0.0", "ecosystem": "npm",
+                        "advisories": ["GHSA-x"], "fixed": ["2.0.0"], "lockfile": "package-lock.json"}}
+
+
+def test_confirmed_advisory_for_listed_package_is_proven_but_not_by_marker():
+    s = score({"findings": [], "suite_findings": [_adv("ejs")]}, BENCH)
+    assert s["in_scope"][0]["status"] == "confirmed (advisory match)"
+    assert (s["proven"], s["found"], s["total"], s["proven_by_marker"], s["proven_judged"]) == (1, 1, 1, 0, 0)
+    assert "1 of 1" in s["summary"] and "proven" in s["summary"]
+
+
+def test_missing_unlisted_or_unconfirmed_advisory_is_missed():
+    for sf in ([], [_adv("lodash")], [_adv("ejs", state="proven")], [_adv("ejs", type_="other")]):
+        s = score({"findings": [], "suite_findings": sf}, BENCH)
+        assert s["in_scope"][0]["status"] == "missed" and s["proven"] == 0
+    assert score({"findings": []}, BENCH)["in_scope"][0]["status"] == "missed"
+
+
+def test_nodegoat_has_dep_flaw_in_scope_with_packages():
+    flaw = next(f for f in NODEGOAT["in_scope"] if f["id"] == "vuln-deps")
+    assert flaw["kind"] == "dep_cve" and flaw["route"] is None and flaw["packages"]
+    assert all(f["title"] != "Using components with known vulnerabilities" for f in NODEGOAT["out_of_scope"])

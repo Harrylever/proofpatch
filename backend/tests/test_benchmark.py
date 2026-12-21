@@ -42,10 +42,10 @@ def test_nodegoat_score_counts_in_scope_flaws_and_lists_the_rest():
     assert s["benchmark"] == "OWASP NodeGoat"
     by = {f["id"]: f["status"] for f in s["in_scope"]}
     assert by == {"ssji-contributions": "proven (marker)", "nosql-allocations": "found, not proven",
-                  "ssrf-research": "missed", "redirect-learn": "missed"}
-    assert (s["proven"], s["found"], s["total"]) == (1, 2, 4)
+                  "ssrf-research": "missed", "redirect-learn": "missed", "vuln-deps": "missed"}
+    assert (s["proven"], s["found"], s["total"]) == (1, 2, 5)
     assert len(s["out_of_scope"]) >= 8 and all("reason" in f for f in s["out_of_scope"])
-    assert "1 of 4" in s["summary"]
+    assert "1 of 5" in s["summary"]
     json.dumps(s)  # stored in result.json
 
 
@@ -57,7 +57,7 @@ def test_judged_proofs_are_labelled_apart_from_marker_proofs():
     s = score(result)
     assert {f["id"]: f["status"] for f in s["in_scope"]} == {
         "ssji-contributions": "proven (marker)", "nosql-allocations": "proven (judged)",
-        "ssrf-research": "missed", "redirect-learn": "missed"}
+        "ssrf-research": "missed", "redirect-learn": "missed", "vuln-deps": "missed"}
     assert s["proven"] == 2 and "1 by marker, 1 judged" in s["summary"]
 
 
@@ -104,7 +104,7 @@ def test_benchmark_goes_into_the_report_and_the_gallery_summary():
     md = _benchmark_markdown(bm)
     assert "## Benchmark: OWASP NodeGoat" in md and "| Server-side JavaScript injection (eval) |" in md
     res = {"source": "s", "files": 1, "findings": [], "exploit": {}, "benchmark": bm}
-    assert summarize(res)["benchmark"].startswith("1 of 4 in-scope")
+    assert summarize(res)["benchmark"].startswith("1 of 5 in-scope")
 
 
 def test_ssrf_and_open_redirect_are_scored_in_scope_for_nodegoat():

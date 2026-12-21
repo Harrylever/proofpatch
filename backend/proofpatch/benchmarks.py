@@ -19,6 +19,23 @@ NODEGOAT = {
          "route": "GET /research", "kind": "ssrf"},
         {"id": "redirect-learn", "title": "Open redirect (res.redirect to a query URL)",
          "route": "GET /learn", "kind": "open_redirect"},
+        # packages OSV lists advisories for in NodeGoat's lockfile (scripts/refresh_advisories.py, 2026-12-21)
+        {"id": "vuln-deps", "title": "Using components with known vulnerabilities",
+         "route": None, "kind": "dep_cve", "packages": [
+            "adm-zip", "ajv", "ansi-regex", "async", "babel-traverse", "bl", "body-parser",
+            "brace-expansion", "braces", "bson", "chownr", "cookie", "cross-spawn", "debug",
+            "decode-uri-component", "diff", "dot-prop", "es5-ext", "express", "extend",
+            "extract-zip", "form-data", "fsevents", "fstream", "getobject", "glob", "got", "growl",
+            "grunt", "handlebars", "hawk", "helmet-csp", "hoek", "hosted-git-info", "i", "ini",
+            "is-my-json-valid", "js-yaml", "json-schema", "jsonpointer", "kind-of", "lodash",
+            "marked", "micromatch", "mime", "minimatch", "minimist", "mixin-deep", "moment",
+            "mongodb", "ms", "nconf", "npm", "npm-user-validate", "on-headers", "path-parse",
+            "path-to-regexp", "proxy-addr", "qs", "randomatic", "request", "semver", "send",
+            "serve-static", "set-value", "shelljs", "sshpk", "stringstream", "swig", "tar", "tmp",
+            "tough-cookie", "trim-newlines", "tunnel-agent", "uglify-js", "undefsafe", "underscore",
+            "uuid", "websocket-driver", "websocket-extensions", "ws", "xml2js", "y18n",
+            "yargs-parser"
+         ]},
     ],
     "out_of_scope": [
         {"title": "Log injection on login", "reason": "a log write is not a risky call proofpatch maps"},
@@ -34,7 +51,6 @@ NODEGOAT = {
          "reason": "session and password handling are not mapped"},
         {"title": "Sensitive data exposure (plain-text SSN, no TLS)", "reason": "a storage/transport flaw"},
         {"title": "Security misconfiguration (missing headers)", "reason": "a configuration flaw"},
-        {"title": "Using components with known vulnerabilities", "reason": "a dependency flaw, not code paths"},
         {"title": "Regular-expression denial of service on /profile", "reason": "ReDoS is not mapped"},
     ],
 }
@@ -201,7 +217,15 @@ def score(result: dict, benchmark: dict = NODEGOAT) -> dict:
     # a marker proof is deterministic; a judged proof is the model reading the evidence: label them apart
     proof_of = {t.get("finding_id"): t.get("proof") for t in ex.get("tried") or [] if t.get("confirmed")}
     in_scope = []
+    advisories = [f for f in result.get("suite_findings") or []
+                  if f.get("type") == "package-advisory" and f.get("evidence_state") == "confirmed"]
     for flaw in benchmark["in_scope"]:
+        if flaw["kind"] == "dep_cve":
+            # a dependency flaw is confirmed by a deterministic OSV advisory match, never a sandbox proof
+            wanted = set(flaw.get("packages") or [])
+            hit = any((f.get("subject") or {}).get("package") in wanted for f in advisories)
+            in_scope.append({**flaw, "status": "confirmed (advisory match)" if hit else "missed"})
+            continue
         matches = [f for f in result.get("findings", [])
                    if f"{f['path']['method']} {f['path']['route']}" == flaw["route"]
                    and f["path"]["sink"]["kind"] == flaw["kind"]]
@@ -215,9 +239,10 @@ def score(result: dict, benchmark: dict = NODEGOAT) -> dict:
         else:
             status = "missed"
         in_scope.append({**flaw, "status": status})
-    proven = sum(f["status"].startswith("proven") for f in in_scope)
+    confirmed = sum(f["status"].startswith("confirmed") for f in in_scope)
+    proven = sum(f["status"].startswith("proven") for f in in_scope) + confirmed
     by_marker = sum(f["status"] == "proven (marker)" for f in in_scope)
-    judged = proven - by_marker
+    judged = proven - confirmed - by_marker
     found = sum(f["status"] != "missed" for f in in_scope)
     total = len(in_scope)
     how = f"{by_marker} by marker, {judged} judged; " if judged else ("by marker; " if by_marker else "")
