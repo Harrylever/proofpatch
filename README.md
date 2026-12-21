@@ -131,7 +131,7 @@ cd backend && uv run uvicorn proofpatch.server:app --port 8000     # binds 127.0
 
 ### PR Guard
 
-Install the [proofpatch-guard](https://github.com/apps/proofpatch-guard) GitHub App on a repository (any account can). From then on every exploit proofpatch proves there by marker is guarded automatically, and each pull request gets a `proofpatch / re-fire` check that fires every guarded exploit at the PR's base branch and at the tree a merge of the PR into that base would produce (so a branch that predates a fix already on the base is not reported as bringing the flaw back; a merge conflict is inconclusive) in a throwaway Railway sandbox:
+Install the [proofpatch-guard](https://github.com/apps/proofpatch-guard) GitHub App on a repository (any account can). From then on every exploit the configured worker proves there by marker is guarded automatically when its run finishes (a run from the command line does not enroll exploits; run the repo again through the worker), and each pull request gets a `proofpatch / re-fire` check that fires every guarded exploit at the PR's base branch and at the tree a merge of the PR into that base would produce (so a branch that predates a fix already on the base is not reported as bringing the flaw back; a merge conflict is inconclusive) in a throwaway Railway sandbox:
 
 - **came back** (blocked on the base, works on the branch): the check fails and a PR comment shows both responses and the run the exploit came from; mark `proofpatch / re-fire` as a required check to block the merge.
 - **fixed by this PR** (works on the base, blocked on the branch): the check passes.

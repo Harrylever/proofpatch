@@ -213,7 +213,7 @@ class Store:
     def set_check_run(self, check_id: int, check_run_id: int) -> None:
         self._run("UPDATE checks SET check_run_id = %s WHERE id = %s", (check_run_id, check_id))
 
-    def mark_published(self, check_id: int, check_run_id: int | None = None, conclusion: str | None = None) -> bool:
+    def mark_published(self, check_id: int, check_run_id: int, conclusion: str) -> bool:
         """The conclusion has reached GitHub's check run. Only the attempt it was sent for is
         acknowledged: a rerequest reuses the row with a new check run, and an older publication
         must not mark the newer attempt as published."""
@@ -223,10 +223,22 @@ class Store:
             (check_id, check_run_id, conclusion))
         return row is not None
 
-    def other_checks_for_head(self, repo: str, head_sha: str, except_id: int) -> list[dict]:
-        """Finished checks for the same head commit on other base commits (refreshed when the base moves)."""
-        return self._all("SELECT * FROM checks WHERE repo = %s AND head_sha = %s AND id <> %s AND status = 'done' "
-                         "AND check_run_id IS NOT NULL ORDER BY id", (repo.lower(), head_sha, except_id))
+    def other_checks_for_head(self, repo: str, head_sha: str, except_id: int, pr_number: int,
+                              base_ref: str) -> list[dict]:
+        """Finished checks for the same head commit on the same PR and base branch, on an older base
+        commit and queued before this one (refreshed when the base moves). Only a check newer than
+        those it replaces supersedes them: an older-base check finishing late never touches a newer one."""
+        return self._all(
+            "SELECT * FROM checks WHERE repo = %s AND head_sha = %s AND id < %s AND status = 'done' "
+            "AND check_run_id IS NOT NULL AND pr_number = %s AND base_ref = %s AND base_sha <> "
+            "(SELECT base_sha FROM checks WHERE id = %s) ORDER BY id",
+            (repo.lower(), head_sha, except_id, pr_number, base_ref, except_id))
+
+    def supersede_check(self, check_id: int, conclusion: str, title: str, summary: str) -> dict | None:
+        """Persist a superseding result on an older check before it is published, so a pending
+        publication retry publishes the refreshed conclusion, not the obsolete saved one."""
+        return self._one("UPDATE checks SET conclusion = %s, title = %s, summary = %s, published = false "
+                         "WHERE id = %s RETURNING *", (conclusion, title, summary, check_id))
 
     def pending_publication(self) -> list[dict]:
         """Finished checks whose conclusion did not reach GitHub yet (a failed PATCH), to retry."""

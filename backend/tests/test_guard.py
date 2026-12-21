@@ -131,17 +131,25 @@ class MemoryStore:
         return sorted((p for p in self.prs.values() if p["repo"] == repo and p["base_ref"] == base_ref
                        and p["is_open"]), key=lambda p: p["number"])
 
-    def other_checks_for_head(self, repo, head_sha, except_id):
+    def other_checks_for_head(self, repo, head_sha, except_id, pr_number, base_ref):
+        me = self.checks.get(except_id, {})
         return [c for c in self.checks.values() if c["repo"] == repo and c["head_sha"] == head_sha
-                and c["id"] != except_id and c["status"] == "done" and c["check_run_id"]]
+                and c["id"] < except_id and c["status"] == "done" and c["check_run_id"]
+                and c["pr_number"] == pr_number and c["base_ref"] == base_ref
+                and c["base_sha"] != me.get("base_sha")]
 
-    def mark_published(self, cid, check_run_id=None, conclusion=None):
+    def supersede_check(self, cid, conclusion, title, summary):
+        c = self.checks.get(cid)
+        if not c:
+            return None
+        c.update(conclusion=conclusion, title=title, summary=summary, published=False)
+        return c
+
+    def mark_published(self, cid, check_run_id, conclusion):
         c = self.checks.get(cid)
         if not c or c["status"] != "done":
             return False
-        if check_run_id is not None and c["check_run_id"] != check_run_id:
-            return False
-        if conclusion is not None and c["conclusion"] != conclusion:
+        if c["check_run_id"] != check_run_id or c["conclusion"] != conclusion:
             return False
         c["published"] = True
         return True
@@ -978,3 +986,72 @@ def test_a_merge_conflict_makes_every_exploit_inconclusive_and_builds_nothing(mo
     assert fired == [] and base_out == {}
     assert "merge conflict" in head_out[1]["error"] and head_out[1]["works"] is None
     assert G.verdict(BLOCKED, head_out[1]) == INCONCLUSIVE
+
+
+def test_an_older_base_check_finishing_late_does_not_supersede_a_newer_one():
+    store, app, g = make()
+    e = seed(store)
+    # newer-base check (id smaller is not guaranteed; here the old-base check is queued first)
+    old, _ = store.enqueue_check("acme/demo", 12, "aaa111", "oldbase", "main", "feat/x")
+    new, _ = store.enqueue_check("acme/demo", 12, "aaa111", "newbase", "main", "feat/x")
+    for row, run_id in ((old, 501), (new, 502)):
+        store.set_check_run(row["id"], run_id)
+        store.mark_queued(row["id"])
+        store.claim(row["id"])
+    # the newer-base check completes first with a failure
+    g.runner.base, g.runner.head = {e["id"]: BLOCKED}, {e["id"]: WORKS}
+    g.run_check(dict(new, check_run_id=502))
+    assert app.updated[-1]["id"] == 502 and app.updated[-1]["conclusion"] == "failure"
+    # the older-base check finishes late as neutral: it must not touch the newer failure
+    g.runner.base, g.runner.head = {e["id"]: WORKS}, {e["id"]: WORKS}
+    g.run_check(dict(old, check_run_id=501))
+    refreshed = [u for u in app.updated if u["id"] == 502]
+    assert all(u["conclusion"] == "failure" for u in refreshed)  # never overwritten by the late neutral
+
+
+def test_a_superseded_check_publishes_the_refreshed_conclusion_on_retry():
+    store, app, g = make()
+    e = seed(store)
+    old, _ = store.enqueue_check("acme/demo", 12, "aaa111", "oldbase", "main", "feat/x")
+    store.set_check_run(old["id"], 501)
+    store.mark_queued(old["id"])
+    store.claim(old["id"])
+    app.fail_update = True  # the old check's neutral result never reached GitHub
+    g.runner.base, g.runner.head = {e["id"]: WORKS}, {e["id"]: WORKS}
+    g.run_check(dict(old, check_run_id=501))
+    assert last(store)["conclusion"] == "neutral" and last(store)["published"] is False
+    app.fail_update = False
+    new, _ = store.enqueue_check("acme/demo", 12, "aaa111", "newbase", "main", "feat/x")
+    store.set_check_run(new["id"], 502)
+    store.mark_queued(new["id"])
+    store.claim(new["id"])
+    g.runner.base, g.runner.head = {e["id"]: BLOCKED}, {e["id"]: WORKS}
+    g.run_check(dict(new, check_run_id=502))
+    # the supersession was persisted: the retry publishes the refreshed failure, not the old neutral
+    assert store.checks[old["id"]]["conclusion"] == "failure" and store.checks[old["id"]]["published"] is True
+    assert any(u["id"] == 501 and u["conclusion"] == "failure" for u in app.updated)
+
+
+def test_reopening_a_pr_requeues_the_check_closing_it_cancelled():
+    store, app, g = make()
+    seed(store)
+    first = G.handle_event("pull_request", pr_event(), store, g, app)
+    G.handle_event("pull_request", pr_event(action="closed"), store, g, app)
+    assert store.checks[first["check_id"]]["status"] == "cancelled"
+    again = G.handle_event("pull_request", pr_event(action="reopened"), store, g, app)
+    assert again["queued"] is True and store.checks[first["check_id"]]["status"] == "queued"
+    # a duplicate delivery while it is queued does not start a second one
+    dup = G.handle_event("pull_request", pr_event(action="reopened"), store, g, app)
+    assert dup["queued"] is False and dup["reason"] == "already queued"
+
+
+def test_merge_trees_keeps_tracked_files_that_match_gitignore(tmp_path):
+    from proofpatch.guard import merge_trees
+    files = {".gitignore": "dist/\n", "app.js": "x\n", "dist/bundle.js": "tracked build output\n"}
+    ancestor = _tree(tmp_path, "ancestor", files)
+    base = _tree(tmp_path, "base", {**files, "app.js": "x\nfix\n"})
+    head = _tree(tmp_path, "head", {**files, "feature.txt": "new\n"})
+    merged = merge_trees(ancestor, base, head, tmp_path / "merge")
+    assert merged is not None
+    assert (merged / "dist" / "bundle.js").read_text() == "tracked build output\n"
+    assert (merged / "feature.txt").read_text() == "new\n"

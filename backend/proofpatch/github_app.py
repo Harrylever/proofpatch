@@ -70,11 +70,12 @@ class GitHubApp:
     def merge_base(self, installation_id: int, repo: str, base_sha: str, head_sha: str,
                    head_repo: str = "", head_ref: str = "") -> str:
         """SHA of the commit base and head share (their merge base), from the compare API. A fork's
-        head is addressed as `owner:branch` on the base repository."""
+        head is addressed as `owner:<head sha>` on the base repository: the recorded commit, never a
+        branch name that can move."""
         if not head_repo or head_repo.lower() == repo.lower():
             head = head_sha
-        else:
-            head = f"{head_repo.split('/')[0]}:{head_ref or head_sha}"
+        else:  # the recorded fork commit, not the branch tip (which can move while the check runs)
+            head = f"{head_repo.split('/')[0]}:{head_sha}"
         r = self._call("GET", f"/repos/{repo}/compare/{base_sha}...{head}", self.installation_token(installation_id))
         sha = (r.json().get("merge_base_commit") or {}).get("sha")
         if not sha:

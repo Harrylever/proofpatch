@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getGuardStatus, type GuardStatus } from "@/lib/api";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { GithubIcon } from "@hugeicons/core-free-icons";
@@ -15,25 +15,69 @@ function repoOf(source: string | null | undefined): string | null {
 
 /**
  * PR Guard on the run page: what happens to proven exploits when a pull request touches the repo.
- * Real state from the worker (/guard/status). Nothing is shown until the worker answers, and
- * nothing at all when PR Guard is not configured there: installing the App cannot switch it on.
+ * Real state from the worker (/guard/status). Nothing is shown when PR Guard is not configured
+ * there (installing the App cannot switch it on). The status is fetched again whenever the page
+ * regains focus, so installing the App in the new tab updates the card on return; a failed request
+ * is retried and offers a manual retry.
  */
 export function GuardCard({ source, proof }: { source: string | null | undefined; proof: "marker" | "judged" }) {
   const repo = repoOf(source);
   const [status, setStatus] = useState<GuardStatus | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  const load = useCallback(() => {
+    if (!repo || proof !== "marker") return;
+    getGuardStatus(repo)
+      .then((s) => {
+        setStatus(s);
+        setFailed(false);
+      })
+      .catch(() => setFailed(true));
+  }, [repo, proof]);
 
   useEffect(() => {
     if (!repo || proof !== "marker") return;
-    let live = true;
-    getGuardStatus(repo)
-      .then((s) => live && setStatus(s))
-      .catch(() => live && setStatus(null));
-    return () => {
-      live = false;
+    load();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
     };
-  }, [repo, proof]);
+    window.addEventListener("focus", load);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [repo, proof, load]);
 
-  if (!repo || proof !== "marker" || !status?.configured) return null;
+  useEffect(() => {
+    if (!failed || status) return; // retry a failed first load every 5 s until the worker answers
+    const id = window.setTimeout(load, 5000);
+    return () => window.clearTimeout(id);
+  }, [failed, status, load]);
+
+  if (!repo || proof !== "marker") return null;
+  if (!status) {
+    if (!failed) return null;
+    return (
+      <section aria-labelledby="guard-title" className="bg-card px-5 py-6 shadow-card sm:px-7">
+        <SectionLabel>PR Guard</SectionLabel>
+        <h2 id="guard-title" className="mt-1 font-heading text-xl font-semibold tracking-[-0.02em]">
+          Could not check PR Guard status
+        </h2>
+        <p className="mt-2 max-w-[62ch] text-[15px] leading-relaxed text-muted-foreground">
+          The worker did not answer. Trying again shortly.
+        </p>
+        <button
+          type="button"
+          onClick={load}
+          className={buttonVariants({ variant: "outline", size: "sm", className: "mt-4" })}
+        >
+          Retry
+        </button>
+      </section>
+    );
+  }
+  if (!status.configured) return null;
 
   return (
     <section aria-labelledby="guard-title" className="bg-card px-5 py-6 shadow-card sm:px-7">

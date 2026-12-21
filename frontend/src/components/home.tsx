@@ -399,11 +399,6 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
               {run.proof && (
                 <ProofBench finding={proven} proof={run.proof} fix={run.fix} patching={patching} patchFailed={patchFailed} bare />
               )}
-              {run.proof && run.finished && (
-                <Reveal>
-                  <GuardCard source={run.source} proof={run.proof.proof === "marker" ? "marker" : "judged"} />
-                </Reveal>
-              )}
               {run.proof && <AttackPath finding={proven} />}
               {run.proposed && (
                 <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />

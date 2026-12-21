@@ -174,5 +174,7 @@ def test_pull_requests_and_same_head_checks(store):
     store.finish(a["id"], "neutral", "t", "s")
     b, _ = store.enqueue_check("acme/demo", 12, "aaa", "base2", "main", "feat/x")
     store.set_check_run(b["id"], 502)
-    assert [r["id"] for r in store.other_checks_for_head("acme/demo", "aaa", b["id"])] == [a["id"]]
+    assert [r["id"] for r in store.other_checks_for_head("acme/demo", "aaa", b["id"], 12, "main")] == [a["id"]]
+    assert store.other_checks_for_head("acme/demo", "aaa", b["id"], 99, "main") == []  # another PR
+    assert store.other_checks_for_head("acme/demo", "aaa", a["id"], 12, "main") == []  # a newer check never supersedes an older one
     assert a["head_repo"] == "fork/demo"

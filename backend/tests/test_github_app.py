@@ -78,3 +78,17 @@ def test_api_errors_raise_github_error(key):
     app._tokens[7] = ("tok", 9e12)  # noqa: SLF001
     with pytest.raises(GitHubError):
         app.create_comment(7, "acme/demo", 1, "hi")
+
+
+def test_merge_base_for_a_fork_uses_the_recorded_commit_not_the_branch(key):
+    seen = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["path"] = req.url.path
+        return httpx.Response(200, json={"merge_base_commit": {"sha": "mb123"}})
+
+    app = GitHubApp(6327833, key, transport=httpx.MockTransport(handler))
+    app._tokens[7] = ("tok", 9e12)  # noqa: SLF001
+    sha = app.merge_base(7, "acme/demo", "base111", "head222", head_repo="someone/demo", head_ref="feat/x")
+    assert sha == "mb123"
+    assert seen["path"] == "/repos/acme/demo/compare/base111...someone:head222"

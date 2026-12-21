@@ -177,7 +177,7 @@ def merge_trees(merge_base_root: Path, base_root: Path, head_root: Path, dest: P
             if p.name != ".git":
                 shutil.rmtree(p) if p.is_dir() else p.unlink()
         shutil.copytree(src, repo, dirs_exist_ok=True)
-        git("add", "-A")
+        git("add", "-A", "-f")  # force: files that match .gitignore were still tracked in the commit
         tree = git("write-tree").stdout.strip()
         args = ["commit-tree", tree, "-m", msg] + (["-p", parent] if parent else [])
         return git(*args).stdout.strip()
@@ -483,14 +483,15 @@ class Guard:
         stands (e.g. a PR re-checked after the base branch was fixed)."""
         if not check.get("installation_id"):
             return
-        for old in self.store.other_checks_for_head(check["repo"], check["head_sha"], check["id"]):
-            try:
-                self.app.update_check(check["installation_id"], check["repo"], old["check_run_id"],
-                                      f"Refreshed: {title}",
-                                      summary + f"\n\nRefreshed after the base branch moved to `{check.get('base_sha', '')[:7]}`.",
-                                      status="completed", conclusion=concl)
-            except GitHubError as e:
-                self.emit("guard", check=old["id"], error=f"refresh of an older check failed: {e}")
+        for old in self.store.other_checks_for_head(check["repo"], check["head_sha"], check["id"],
+                                                    check["pr_number"], check.get("base_ref") or ""):
+            refreshed_title = f"Refreshed: {title}"
+            refreshed_summary = (summary + f"\n\nRefreshed after the base branch moved to "
+                                 f"`{check.get('base_sha', '')[:7]}`.")
+            # persist the refreshed verdict first, so a pending publication retry sends it too
+            row = self.store.supersede_check(old["id"], concl, refreshed_title, refreshed_summary)
+            if row:
+                self._publish(row, check["installation_id"])
 
     def _publish(self, row: dict, installation_id: int | None) -> bool:
         """Send a finished check's saved conclusion to GitHub. On failure the check stays marked
@@ -611,7 +612,9 @@ def handle_event(event: str, payload: dict, store: db.Store, guard: Guard, app: 
             return {"event": event, "action": action, "cancelled": len(dropped)}
         store.upsert_pr(ctx["repo"], ctx["pr_number"], ctx["head_sha"], ctx["head_ref"], ctx["base_ref"],
                         is_open=True, head_repo=ctx["head_repo"])
-        return _queue_check(ctx, store, guard, app, requeue=False)
+        # reopening a PR reclaims the check that closing it cancelled; duplicate deliveries of an
+        # active preparation or execution are left alone by enqueue_check
+        return _queue_check(ctx, store, guard, app, requeue=(action == "reopened"))
     if event == "push":
         return _on_push(payload, store, guard, app)
     if event == "check_run":
@@ -683,7 +686,7 @@ def _queue_check(ctx: dict, store: db.Store, guard: Guard, app: GitHubApp, reque
         store.finish(row["id"], "neutral", title, body)
         check = app.create_check(install, repo, ctx["head_sha"], title, body, status="completed", conclusion="neutral")
         store.set_check_run(row["id"], check["id"])
-        store.mark_published(row["id"])  # it was created completed
+        store.mark_published(row["id"], check["id"], "neutral")  # it was created completed
         return {"event": "check", "queued": False, "reason": reason, "check_id": row["id"]}
 
     exploits = store.guarded(repo)
