@@ -268,7 +268,6 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                       proven && run.fixed ? "text-pass-ink" : "text-quiet",
                     )}
                   >
-                    <Mark color className="size-3.5" />
                     {unsupported
                       ? "Stopped early"
                       : run.mode === "reason"
