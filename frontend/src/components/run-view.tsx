@@ -240,12 +240,24 @@ export function useSpend(runId: string | null, finished = false): RunSummary["sp
  *  for blind SSRF, where the response carries no marker — the sandbox canary's request log. */
 export type MarkerEvidence = "body" | "location" | "canary";
 
-export function markerEvidence(marker: string, r: ProbeResponse | undefined): MarkerEvidence | null {
+export function markerEvidence(
+  marker: string,
+  r: ProbeResponse | undefined,
+  binding?: string | null,
+): MarkerEvidence | null {
   if (!marker || !r) return null;
   const m = marker.toLowerCase();
   // raw text, not visibleText: an XSS marker is an HTML tag that visibleText strips
-  if (String(r.marker_excerpt ?? r.body ?? "").toLowerCase().includes(m)) return "body";
-  if (String(r.location ?? "").toLowerCase().includes(m)) return "location";
+  const inBody = String(r.marker_excerpt ?? r.body ?? "").toLowerCase().includes(m);
+  const inLocation = String(r.location ?? "").toLowerCase().includes(m);
+  // the worker records which oracle confirmed the proof; follow it rather than guessing
+  if (binding === "redirect_location") return "location";
+  if (binding === "unescaped_html") return "body";
+  // reflected SSRF carries the marker in the body; blind SSRF is the canary's log
+  if (binding === "canary") return inBody ? "body" : "canary";
+  // older replays without the binding: read the response the way the worker's marker check does
+  if (inBody) return "body";
+  if (inLocation) return "location";
   return "canary";
 }
 
@@ -273,7 +285,7 @@ export function RunReceipt({
   // only claim a leak when the marker is actually in the response: an open-redirect marker is in
   // the Location header, a blind SSRF proof is confirmed by the sandbox canary, and a judged proof
   // by the model
-  const evidence = proof?.proof === "marker" ? markerEvidence(marker, before) : null;
+  const evidence = proof?.proof === "marker" ? markerEvidence(marker, before, proof.binding) : null;
   const beforeLabel = (() => {
     if (before?.status == null) return "—";
     if (proof?.proof === "marker") {
@@ -289,7 +301,8 @@ export function RunReceipt({
     ["Target", sourceLabel],
     ["Flaw", finding ? `${finding.tags?.cwe.id ?? finding.kind} · ${finding.route}` : "—"],
     ["Before", beforeLabel, before ? "text-fail-ink" : undefined],
-    ["After", after?.status != null ? `HTTP ${after.status} · same bytes` : "not patched", after ? "text-pass-ink" : undefined],
+    // the worker re-fires the same attack and checks the oracle no longer hits; it does not compare bytes
+    ["After", after?.status != null ? `HTTP ${after.status} · attack blocked` : "not patched", after ? "text-pass-ink" : undefined],
     ["Patch", run.fix ? `${file || "source"} +${adds} −${dels}` : "—"],
     ["Spend", spend ? `US$${spend.cost_usd.toFixed(4)} · ${spend.calls} calls` : `${run.models.length} model calls`],
   ];
@@ -388,6 +401,7 @@ export function AlsoTried({
 }) {
   // membership and outcome come from the recorded attempts, not from what was merely ranked
   const attempted = new Set<string>();
+  const verified = new Set<string>();  // reached verification: the probe ran and was judged
   const proven = new Set<string>();  // confirmed by a marker in the response
   const judged = new Set<string>();  // confirmed by the model's judgement only, not deterministic proof
   for (const a of attempts) {
@@ -395,6 +409,7 @@ export function AlsoTried({
     if (a.stage === "exploit" && a.plan && !a.problem) attempted.add(a.finding_id);
     else if (a.stage === "verify") {
       attempted.add(a.finding_id);
+      verified.add(a.finding_id);
       if (a.confirmed && a.proof === "marker") proven.add(a.finding_id);
       else if (a.confirmed && a.proof === "judged") judged.add(a.finding_id);
     }
@@ -406,7 +421,14 @@ export function AlsoTried({
       <h2 className="m-0 text-[15px] font-semibold">Also tried on this run</h2>
       <ul className="m-0 mt-3 list-none p-0 font-mono text-[13px] leading-[2]">
         {rest.slice(0, 8).map((f) => {
-          const state = proven.has(f.id) ? "proven" : judged.has(f.id) ? "model-judged" : "not proven";
+          // an accepted plan with no verify event stopped before a result was recorded (e.g. a timeout)
+          const state = proven.has(f.id)
+            ? "proven"
+            : judged.has(f.id)
+              ? "model-judged"
+              : verified.has(f.id)
+                ? "not proven"
+                : "no result recorded";
           return (
             <li key={f.id} className="flex justify-between gap-4">
               <span className="truncate">{f.route}</span>

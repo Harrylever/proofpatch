@@ -127,7 +127,7 @@ export function ProofBench({
   const normal = fix ? (fix.checkAfter.find((r) => r.marker_excerpt) ?? fix.checkAfter.at(-1)) : undefined;
   const title = finding?.tags?.title ?? finding?.vuln_type ?? "Flaw";
   // where the marker proof found the marker: raw body, Location header, or the sandbox canary (blind SSRF)
-  const evidence = proof.proof === "marker" ? markerEvidence(proof.plan.marker, before) : null;
+  const evidence = proof.proof === "marker" ? markerEvidence(proof.plan.marker, before, proof.binding) : null;
 
   return (
     <section aria-labelledby="proof-title" className="flex flex-col gap-6">

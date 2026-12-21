@@ -34,6 +34,8 @@ export interface Proof {
   findingId: string;
   plan: Plan;
   proof: "marker" | "judged";
+  /** The worker's oracle for a marker proof (canary, redirect_location, unescaped_html, nonce, marker_baseline). */
+  binding?: string | null;
   responses: ProbeResponse[];
   markerSteps: number[];
   judge?: string;
@@ -169,6 +171,7 @@ function reduce(s: RunState, a: Action): RunState {
             findingId: att.finding_id,
             plan: plan.plan,
             proof: att.proof ?? "judged",
+            binding: att.proof_binding ?? null,
             responses: att.responses,
             markerSteps: att.marker_found_in_steps ?? [],
             judge: att.judge?.reason,

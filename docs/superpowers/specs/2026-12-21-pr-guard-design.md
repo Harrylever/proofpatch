@@ -129,9 +129,13 @@ throwaway Railway sandbox (the issue's done-when).
   `/tree/<branch>/<folder>` source URL, stored as the resolved repository-relative path the
   way `ingest.clone` resolves it: resolve the folder against the repo root, reject a path that
   escapes the root — the same containment check ingest applies — and store the resolved path
-  with `/` separators, the empty string for the root. So `app`, `app/`, `app/.`, `./app` and
-  `app/../api` (which resolves to `api`) all collapse to one value; the same normalization
-  runs before every key lookup and the check builds that folder), source run id, finding id,
+  with `/` separators, the empty string for the root. So `app`, `app/`, `app/.` and `./app` all
+  store `app`, `app/../api` and `api` both store `api`, and `.` stores the root; the same
+  normalization runs before every key lookup. The stored value is a repository-relative path,
+  never an absolute path into the source revision: during a check it is resolved against the
+  base tree and the head tree separately, with the same containment check on each, so a folder
+  that was moved or removed on head is not silently replayed from the source revision's
+  directory), source run id, finding id,
   route + method, vuln type, plan
   (`steps`, `marker`, sink kind), variants, active flag, guarded at. Unique on (repo, app
   folder, route + method, sink location) so a second run proving the same flaw updates instead
@@ -174,7 +178,9 @@ throwaway Railway sandbox (the issue's done-when).
      same rule applies to the base tree.
    - One `RemoteDocker` per check: build base (unless every exploit's base verdict is cached)
      and head with the same sandbox rules as a normal run; fire each exploit's steps and saved
-     variants; classify with the patch step's logic.
+     variants; classify with the patch step's logic. Each side builds the exploit's app folder
+     as resolved in that side's own tree; a folder that is missing on a side makes that side
+     inconclusive rather than replaying the source revision's directory.
    - Complete the check with the table above; summary lists each exploit with its verdict,
      route, and base vs head status line (e.g. `main POST /login ← HTTP 401` /
      `feat/x POST /login ← HTTP 200 · marker in body`), plus a replay link to the source run.
