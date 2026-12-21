@@ -4,6 +4,7 @@ import type { Fix, Proof } from "@/lib/useRun";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { SectionLabel } from "./section-label";
+import { markerEvidence } from "@/components/run-view";
 import { TagLinks } from "./tag-links";
 
 /** One request: the method line in grey, the body in ink. */
@@ -107,12 +108,15 @@ export function ProofBench({
   fix,
   patching,
   patchFailed,
+  bare = false,
 }: {
   finding: FindingCard | undefined;
   proof: Proof;
   fix: Fix | null;
   patching: boolean;
   patchFailed: string | null;
+  /** The run page already carries the title, location and tags at the top. */
+  bare?: boolean;
 }) {
   const steps = proof.plan.steps;
   const hitIndex = (proof.markerSteps[0] ?? steps.length) - 1;
@@ -122,9 +126,17 @@ export function ProofBench({
   const after = fix?.exploitAfter[hitIndex];
   const normal = fix ? (fix.checkAfter.find((r) => r.marker_excerpt) ?? fix.checkAfter.at(-1)) : undefined;
   const title = finding?.tags?.title ?? finding?.vuln_type ?? "Flaw";
+  // where the marker proof found the marker: raw body, Location header, or the sandbox canary (blind SSRF)
+  const evidence = proof.proof === "marker" ? markerEvidence(proof.plan.marker, before, proof.binding) : null;
 
   return (
     <section aria-labelledby="proof-title" className="flex flex-col gap-6">
+      {bare ? (
+        // the run page carries the visible title; keep a heading so the section keeps its name
+        <h2 id="proof-title" className="sr-only">
+          {title} on {finding?.route}
+        </h2>
+      ) : (
       <header className="flex flex-col gap-2">
         <SectionLabel>Proof</SectionLabel>
         <h2 id="proof-title" className="font-heading text-[34px] leading-[1.15] font-extrabold tracking-[-0.02em]">
@@ -136,6 +148,7 @@ export function ProofBench({
         </span>
         {finding?.tags && <TagLinks tags={finding.tags} className="mt-1" />}
       </header>
+      )}
 
       <div className="grid overflow-hidden bg-card shadow-popover shadow-panel md:grid-cols-2">
         <div className="flex min-w-0 flex-col">
@@ -154,10 +167,24 @@ export function ProofBench({
             {before && <Response r={before} marker={proof.plan.marker} tone="exploit" />}
             <p className="font-sans text-sm leading-normal text-muted-foreground">
               {proof.proof === "marker" ? (
-                <>
-                  The response contains <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which
-                  is not in the request. It only appears if the payload ran.
-                </>
+                evidence === "canary" ? (
+                  <>
+                    The sandbox canary received the request carrying{" "}
+                    <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which is not in the
+                    request. It only arrives if the payload ran.
+                  </>
+                ) : evidence === "location" ? (
+                  <>
+                    The response&apos;s Location header carries{" "}
+                    <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which is not in the
+                    request. It only appears if the payload ran.
+                  </>
+                ) : (
+                  <>
+                    The response contains <code className="break-all font-mono text-foreground">{proof.plan.marker}</code>, which
+                    is not in the request. It only appears if the payload ran.
+                  </>
+                )
               ) : (
                 <>No marker appeared; a model judged the evidence: {proof.judge}</>
               )}

@@ -1,3 +1,5 @@
+import { ClerkProvider } from "@clerk/nextjs";
+import { shadcn } from "@clerk/ui/themes";
 import type { Metadata, Viewport } from "next"
 import { Geist, IBM_Plex_Mono } from "next/font/google"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -27,8 +29,6 @@ const plexMono = IBM_Plex_Mono({
   weight: ["400", "500"],
 })
 
-// Applies the stored theme before first paint so dark reloads never flash white.
-const THEME_SCRIPT = `(function(){try{var m=localStorage.getItem("proofpatch-theme");if(m!=="light"&&m!=="dark")m="system";var d=m==="dark"||(m==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(d)document.documentElement.classList.add("dark")}catch(e){}})();`
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -73,11 +73,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${geist.variable} ${plexMono.variable} h-full antialiased`}
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON_LD }} />
       </head>
       <body className="min-h-full">
-        <TooltipProvider delay={200}>{children}</TooltipProvider>
+        <ClerkProvider appearance={{ theme: shadcn }}>
+          <TooltipProvider delay={200}>{children}</TooltipProvider>
+        </ClerkProvider>
       </body>
     </html>
   )

@@ -2,32 +2,25 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
 import { ClosingCta } from "@/components/closing";
-import { Cost } from "@/components/cost";
-import { HeroLoop } from "@/components/hero-loop";
-import { Coverage } from "@/components/coverage";
-import { ExampleProof } from "@/components/example-proof";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
+import { Benchmarks, Comparison, LabLive, Platform, Pricing, ProofStrip, SeamBand, SeamHero } from "@/components/landing";
 import { Mark } from "@/components/logo";
-import { CyclingWord } from "@/components/motion/cycling-word";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
+import { AlsoTried, AttackPath, duration, durationLabel, GuardCard, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
 import { SiteFooter } from "@/components/site-footer";
 import { SectionLabel } from "@/components/section-label";
 import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
-import { StepRail } from "@/components/step-rail";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { TracePanel } from "@/components/trace-panel";
 import { TrustNote } from "@/components/trust";
 import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
 import { shortSource } from "@/lib/format";
+import { REPO_URL } from "@/lib/site";
 import { useRun } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { GithubIcon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
 
 const DEMO_URL = "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nest";
@@ -45,7 +38,7 @@ function subscribeUrl(onChange: () => void) {
 const readRunParam = () => new URLSearchParams(window.location.search).get("run");
 const noRunOnServer = () => null;
 
-export function Home() {
+export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
   const runId = useSyncExternalStore(subscribeUrl, readRunParam, noRunOnServer);
   const [health, setHealth] = useState<Health | null>(null);
   const [workerDown, setWorkerDown] = useState(false);
@@ -130,6 +123,9 @@ export function Home() {
   const demoMode: Mode =
     health?.sandbox && (health.public ? demoPrepared || !!health.remote_sandbox : true) ? "full" : "reason";
   const [demoError, setDemoError] = useState<string | null>(null);
+  const [shared, setShared] = useState(false);
+  const spend = useSpend(runId, run.finished);
+  const dur = duration(run);
   const patching = run.steps.patch.status === "start";
   const patchFailed =
     run.steps.patch.status === "done" && !run.fixed
@@ -163,177 +159,202 @@ export function Home() {
 
   return (
     <div className="relative overflow-clip">
-      {!runId && <div aria-hidden className="grid-bg pointer-events-none absolute inset-x-0 top-0 h-[760px]" />}
-      <div className="relative mx-auto max-w-[1200px] px-4 pb-6 sm:px-6 lg:px-8">
-        <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 border-b border-border py-6">
-          <button
-            type="button"
-            onClick={() => open(null)}
-            className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.02em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <Mark className="size-5" />
-            proofpatch
-          </button>
-          {!runId && (
-            <nav className="hidden gap-6 text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground lg:flex xl:gap-8">
-              <a href="#cost" className="transition-colors hover:text-foreground">Cost</a>
-              <a href="#run" className="transition-colors hover:text-foreground">Run a proof</a>
-              <a href="#saved" className="transition-colors hover:text-foreground">Saved runs</a>
-              <a href="#coverage" className="transition-colors hover:text-foreground">What it scans</a>
-            </nav>
-          )}
-          <div className="flex items-center gap-3">
-            <ThemeToggle />
-            {/* Short label in the header so it never pushes the nav onto a second row; the full
-                sentence is the tooltip and what screen readers hear. */}
-            <p
-              className="flex items-center gap-2 text-right font-mono text-[11.5px] whitespace-nowrap text-muted-foreground"
-              aria-live="polite"
-              title={status.full || undefined}
+      {!runId ? (
+        <>
+          {/* The header sits on the dark hero: light ink, no fill. */}
+          <header className="absolute inset-x-0 top-0 z-20 mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-6 px-5 py-6 text-[#fbfaf9] sm:px-8">
+            <button
+              type="button"
+              onClick={() => open(null)}
+              className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.03em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fbfaf9]/60"
             >
-              <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
-              {/* phones get the part before the dot ("Public", "Docker off"); wider screens the whole label */}
-              <span aria-hidden className="sm:hidden">{status.short.split(" · ")[0]}</span>
-              <span aria-hidden className="hidden sm:inline">{status.short}</span>
-              <span className="sr-only">{status.full}</span>
-            </p>
-          </div>
-        </header>
-
-        {!runId ? (
-          <>
-            <section className="flex flex-col items-center gap-7 pt-20 pb-24 text-center sm:pt-24 sm:pb-36">
-              <p className="font-mono text-xs uppercase tracking-[0.1em] text-primary">
-                No exploit, no finding. No failed re-attack, no fix.
+              <Mark className="size-5" />
+              proofpatch
+            </button>
+            <nav aria-label="Primary" className="hidden flex-wrap gap-8 text-[15px] text-[#fbfaf9]/75 lg:flex">
+              <a href="#how" className="transition-colors hover:text-[#fbfaf9]">How it works</a>
+              <a href="#platform" className="transition-colors hover:text-[#fbfaf9]">Platform</a>
+              <a href="#ledger" className="transition-colors hover:text-[#fbfaf9]">Ledger</a>
+              <a href="#bench" className="transition-colors hover:text-[#fbfaf9]">Benchmarks</a>
+              <a href="#pricing" className="transition-colors hover:text-[#fbfaf9]">Pricing</a>
+              <a href={`${REPO_URL}#readme`} target="_blank" rel="noreferrer" className="transition-colors hover:text-[#fbfaf9]">Docs</a>
+            </nav>
+            <div className="flex items-center gap-5">
+              {/* Status is ambient context, not an action: smallest and quietest, first in the row. */}
+              <p
+                className="hidden items-center gap-2 text-xs whitespace-nowrap text-[#fbfaf9]/50 lg:flex"
+                aria-live="polite"
+                title={status.full || undefined}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "inline-block size-1.5 shrink-0",
+                    workerDown || (health && !health.sandbox) ? "bg-fail" : health ? "bg-pass" : "border border-[#fbfaf9]/50",
+                  )}
+                />
+                <span className="sr-only">{status.full}</span>
+                <span aria-hidden>{status.short.split(" · ")[0]}</span>
               </p>
-              <h1 className="font-heading text-[clamp(2.25rem,8vw,7rem)] leading-[0.92] font-black tracking-[-0.045em] text-balance">
-                Same attack.
-                <br />
-                Different <CyclingWord className="text-fixed" />
-              </h1>
-              {/* the problem, in one line, before the demo shows the answer */}
-              <p className="max-w-[54ch] text-lg leading-relaxed text-muted-foreground">
-                A scanner hands you a list of maybes. proofpatch proves which findings are real, writes the fix, and
-                shows the same attack failing.
-              </p>
-            </section>
-
-            {/* the product itself, replayed from a real run, in place of a paragraph about it */}
-            <div className="-mt-10 sm:-mt-20">
-              <HeroLoop />
+              {headerAuth}
             </div>
+          </header>
 
-            {/* both play their own entrance when scrolled into view, so no Reveal around them */}
-            <PathFunnel />
-            {/* the split verdict sits under the funnel (it is from the Express demo run, not NodeGoat) */}
-            <div className="mt-10">
-              <ExampleProof />
+          <main>
+            <SeamHero health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
+            <SeamBand />
+            <ProofStrip />
+            <LabLive />
+            <Comparison />
+            <div className="mx-auto w-full max-w-[1120px] px-5 sm:px-8">
+              {/* PathFunnel strands stay: not in the artifact, and a downgrade to lose (docs/PARITY.md D5). */}
+              <PathFunnel />
             </div>
-
-            {/* the story peaks on the proof, then the price: cost, then the way in */}
-            <Reveal delay={60}>
-              <Cost />
-            </Reveal>
-
+            <Platform />
+            <Benchmarks />
             <Reveal delay={90}>
-              <div id="run" className="mx-auto mt-24 max-w-[820px] scroll-mt-8">
+              <div id="run" className="mx-auto w-full max-w-[1120px] scroll-mt-8 px-5 py-20 sm:px-8 sm:py-28">
                 <RunForm health={workerDown ? null : health} busy={!!health?.busy} offline={workerDown} onStarted={open} />
                 <TrustNote health={health} offline={workerDown} />
               </div>
             </Reveal>
-
-            <Reveal delay={120}>
-              <Gallery onOpen={open} />
-            </Reveal>
-
-            {/* coverage is supporting detail after the call to action */}
-            <Reveal delay={150}>
-              <Coverage />
-            </Reveal>
-
-            {/* the closing call to action: the heading and the way in, on a hand-plotted plate */}
-            <Reveal delay={180}>
+            <div className="mx-auto w-full max-w-[1120px] px-5 pb-12 sm:px-8">
+              <Reveal delay={120}>
+                <Gallery onOpen={open} />
+              </Reveal>
+            </div>
+            <Pricing />
+            <div className="mx-auto w-full max-w-[1120px] px-5 sm:px-8">
               <ClosingCta />
-            </Reveal>
-          </>
+            </div>
+          </main>
+          <SiteFooter />
+        </>
         ) : (
-          <div className="grid gap-8 pt-10 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <main className="min-w-0 space-y-8">
-              <header className="space-y-5 border-b border-border pb-8">
-                <div className="flex flex-wrap items-end justify-between gap-4">
-                  <div className="flex min-w-0 flex-col gap-3.5">
-                    <p className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-[0.1em] text-primary">
-                      {run.source?.startsWith("https://github.com/") && (
-                        <HugeiconsIcon icon={GithubIcon} size={15} aria-hidden />
-                      )}
-                      {unsupported
-                        ? "Stopped early"
-                        : run.mode === "reason"
-                          ? "Reasoning only, nothing run"
-                          : "Full run in the sandbox"}
-                    </p>
-                    <h1 className="font-heading text-[clamp(2.5rem,5vw,4.5rem)] leading-[0.95] font-black tracking-[-0.04em] break-words">
-                      {(shortSource(run.source) || runId).split("/").map((part, i) => (
-                        <Fragment key={i}>
-                          {i > 0 && (
-                            <>
-                              /<wbr />
-                            </>
-                          )}
-                          {part}
-                        </Fragment>
-                      ))}
-                    </h1>
-                  </div>
+          <>
+            <header className="border-b border-hairline bg-card">
+              <div className="mx-auto flex max-w-[1320px] flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-8">
+                <div className="flex min-w-0 flex-wrap items-center gap-3 text-sm">
+                  <button
+                    type="button"
+                    onClick={() => open(null)}
+                    aria-label="proofpatch home"
+                    className="inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <Mark className="size-5" />
+                  </button>
+                  <span className="text-quiet">Run</span>
+                  <span className="font-mono text-[13px] break-all">{shortSource(run.source) || runId}</span>
+                </div>
+                <div className="flex items-center gap-4">
+                  <p className="hidden items-center gap-2 text-sm text-quiet sm:flex" title={status.full || undefined}>
+                    <span aria-hidden className={cn("inline-block size-1.5 shrink-0", statusTone)} />
+                    {status.short.split(" · ")[0]}
+                  </p>
                   <Button variant="outline" size="sm" onClick={() => open(null)}>
                     New run
                   </Button>
                 </div>
+              </div>
+            </header>
 
-                {run.stack && run.stack.apps.length > 0 && (
-                  <div className="space-y-1.5">
-                    {run.stack.apps.map((a) => (
-                      <StackBadge key={`${a.path}:${a.framework}`} app={a} />
-                    ))}
-                    {run.stackWarning && <p className="text-sm text-exploit">{run.stackWarning}</p>}
-                  </div>
-                )}
-
-                <dl className="flex flex-wrap gap-x-7 gap-y-1 text-sm">
-                  {run.files !== undefined && (
-                    <div className="flex gap-1.5">
-                      <dt className="sr-only">Files read</dt>
-                      <dd>
-                        <span className="font-mono font-bold tabular-nums">{run.files}</span>{" "}
-                        <span className="text-muted-foreground">
-                          {run.files === 1 ? "file" : "files"} read{run.truncated && ", the scan limit"}
+            <div className="mx-auto max-w-[1320px] px-5 pt-10 pb-20 sm:px-8">
+              <div className="flex flex-wrap items-end justify-between gap-8">
+                <div className="min-w-0">
+                  <p
+                    className={cn(
+                      "flex items-center gap-2.5 text-[15px] font-medium",
+                      proven && run.fixed ? "text-pass-ink" : "text-quiet",
+                    )}
+                  >
+                    <Mark color className="size-3.5" />
+                    {unsupported
+                      ? "Stopped early"
+                      : run.mode === "reason"
+                        ? "Reasoning only, nothing run"
+                        : !run.finished
+                          ? "Run in progress"
+                          : proven
+                            ? run.fixed
+                              ? "Proven and fixed"
+                              : "Proven, not patched"
+                            : "Nothing proven yet"}
+                  </p>
+                  <h1 className="mt-3.5 font-heading text-[clamp(2.25rem,5vw,4.5rem)] leading-[0.98] font-semibold tracking-[-0.045em] break-words">
+                    {proven ? (
+                      <>
+                        {proven.tags?.title ?? proven.vuln_type} on{" "}
+                        <span className="font-mono text-[0.72em] tracking-[-0.02em] break-all">{proven.route}</span>
+                      </>
+                    ) : (
+                      shortSource(run.source) || runId
+                    )}
+                  </h1>
+                  <p className="mt-4 flex flex-wrap items-center gap-x-2 font-mono text-[13px] text-quiet">
+                    {proven?.tags && <span>{proven.tags.cwe.id}</span>}
+                    {proven?.where && (
+                      <>
+                        <span aria-hidden>·</span>
+                        <span>{proven.where}</span>
+                      </>
+                    )}
+                    {dur !== null && (
+                      <>
+                        <span aria-hidden>·</span>
+                        <span>{durationLabel(dur)} end to end</span>
+                      </>
+                    )}
+                    {run.files !== undefined && (
+                      <>
+                        <span aria-hidden>·</span>
+                        <span>
+                          {run.files} {run.files === 1 ? "file" : "files"} read{run.truncated && ", the scan limit"}
                         </span>
-                      </dd>
+                      </>
+                    )}
+                    {run.candidates !== undefined && (
+                      <>
+                        <span aria-hidden>·</span>
+                        <span>
+                          {run.candidates} candidate path{run.candidates === 1 ? "" : "s"}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                  {run.stack && run.stack.apps.length > 0 && (
+                    <div className="mt-4 space-y-1.5">
+                      {run.stack.apps.map((a) => (
+                        <StackBadge key={`${a.path}:${a.framework}`} app={a} />
+                      ))}
+                      {run.stackWarning && <p className="text-sm text-exploit">{run.stackWarning}</p>}
                     </div>
                   )}
-                  {run.candidates !== undefined && (
-                    <div className="flex gap-1.5">
-                      <dt className="sr-only">Candidate paths</dt>
-                      <dd>
-                        <span className="font-mono font-bold tabular-nums">{run.candidates}</span>{" "}
-                        <span className="text-muted-foreground">candidate path{run.candidates === 1 ? "" : "s"}</span>
-                      </dd>
-                    </div>
-                  )}
-                  {(run.finished || run.models.length > 0) && (
-                    <div className="flex gap-1.5">
-                      <dt className="sr-only">Model calls</dt>
-                      <dd>
-                        <span className="font-mono font-bold tabular-nums">{run.models.length}</span>{" "}
-                        <span className="text-muted-foreground">model {run.models.length === 1 ? "call" : "calls"}</span>
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-              </header>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <Button
+                    variant="outline"
+                    size="lg"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(window.location.href).then(
+                        () => {
+                          setShared(true);
+                          window.setTimeout(() => setShared(false), 1800);
+                        },
+                        () => {},
+                      );
+                    }}
+                  >
+                    {shared ? "Link copied" : "Share replay"}
+                  </Button>
+                  <Button size="lg" onClick={() => open(null)}>
+                    New run
+                  </Button>
+                </div>
+              </div>
 
-              <StepRail steps={run.steps} />
-
+              <div className="mt-10 flex flex-wrap items-start gap-8">
+                <main className="flex min-w-0 flex-[999_1_640px] flex-col gap-6">
+                  <RunReplay key={runId ?? "none"} run={run} />
               {(() => {
                 const detail = Object.values(run.steps).find((s) => s.status === "error" && s.detail)?.detail;
                 return detail ? (
@@ -376,14 +397,11 @@ export function Home() {
               )}
 
               {run.proof && (
-                <Reveal>
-                  <ProofBench finding={proven} proof={run.proof} fix={run.fix} patching={patching} patchFailed={patchFailed} />
-                </Reveal>
+                <ProofBench finding={proven} proof={run.proof} fix={run.fix} patching={patching} patchFailed={patchFailed} bare />
               )}
+              {run.proof && <AttackPath finding={proven} />}
               {run.proposed && (
-                <Reveal>
-                  <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />
-                </Reveal>
+                <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />
               )}
               {unsupported && run.stack && (
                 <section aria-labelledby="unsupported-title" className="bg-card px-5 py-6 shadow-card sm:px-7">
@@ -495,14 +513,17 @@ export function Home() {
               </Reveal>
             </main>
 
-            <aside className="lg:sticky lg:top-6 lg:self-start">
-              <TracePanel calls={run.models} live={live} finished={run.finished} />
-            </aside>
-          </div>
+                <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
+                  <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} />
+                  <GuardCard />
+                  <ModelCalls calls={run.models} live={live} finished={run.finished} />
+                  <AlsoTried findings={run.findings} attempts={run.attempts} primaryId={run.proof?.findingId ?? null} />
+                </aside>
+              </div>
+            </div>
+            <SiteFooter />
+          </>
         )}
-
-        <SiteFooter />
-      </div>
     </div>
   );
 }

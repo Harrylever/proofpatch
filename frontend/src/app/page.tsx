@@ -1,6 +1,8 @@
 import type { Metadata } from "next"
 import { connection } from "next/server"
 import { Suspense } from "react"
+import { auth } from "@clerk/nextjs/server"
+import { HeaderAuthSlot } from "@/components/header-auth"
 import { Home } from "@/components/home"
 import { describeRun, fetchRunSummary, isRunId } from "@/lib/run-meta"
 import { SITE_NAME, SITE_OPEN_GRAPH, SITE_TWITTER } from "@/lib/site"
@@ -41,10 +43,16 @@ async function RequestTime() {
   return null
 }
 
+/** Signed-in state for the header, read from the session cookie on the server. */
+async function HeaderAuth() {
+  const { userId } = await auth();
+  return <HeaderAuthSlot signedIn={!!userId} />;
+}
+
 export default function Page() {
   return (
     <>
-      <Home />
+      <Home headerAuth={<Suspense fallback={null}><HeaderAuth /></Suspense>} />
       <Suspense fallback={null}>
         <RequestTime />
       </Suspense>
