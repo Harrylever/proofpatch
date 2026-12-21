@@ -24,7 +24,7 @@ export function TrustNote({ health, offline = false }: { health: Health | null; 
     : null;
   return (
     <details className="group mt-6 border-l-2 border-border pl-5">
-      <summary className="flex w-fit cursor-pointer list-none items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-2 text-[15px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
         What happens to your code
         <span
           aria-hidden

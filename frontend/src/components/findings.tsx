@@ -31,7 +31,7 @@ export function Findings({
   return (
     <section aria-labelledby="findings-title" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 id="findings-title" className="font-heading text-[22px] font-extrabold tracking-[-0.01em]">
+        <h2 id="findings-title" className="font-heading text-[22px] font-semibold tracking-[-0.02em]">
           <button
             type="button"
             aria-expanded={open}
@@ -92,7 +92,7 @@ export function Findings({
                 {f.where} via {f.call}
                 {f.via && <>, through {f.via}</>}
               </span>
-              <span className={cn("text-xs font-semibold uppercase tracking-[0.1em] sm:text-right", st.className)}>
+              <span className={cn("text-sm font-medium sm:text-right", st.className)}>
                 {st.text}
               </span>
               {f.reason && <p className="text-sm sm:col-span-2">{f.reason}</p>}

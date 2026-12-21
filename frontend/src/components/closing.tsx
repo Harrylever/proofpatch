@@ -1,40 +1,27 @@
-import Image from "next/image";
 import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 /*
-  The closing call to action sits on a full-width photograph: Pawel Czerwinski's abstract
-  black silk folds (Unsplash, photo 5mhH4db_79I, free under the Unsplash License). A dark
-  gradient overlay is nearly opaque behind the text on the left and opens up to the image on
-  the right, so the band is always dark and legible in both themes, like the code pane.
-  public/closing-bg.webp is the 2400px copy.
+  The closing call to action from the redesign artifact (Main.dc.html): a dark plate with
+  two corner triangles — the split mark at full size — and the blue way in.
 */
 export function ClosingCta() {
   return (
-    // shadow-popover is the stronger hairline ring: in the dark theme it keeps the band's edge visible
-    <section aria-labelledby="closing-title" className="relative mt-24 overflow-hidden bg-[#0a0908] shadow-popover">
-      <Image
-        src="/closing-bg.webp"
-        alt=""
-        fill
-        sizes="(min-width: 1200px) 1136px, 100vw"
-        className="object-cover object-center"
-      />
-      <div
-        aria-hidden
-        className="absolute inset-0 bg-[linear-gradient(to_right,rgba(10,9,8,0.94)_0%,rgba(10,9,8,0.82)_38%,rgba(10,9,8,0.42)_100%)]"
-      />
-      <div className="relative flex flex-col items-start gap-6 px-6 py-12 sm:px-10 sm:py-16 lg:max-w-[62%]">
-        <div className="flex flex-col gap-2">
-          <h2 id="closing-title" className="font-heading text-3xl font-black tracking-[-0.03em] text-white sm:text-4xl">
-            Have a repo in mind?
-          </h2>
-          <p className="max-w-[50ch] text-sm leading-relaxed text-white/75">
-            Point proofpatch at a public GitHub repo, or start with one of the demo apps, and see what it can prove.
-          </p>
-        </div>
-        <a href="#run" className={buttonVariants({ size: "lg" })}>
+    <section aria-labelledby="closing-title" className="relative overflow-hidden bg-lab px-8 py-20 text-[#fbfaf9] sm:px-16 sm:py-28">
+      <div className="relative max-w-[620px]">
+        <h2
+          id="closing-title"
+          className="m-0 font-heading text-[clamp(2.25rem,5vw,4rem)] leading-[0.98] font-semibold tracking-[-0.045em]"
+        >
+          Point it at a repo.
+          <br />
+          See the proof.
+        </h2>
+        <p className="mt-6 mb-10 max-w-[46ch] text-lg leading-[1.65] text-lab-quiet">
+          Start with your own public repo or one of the demo apps. Where the worker can sandbox it, the sandbox is destroyed afterwards.
+        </p>
+        <a href="#run" className={cn(buttonVariants({ size: "lg" }), "rounded-none bg-signal px-7 text-[15px] font-medium hover:bg-[#0f36b0]")}>
           Run a proof
-          <span aria-hidden className="ml-1 font-normal">↗</span>
         </a>
       </div>
     </section>

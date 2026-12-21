@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import type { Plan } from "@/lib/api";
 import { requestText } from "@/lib/format";
 import { downloadReportPdf } from "@/lib/report-pdf";
-import { SectionLabel } from "./section-label";
 
 const SECTIONS: [string, string][] = [
   ["what_was_wrong", "What was wrong"],
@@ -110,12 +109,12 @@ export function Report({
 }) {
   return (
     <section aria-labelledby="report-title" className="flex flex-col gap-5 border-t border-border pt-8">
-      <SectionLabel>Report</SectionLabel>
+      <p className="text-[15px] font-medium text-quiet">Report</p>
       <h2 id="report-title" className="sr-only">
         Report
       </h2>
       {prose?.summary && (
-        <p className="max-w-prose font-heading text-[28px] leading-[1.3] font-semibold tracking-[-0.01em]">
+        <p className="max-w-prose font-heading text-[clamp(1.6rem,2.6vw,2rem)] leading-[1.25] font-semibold tracking-[-0.03em]">
           {prose.summary}
         </p>
       )}
@@ -124,8 +123,8 @@ export function Report({
         <dl className="grid gap-6 border-t border-border md:grid-cols-3 md:divide-x md:divide-border md:gap-0">
           {SECTIONS.map(([key, label]) => (
             <div key={key} className="flex flex-col gap-2.5 pt-5 md:px-5 md:first:pl-0 md:last:pr-0">
-              <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{label}</dt>
-              <dd className="text-sm leading-[1.6]">{prose[key]}</dd>
+              <dt className="text-[15px] font-medium text-quiet">{label}</dt>
+              <dd className="m-0 text-[15px] leading-[1.7]">{prose[key]}</dd>
             </div>
           ))}
         </dl>
@@ -142,7 +141,7 @@ export function Report({
 export function ProposedProof({ route, plan }: { route: string | undefined; plan: Plan }) {
   return (
     <section aria-labelledby="proposed-title" className="border border-dashed border-border p-6">
-      <SectionLabel>Proposed proof</SectionLabel>
+      <p className="text-[15px] font-medium text-quiet">Proposed proof</p>
       <h2 id="proposed-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.03em]">
         Proposed proof for <code className="font-mono text-[0.86em] font-medium">{route}</code>, not run
       </h2>

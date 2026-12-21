@@ -34,6 +34,8 @@ export interface Proof {
   findingId: string;
   plan: Plan;
   proof: "marker" | "judged";
+  /** The worker's oracle for a marker proof (canary, redirect_location, unescaped_html, nonce, marker_baseline). */
+  binding?: string | null;
   responses: ProbeResponse[];
   markerSteps: number[];
   judge?: string;
@@ -72,6 +74,10 @@ export interface RunState {
   finished: boolean;
   error: string | null;
   connection: "idle" | "open" | "lost";
+  /** Wall-clock seconds from the event stream (saved runs carry the original times). */
+  startedAt: number | null;
+  endedAt: number | null;
+  stepTimes: Partial<Record<StepName, { start?: number; done?: number }>>;
 }
 
 const initial = (): RunState => ({
@@ -93,11 +99,14 @@ const initial = (): RunState => ({
   finished: false,
   error: null,
   connection: "idle",
+  startedAt: null,
+  endedAt: null,
+  stepTimes: {},
 });
 
 type Action =
   | { type: "reset"; runId: string | null }
-  | { type: "event"; name: string; id: number; data: Record<string, unknown> }
+  | { type: "event"; name: string; id: number; data: Record<string, unknown>; t: number }
   | { type: "connection"; value: RunState["connection"] };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -105,14 +114,20 @@ function reduce(s: RunState, a: Action): RunState {
   if (a.type === "reset") return { ...initial(), runId: a.runId };
   if (a.type === "connection") return { ...s, connection: a.value };
   const d = a.data as any;
+  const t = a.t;
+  const mark = (s: RunState, step: StepName, status: string): RunState => {
+    const prev = s.stepTimes[step] ?? {};
+    const next = status === "start" ? { ...prev, start: t } : { ...prev, done: t };
+    return { ...s, stepTimes: { ...s.stepTimes, [step]: next } };
+  };
   switch (a.name) {
     case "run":
-      return { ...s, source: d.source, mode: d.mode };
+      return { ...s, source: d.source, mode: d.mode, startedAt: s.startedAt ?? t };
     case "step": {
       const step = d.step as StepName;
       const error = d.error ? String(d.error) : undefined;
       const note = error ? shortStepError(error) : d.reason ?? (d.status === "error" ? "failed" : undefined);
-      const next: RunState = { ...s, steps: { ...s.steps, [step]: { status: d.status, note, detail: error } } };
+      const next: RunState = mark({ ...s, steps: { ...s.steps, [step]: { status: d.status, note, detail: error } } }, step, String(d.status));
       if (step === "ingest" && d.status === "done") {
         next.files = d.files;
         next.truncated = !!d.truncated;
@@ -156,6 +171,7 @@ function reduce(s: RunState, a: Action): RunState {
             findingId: att.finding_id,
             plan: plan.plan,
             proof: att.proof ?? "judged",
+            binding: att.proof_binding ?? null,
             responses: att.responses,
             markerSteps: att.marker_found_in_steps ?? [],
             judge: att.judge?.reason,
@@ -178,9 +194,9 @@ function reduce(s: RunState, a: Action): RunState {
       return next;
     }
     case "done":
-      return { ...s, finished: true, connection: "idle" };
+      return { ...s, finished: true, connection: "idle", endedAt: t };
     case "error":
-      return { ...s, finished: true, error: String(d.message ?? "The run failed."), connection: "idle" };
+      return { ...s, finished: true, error: String(d.message ?? "The run failed."), connection: "idle", endedAt: t };
     default:
       return s;
   }
@@ -205,7 +221,14 @@ export function useRun(runId: string | null): RunState {
         const ev = e as MessageEvent;
         // EventSource fires its own data-less "error" on connection trouble; only the worker's carry data
         if (typeof ev.data !== "string") return;
-        dispatch({ type: "event", name, id: Number(ev.lastEventId), data: JSON.parse(ev.data) });
+        const data = JSON.parse(ev.data) as Record<string, unknown>;
+        dispatch({
+          type: "event",
+          name,
+          id: Number(ev.lastEventId),
+          data,
+          t: typeof data.t === "number" ? data.t : Date.now() / 1000,
+        });
         if (name === "done" || name === "error") {
           finished = true;
           es.close();

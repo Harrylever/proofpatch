@@ -70,7 +70,7 @@ export function Gallery({ onOpen }: { onOpen: (runId: string) => void }) {
           onClick={() => setShowAll((v) => !v)}
           aria-expanded={showAll}
           aria-controls="saved-runs"
-          className="mt-4 flex w-full items-center justify-center gap-2 border border-border py-3.5 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="mt-4 flex w-full items-center justify-center gap-2 border border-border py-3.5 text-[15px] font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {showAll ? "Show fewer runs" : `Show all ${featured.length} runs`}
           <span
@@ -112,7 +112,7 @@ function RunList({
           id={`${id}-title`}
           className={cn(
             "font-heading tracking-[-0.03em]",
-            small ? "text-2xl font-bold" : "text-4xl font-black",
+            small ? "text-2xl font-semibold" : "text-[clamp(2.25rem,5vw,4rem)] leading-[1.02] font-semibold tracking-[-0.045em]",
           )}
         >
           {title}

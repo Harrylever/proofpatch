@@ -1,53 +1,61 @@
-import { HugeiconsIcon } from "@hugeicons/react";
-import { GithubIcon } from "@hugeicons/core-free-icons";
+import Link from "next/link";
+import { Mark } from "@/components/logo";
+import { FooterSkyline } from "@/components/footer-skyline";
 import { REPO_URL, SITE_TAGLINE } from "@/lib/site";
 
+const LINKS: { label: string; href: string; external?: boolean }[] = [
+  { label: "Docs", href: `${REPO_URL}#readme`, external: true },
+  { label: "Ledger", href: "/#saved" },
+  { label: "Trust", href: `${REPO_URL}/blob/main/SECURITY.md`, external: true },
+  { label: "Source on GitHub", href: REPO_URL, external: true },
+];
+
 /**
- * Site footer: a line of links, then the wordmark set full-width in a dot screen.
- * The wordmark is SVG text filled with a dot pattern and stretched to exactly the column width,
- * so it stays crisp at any size and follows the theme's ink.
+ * Footer laid out after the reference: tagline and links up top, a hairline, the mark and
+ * copyright row, and the wordmark set huge, flush to the bottom edge and fading out.
+ * No outer card — it sits directly on the page. Palette, copy and links stay our own.
  */
 export function SiteFooter() {
   return (
-    <footer className="mt-32 border-t border-border">
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-6 text-sm text-muted-foreground">
-        <span>{SITE_TAGLINE}</span>
-        <a
-          href={REPO_URL}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.1em] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        >
-          <HugeiconsIcon icon={GithubIcon} size={16} aria-hidden />
-          Source on GitHub
-        </a>
+    <footer className="mt-24 bg-paper">
+      <div className="mx-auto max-w-[1120px] px-5 sm:px-8">
+        <div className="flex flex-wrap items-start justify-between gap-x-12 gap-y-8">
+          <p className="m-0 max-w-[34ch] text-lg leading-[1.6] text-ink">{SITE_TAGLINE}</p>
+          <nav aria-label="Footer" className="flex flex-wrap gap-x-10 gap-y-3 text-[15px]">
+            {LINKS.map((l) =>
+              l.external ? (
+                <a
+                  key={l.label}
+                  href={l.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-ink transition-colors hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  {l.label} <span aria-hidden className="text-quiet">↗</span>
+                </a>
+              ) : (
+                <Link
+                  key={l.label}
+                  href={l.href}
+                  className="text-ink transition-colors hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  {l.label}
+                </Link>
+              ),
+            )}
+          </nav>
+        </div>
+
+        <div className="mt-16 flex flex-wrap items-center justify-between gap-4 border-t border-hairline pt-8">
+          <span className="inline-flex items-center gap-2.5 font-heading text-xl font-semibold tracking-[-0.03em] text-ink">
+            <Mark className="size-4" />
+            proofpatch.
+          </span>
+          <span className="text-sm text-quiet">© 2026 proofpatch. All rights reserved.</span>
+        </div>
       </div>
 
-      <svg
-        viewBox="0 0 1000 156"
-        aria-hidden
-        focusable="false"
-        className="block h-auto w-full text-foreground"
-      >
-        <defs>
-          <pattern id="footer-dots" width="7" height="7" patternUnits="userSpaceOnUse">
-            <circle cx="3.5" cy="3.5" r="1.7" fill="currentColor" />
-          </pattern>
-        </defs>
-        <text
-          x="0"
-          // Sized so Geist Black sets the word ~1000 units wide with ~127 above the baseline and
-          // ~27 below; textLength trims the last few units so it meets both edges exactly.
-          y="128"
-          textLength="1000"
-          lengthAdjust="spacingAndGlyphs"
-          fill="url(#footer-dots)"
-          className="font-heading"
-          style={{ fontSize: 178, fontWeight: 900, letterSpacing: "-0.01em" }}
-        >
-          proofpatch
-        </text>
-      </svg>
+      <FooterSkyline />
     </footer>
   );
 }
