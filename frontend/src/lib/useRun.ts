@@ -60,6 +60,8 @@ export interface RunState {
   candidates?: number;
   findings: FindingCard[];
   suiteFindings: SuiteFindingCard[];  // static scan cards (dependency CVEs), independent of route mapping
+  scanSummary: Record<string, unknown> | null;  // the scan step's coverage summary (packages, unchecked, error)
+  scanNote: string | null;  // why the scan did not run (pasted code, or a failure)
   models: ModelCall[];
   attempts: Attempt[];
   proof: Proof | null;
@@ -79,6 +81,8 @@ const initial = (): RunState => ({
   steps: Object.fromEntries(STEPS.map((s) => [s, { status: "pending" }])) as Record<StepName, StepState>,
   findings: [],
   suiteFindings: [],
+  scanSummary: null,
+  scanNote: null,
   models: [],
   attempts: [],
   proof: null,
@@ -117,8 +121,15 @@ function reduce(s: RunState, a: Action): RunState {
       if (step === "map" && d.status === "done" && d.warning) next.stackWarning = d.warning;
       if (step === "map" && d.status === "done") next.candidates = d.candidates;
       if (step === "triage" && d.status === "done") next.findings = d.findings;
-      if ((d.step as string) === "scan" && d.status === "done" && Array.isArray(d.findings))
-        next.suiteFindings = d.findings;
+      if ((d.step as string) === "scan") {
+        if (d.status === "done") {
+          next.scanSummary = d.summary ?? null;
+          next.scanNote = null;
+          if (Array.isArray(d.findings)) next.suiteFindings = d.findings;
+        } else if (d.status === "skipped" || d.status === "error") {
+          next.scanNote = note ?? "the dependency scan did not run";
+        }
+      }
       if (step === "patch" && d.status === "done") next.fixed = d.fixed;
       if (step === "report" && d.status === "done")
         next.report = {

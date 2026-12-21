@@ -88,6 +88,28 @@ export function Home() {
   // the stack check found nothing proofpatch maps, and no routes were mapped either
   const unsupported = !!run.stack && !run.stack.supported && run.steps.map.status === "skipped";
   const noCandidates = run.finished && run.candidates === 0 && !run.error && !unsupported;
+  // dependency findings are one per (package, advisory): count distinct packages for the heading
+  const depCount = new Set(
+    run.suiteFindings.map((f) => {
+      const s = f.subject as { package?: string; version?: string };
+      return `${s.package}@${s.version}`;
+    }),
+  ).size;
+  const scan = run.scanSummary as {
+    lockfiles?: string[];
+    packages?: number;
+    unchecked?: number;
+    error?: string;
+    snapshot_generated_at?: string;
+  } | null;
+  const scanText = run.scanNote
+    ? run.scanNote
+    : scan
+      ? scan.error
+        ? `${scan.error}; results incomplete`
+        : `${scan.packages ?? 0} package${scan.packages === 1 ? "" : "s"} from ${(scan.lockfiles ?? []).join(", ")}; ${scan.unchecked ?? 0} without advisory data (not checked)` +
+          (scan.snapshot_generated_at ? `; snapshot ${String(scan.snapshot_generated_at).slice(0, 10)}` : "")
+      : null;
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
   // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
   const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));
@@ -393,16 +415,21 @@ export function Home() {
                   )}
                 </section>
               )}
-              {run.suiteFindings.length > 0 && (
+              {(run.suiteFindings.length > 0 || scanText) && (
                 <section aria-labelledby="deps-title" className="bg-card px-5 py-6 shadow-card sm:px-7">
                   <SectionLabel>Dependencies</SectionLabel>
                   <h2 id="deps-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.02em]">
-                    {run.suiteFindings.length} confirmed vulnerable{" "}
-                    {run.suiteFindings.length === 1 ? "dependency" : "dependencies"}
+                    {depCount > 0
+                      ? `${depCount} confirmed vulnerable ${depCount === 1 ? "dependency" : "dependencies"}`
+                      : "Dependency scan"}
                   </h2>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    Confirmed by advisory match against OSV, not exploited.
-                  </p>
+                  {scanText && <p className="mt-1 text-sm text-muted-foreground">Dependency scan: {scanText}.</p>}
+                  {depCount > 0 && (
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {run.suiteFindings.length} advisory match{run.suiteFindings.length === 1 ? "" : "es"} · Confirmed
+                      by advisory match against OSV, not exploited.
+                    </p>
+                  )}
                   <ul className="mt-4 space-y-2">
                     {run.suiteFindings.map((f) => {
                       const sub = f.subject as { package?: string; version?: string; advisories?: string[]; fixed?: string[] };
