@@ -30,7 +30,7 @@ must stay labelled that way on the site until its done-when test passes.
 | N1 | Docs page (nav "Docs") | Main | have (branch) | `/docs` (`frontend/src/app/docs/page.tsx` + `components/docs.tsx`): overview, quick start, proof/fix rules, frameworks, CLI, worker API, PR Guard, sandbox rules, limits, troubleshooting, removing; FAQ section on the landing (`components/faq.tsx`); nav/footer point at `/docs`. Done when merged to `main` | M |
 | N2 | Proof ledger page (nav "Proof ledger") | Main | partial | Gallery is inline on the landing; done when a full ledger page lists saved runs with status and replay links | M |
 | N3 | Benchmarks table (mapped / proven / fixed / run date, failures included) | Main | partial | README table + run-view bench exist; done when a public page/section shows the table with replay links | S |
-| N4 | Pricing (Open / Team / Enterprise) | Main | have (branch) | Team tier US$10; proposed features noted under the cards | S |
+| N4 | Pricing (Open / Team / Enterprise) | Main | have (branch) | Team tier price undecided ("Coming soon"); proposed features noted under the cards | S |
 | N5 | Sign in (Clerk) | Main, Proof, Guard | partial (branch) | Clerk (`@clerk/nextjs`, app ProofPatch `app_3Nm30j39BaHBR65EY0c8GhTP7Mq`, dev instance) is wired in Next.js: `proxy.ts`, `ClerkProvider` with the shadcn theme, `/sign-in` and `/sign-up`, header Sign in links to `/sign-in` / `/sign-up` (Clerk prebuilt components in our AuthShell); signed-in header is server-decided and shows account label, org switcher, avatar and Sign out; Organizations enabled. Remaining: worker verifies session tokens via JWKS and routes are gated | M |
 | N6 | "See what's new" changelog entry | Main | missing | BUILD_LOG exists; done when the site links a short public changelog | S |
 | P1 | Proof receipts: signed bundle (`receipt.json`, `exploit.har`, `patch.diff`, sha256) downloadable and verifiable | Proof | missing | Only MD/PDF export today. Done when a run produces a receipt that verifies offline | M |
@@ -54,7 +54,7 @@ must stay labelled that way on the site until its done-when test passes.
 - **Auth:** Clerk, **B2B** application type (Organizations give Team accounts). GitHub OAuth social connection.
 - **GitHub App owner:** the `Khalide-Technologies` org (https://github.com/organizations/Khalide-Technologies/). Issues live on `Harrylever/proofpatch` for now.
 - **Name:** "proofpatch" is a placeholder (many unrelated projects share it); a rename is a separate decision — keep copy in one place (`frontend/src/lib/site.ts`) until then.
-- **Pricing:** Team tier US$10 (per proven fix, as the artifact's card says); Open free; Enterprise "talk to us".
+- **Pricing:** Team tier price undecided (the user, 2026-12-21: no US$10 on the site yet — the card reads "Coming soon"); Open free; Enterprise "talk to us".
 
 ## Progress log
 

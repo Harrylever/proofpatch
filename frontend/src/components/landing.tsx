@@ -548,7 +548,7 @@ export function Benchmarks() {
 
 /* ── Pricing ──────────────────────────────────────────────── */
 
-const TIERS: { name: string; price: string; note: string; features: string[]; dark?: boolean }[] = [
+const TIERS: { name: string; price: string; note: string; features: string[]; dark?: boolean; smallPrice?: boolean }[] = [
   {
     name: "Open",
     price: "Free",
@@ -557,7 +557,8 @@ const TIERS: { name: string; price: string; note: string; features: string[]; da
   },
   {
     name: "Team",
-    price: "$10",
+    price: "Coming soon",
+    smallPrice: true,
     note: "Private repos, per proven fix",
     features: ["PR Guard on every pull request", "Proof receipts", "Live targets with recorded logins"],
     dark: true,
@@ -578,7 +579,9 @@ export function Pricing() {
         {TIERS.map((t) => (
           <div key={t.name} className={cn("flex flex-col p-9", t.dark ? "bg-ink text-paper" : "border border-hairline")}>
               <h3 className="m-0 text-xl font-medium">{t.name}</h3>
-              <div className="mt-8 mb-2 text-[clamp(2.5rem,4vw,3.75rem)] leading-none font-semibold tracking-[-0.045em] whitespace-nowrap">{t.price}</div>
+              <div className="mt-8 mb-2 flex min-h-[clamp(2.5rem,4vw,3.75rem)] items-end leading-none font-semibold tracking-[-0.045em] whitespace-nowrap">
+                <span className={t.smallPrice ? "text-[clamp(1.5rem,2.4vw,2rem)]" : "text-[clamp(2.5rem,4vw,3.75rem)]"}>{t.price}</span>
+              </div>
               <p className={cn("mb-9 text-[15px]", t.dark ? "text-lab-quiet" : "text-quiet")}>{t.note}</p>
               <ul className="m-0 list-disc pl-4.5 text-[15px] leading-[2.1]">
                 {t.features.map((f) => (
