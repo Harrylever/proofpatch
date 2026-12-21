@@ -28,6 +28,8 @@ from .report import build_report
 from .sandbox import CANARY, Sandbox, SandboxError, copy_source, detect_spec
 from .standards import tags_for
 from .triage import triage
+from . import suites
+from .suites import deps as suites_deps
 
 MODES = ("full", "reason")
 
@@ -154,6 +156,32 @@ def _annotate_evidence(result: dict, exploit_out: dict) -> None:
         f["evidence_state"] = p["evidence_state"]
 
 
+suite_card = suites.card
+
+
+def _scan(ing: IngestResult, paths: list, stack: dict, emit, metrics: dict, *, pasted: bool) -> tuple[list, dict]:
+    """The static suites scan: no model calls, no repo code run. Returns (findings, suites summary)."""
+    if pasted:
+        emit("step", step="scan", status="skipped", reason="pasted code has no lockfiles")
+        metrics["phases_ms"]["scan"] = 0.0
+        return [], {}
+    emit("step", step="scan", status="start")
+    t0 = time.perf_counter()
+    found = suites.run_static(ing.root, ing.files, paths, stack)
+    summary = suites_deps.last_summary()
+    metrics["phases_ms"]["scan"] = round((time.perf_counter() - t0) * 1000, 2)
+    emit("step", step="scan", status="done", findings=[suites.card(f) for f in found], summary=summary)
+    return found, {"deps": summary}
+
+
+def _deps_markdown(found: list[dict]) -> str:
+    rows = [f for f in found if f["family"] == "dep_cve"]
+    if not rows:
+        return ""
+    lines = "\n".join(f"- **{f['title']}** ({f['severity']}): {f['detail']}" for f in rows)
+    return f"\n\n## Vulnerable dependencies\n\n{lines}\n"
+
+
 def audit(src: str | None, settings: Settings, *, code: str | None = None, mode: str = "full",
           exploit: bool = True, patch: bool = True, top: int = 3, nexus: Nexus | None = None,
           run_dir: Path | None = None, emit=_quiet, label: str | None = None,
@@ -202,6 +230,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         metrics["budgets"].get(k, 0) > 0 for k in (
             "hop_cap_hits", "partial_functions", "hop_truncated_routes", "call_depth_hits",
             "context_cap_hits", "call_edge_cap_hits"))
+    suite_findings, suites_summary = _scan(ing, paths, stack, emit, metrics, pasted=code is not None)
     if not stack["supported"] and not paths:
         # nothing proofpatch maps: say so plainly instead of a misleading "nothing to prove"
         emit("step", step="map", status="skipped", reason=stack["message"])
@@ -210,7 +239,8 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         metrics["phases_ms"]["triage"] = metrics["phases_ms"]["exploit"] = metrics["phases_ms"]["patch"] = 0.0
         result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
                   "truncated": ing.truncated, "candidates": 0, "triaged": 0, "findings": [],
-                  "run_dir": str(run_dir), "stack": stack, "unsupported": stack["message"], "metrics": metrics}
+                  "run_dir": str(run_dir), "stack": stack, "unsupported": stack["message"], "metrics": metrics,
+                  "suite_findings": suite_findings, "suites": suites_summary}
         result["verification"] = verification_summary(None)
         result["ir"] = build_ir([], source_label=source, files=len(ing.files), truncated=ing.truncated,
                                 stack=stack, findings=[], exploit={}, metrics=metrics)
@@ -218,7 +248,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         t_phase = time.perf_counter()
         report = build_report(result, nexus)  # nothing proven, so no model call
         metrics["phases_ms"]["report"] = round((time.perf_counter() - t_phase) * 1000, 2)
-        report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n"
+        report["markdown"] += f"\n\n## Stack\n\n{stack['message']}\n" + _deps_markdown(suite_findings)
         write_report_files(run_dir, report)
         result["report"] = {k: v for k, v in report.items() if k != "markdown"} | {"path": str(run_dir / "report.md")}
         emit("step", step="report", status="done", markdown=report["markdown"], prose=report["prose"],
@@ -239,7 +269,8 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
 
     result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
               "truncated": ing.truncated, "candidates": len(paths), "triaged": len(ranked),
-              "findings": ranked, "run_dir": str(run_dir), "stack": stack, "metrics": metrics}
+              "findings": ranked, "run_dir": str(run_dir), "stack": stack, "metrics": metrics,
+              "suite_findings": suite_findings, "suites": suites_summary}
     t_phase = time.perf_counter()
     if exploit and mode == "full":
         result["exploit"] = run_exploits(ranked, ing, nexus, run_dir, top, patch, emit, prebuilt, remote,
