@@ -54,40 +54,40 @@ export function SeamHero({
         <div className="absolute inset-y-0 left-0 w-1/2 [background:radial-gradient(60%_70%_at_20%_70%,rgba(255,100,100,0.22),transparent_70%)]" />
         <div className="absolute inset-y-0 right-0 w-1/2 [background:radial-gradient(60%_70%_at_80%_70%,rgba(64,199,134,0.18),transparent_70%)]" />
         <div className="absolute inset-x-0 bottom-0 h-1/2 bg-[linear-gradient(to_top,rgba(18,14,12,0.9),transparent)]" />
-        <div className="seam-crack absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[linear-gradient(to_bottom,transparent,rgba(251,250,249,0.7)_12%,rgba(251,250,249,0.08)_24%,rgba(251,250,249,0.08)_80%,rgba(251,250,249,0.7)_92%,transparent)]" />
-        <div className="seam-crack absolute bottom-0 left-1/2 h-1/3 w-[220px] -translate-x-1/2 [background:radial-gradient(50%_60%_at_50%_100%,rgba(251,250,249,0.14),transparent)]" />
+        <div className="hero-crack absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[linear-gradient(to_bottom,transparent,rgba(251,250,249,0.7)_12%,rgba(251,250,249,0.08)_24%,rgba(251,250,249,0.08)_80%,rgba(251,250,249,0.7)_92%,transparent)]" />
+        <div className="seam-crack absolute bottom-0 left-1/2 h-1/3 w-[220px] -translate-x-1/2 [background:radial-gradient(50%_60%_at_50%_100%,rgba(251,250,249,0.14),transparent)]" style={{ animationDelay: "1.6s" }} />
       </div>
 
       <div className={cn(CONTAINER, "relative py-28 text-center sm:py-36")}>
-        <Reveal>
-          <p className="mx-auto mb-8 max-w-[64ch] text-[15px] leading-relaxed text-balance text-lab-quiet">
-            Coming next: PR Guard re-fires every past exploit on every pull request.{" "}
-            <a href="#platform" className="whitespace-nowrap text-signal-dark underline-offset-4 hover:underline">
-              See the platform
-            </a>
-          </p>
-        </Reveal>
-        <Reveal delay={80}>
-          <h1 className="mx-auto max-w-[15ch] font-heading text-[clamp(3rem,9vw,7.5rem)] leading-[0.92] font-semibold tracking-[-0.05em] text-balance">
-            Same attack. Different ending.
-          </h1>
-        </Reveal>
-        <Reveal delay={160}>
-          <p className="mx-auto mt-8 max-w-[46ch] text-lg leading-[1.7] text-pretty text-lab-quiet sm:text-xl">
-            Scanners hand you a list of maybes. proofpatch exploits each finding in a sandbox, writes the fix, and fires
-            the same attack again.
-          </p>
-        </Reveal>
-        <Reveal delay={240} className="mx-auto mt-12 flex max-w-[620px] justify-center">
+        <p className="hero-rise mx-auto mb-8 max-w-[64ch] text-[15px] leading-relaxed text-balance text-lab-quiet" style={rise(80)}>
+          Coming next: PR Guard re-fires every past exploit on every pull request.{" "}
+          <a href="#platform" className="whitespace-nowrap text-signal-dark underline-offset-4 hover:underline">
+            See the platform
+          </a>
+        </p>
+        <h1
+          className="hero-rise mx-auto max-w-[15ch] font-heading text-[clamp(3rem,9vw,7.5rem)] leading-[0.92] font-semibold tracking-[-0.05em] text-balance"
+          style={rise(220)}
+        >
+          Same attack. Different ending.
+        </h1>
+        <p className="hero-rise mx-auto mt-8 max-w-[46ch] text-lg leading-[1.7] text-pretty text-lab-quiet sm:text-xl" style={rise(380)}>
+          Scanners hand you a list of maybes. proofpatch exploits each finding in a sandbox, writes the fix, and fires
+          the same attack again.
+        </p>
+        <div className="hero-rise mx-auto mt-12 flex max-w-[620px] justify-center" style={rise(540)}>
           <HeroRunForm health={health} busy={busy} offline={offline} onStarted={onStarted} />
-        </Reveal>
-        <Reveal as="p" delay={320} className="mt-5 text-sm text-lab-quiet">
+        </div>
+        <p className="hero-rise mt-5 text-sm text-lab-quiet" style={rise(700)}>
           A public GitHub repo or a demo app. The sandbox is destroyed afterwards.
-        </Reveal>
+        </p>
       </div>
     </section>
   );
 }
+
+/** Staggered entrance delay for the hero's one load sequence (see .hero-rise in globals.css). */
+const rise = (ms: number) => ({ "--d": `${ms}ms` }) as React.CSSProperties;
 
 function HeroRunForm({
   health,
@@ -165,8 +165,8 @@ function HeroRunForm({
 export function SeamBand() {
   return (
     <section aria-label="One request, two endings" className={cn(CONTAINER, "pt-24 pb-16 sm:pt-36 sm:pb-24")}>
-      <Reveal className="grid grid-cols-1 items-start gap-14 md:grid-cols-[1fr_auto_1fr] md:gap-0">
-        <div className="md:pr-14 md:text-right">
+      <div className="grid grid-cols-1 items-start gap-14 md:grid-cols-[1fr_auto_1fr] md:gap-0">
+        <div className="seam-before md:pr-14 md:text-right">
           <p className="mb-7 text-[15px] font-medium text-quiet">Before the patch</p>
           <div className="font-mono text-[15px] leading-[2] text-ink">
             <div className="text-quiet">POST /login</div>
@@ -174,15 +174,18 @@ export function SeamBand() {
             <div className="mt-5 text-2xl font-medium tracking-[-0.02em] text-fail-ink">HTTP 200</div>
             <div>
               {'{"users":[{"username":"'}
-              <mark className="bg-[#ffd2cd] font-bold text-fail-ink">admin</mark>
+              <mark className="seam-mark font-bold">admin</mark>
               {'"}]}'}
             </div>
           </div>
         </div>
 
-        <div aria-hidden className="hidden h-full w-px justify-self-center bg-[linear-gradient(to_bottom,transparent,#e8e4e3_20%,#e8e4e3_80%,transparent)] md:block" />
+        <div
+          aria-hidden
+          className="seam-line hidden h-full w-px justify-self-center bg-[linear-gradient(to_bottom,transparent,#e8e4e3_20%,#e8e4e3_80%,transparent)] md:block md:min-h-[240px]"
+        />
 
-        <div className="md:pl-14">
+        <div className="seam-after md:pl-14">
           <p className="mb-7 text-[15px] font-medium text-quiet">After the patch, same bytes</p>
           <div className="font-mono text-[15px] leading-[2] text-ink">
             <div className="text-quiet">POST /login</div>
@@ -191,10 +194,10 @@ export function SeamBand() {
             <div>{'{"error":"invalid credentials"}'}</div>
           </div>
         </div>
-      </Reveal>
-      <Reveal as="p" delay={120} className="mt-16 text-center text-[15px] text-quiet">
+      </div>
+      <p className="mt-16 text-center text-[15px] text-quiet">
         A real run on the Express demo app: server.js +2 −2, 4 model calls, US$0.0075.
-      </Reveal>
+      </p>
     </section>
   );
 }
@@ -212,8 +215,8 @@ export function ProofStrip() {
   return (
     <section aria-label="By the numbers" className={cn(CONTAINER, "pb-6")}>
       <div className="grid grid-cols-2 gap-x-8 gap-y-12 border-t border-hairline pt-12 lg:grid-cols-4">
-        {STATS.map((s, i) => (
-          <Reveal key={s.label} delay={i * 70}>
+        {STATS.map((s) => (
+          <div key={s.label}>
             <div
               className={cn(
                 "font-heading text-[clamp(2.75rem,5vw,4.5rem)] leading-none font-semibold tracking-[-0.04em]",
@@ -223,7 +226,7 @@ export function ProofStrip() {
               {s.value}
             </div>
             <p className="mt-4 max-w-[20ch] text-[15px] leading-snug text-quiet">{s.label}</p>
-          </Reveal>
+          </div>
         ))}
       </div>
     </section>
@@ -405,9 +408,7 @@ export function Comparison() {
           </tbody>
         </table>
       </Reveal>
-      <Reveal as="p" delay={160} className="mt-6 text-sm text-quiet">
-        Typical list prices. Units differ by product.
-      </Reveal>
+      <p className="mt-6 text-sm text-quiet">Typical list prices. Units differ by product.</p>
     </section>
   );
 }
@@ -457,9 +458,8 @@ export function Platform() {
         lede="Items marked “not live yet” are proposed features, not shipped."
       />
       <div className="grid grid-cols-1 gap-x-16 gap-y-14 md:grid-cols-2">
-        {PLATFORM.map((c, i) => (
-          <Reveal key={c.title} delay={(i % 2) * 80}>
-            <article className="border-t border-hairline pt-7">
+        {PLATFORM.map((c) => (
+          <article key={c.title} className="border-t border-hairline pt-7">
               <div className="flex items-baseline justify-between gap-4">
                 <h3 className="m-0 text-[26px] font-semibold tracking-[-0.03em]">{c.title}</h3>
                 <span className={cn("text-sm", c.live ? "text-pass-ink" : "text-quiet")}>
@@ -468,8 +468,7 @@ export function Platform() {
               </div>
               <p className="mt-3 mb-5 max-w-[44ch] text-[17px] leading-[1.7] text-quiet">{c.body}</p>
               <div className="font-mono text-[13px] leading-[1.8] text-quiet">{c.snippet}</div>
-            </article>
-          </Reveal>
+          </article>
         ))}
       </div>
     </section>
@@ -564,9 +563,8 @@ export function Pricing() {
     <section id="pricing" className={cn(SECTION, "scroll-mt-8 pb-16 sm:pb-20")}>
       <SectionHead label="Pricing" title="Pay for proofs, not seats." />
       <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
-        {TIERS.map((t, i) => (
-          <Reveal key={t.name} delay={i * 90} className="flex">
-            <div className={cn("flex-1 p-9", t.dark ? "bg-ink text-paper" : "border border-hairline")}>
+        {TIERS.map((t) => (
+          <div key={t.name} className={cn("flex flex-col p-9", t.dark ? "bg-ink text-paper" : "border border-hairline")}>
               <h3 className="m-0 text-xl font-medium">{t.name}</h3>
               <div className="mt-8 mb-2 text-[clamp(2.5rem,4vw,3.75rem)] leading-none font-semibold tracking-[-0.045em] whitespace-nowrap">{t.price}</div>
               <p className={cn("mb-9 text-[15px]", t.dark ? "text-lab-quiet" : "text-quiet")}>{t.note}</p>
@@ -575,13 +573,12 @@ export function Pricing() {
                   <li key={f}>{f}</li>
                 ))}
               </ul>
-            </div>
-          </Reveal>
+          </div>
         ))}
       </div>
-      <Reveal as="p" delay={200} className="mt-6 text-sm text-quiet">
+      <p className="mt-6 text-sm text-quiet">
         PR Guard, proof receipts and live targets are proposed features, not live yet.
-      </Reveal>
+      </p>
     </section>
   );
 }

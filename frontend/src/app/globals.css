@@ -474,3 +474,71 @@
 @media (prefers-reduced-motion: reduce) {
   .seam-crack { animation: none; opacity: 0.85; }
 }
+
+
+/* ── Hero load sequence and scroll-driven seam ───────────── */
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero-rise {
+    animation: hero-rise 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation-delay: var(--d, 0ms);
+  }
+  .hero-crack {
+    animation:
+      hero-crack 1.6s cubic-bezier(0.16, 1, 0.3, 1) both,
+      seam-glow 6s ease-in-out 1.6s infinite;
+  }
+}
+@keyframes hero-rise {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes hero-crack {
+  from { scale: 1 0; opacity: 0; }
+  to { scale: 1 1; opacity: 1; }
+}
+
+/* The seam band plays as you scroll: each half slides in from its side, the divider draws,
+   and the leaked "admin" highlights once the before half has arrived. Browsers without
+   scroll-driven animations keep the finished, static state. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .seam-before {
+      animation: seam-left linear both;
+      animation-timeline: view();
+      animation-range: entry 5% cover 35%;
+    }
+    .seam-after {
+      animation: seam-right linear both;
+      animation-timeline: view();
+      animation-range: entry 15% cover 45%;
+    }
+    .seam-line {
+      animation: seam-draw linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 30%;
+      transform-origin: center;
+    }
+    .seam-mark {
+      animation: seam-mark linear both;
+      animation-timeline: view();
+      animation-range: cover 32% cover 48%;
+    }
+  }
+}
+@keyframes seam-left {
+  from { opacity: 0; transform: translateX(-28px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes seam-right {
+  from { opacity: 0; transform: translateX(28px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes seam-draw {
+  from { scale: 1 0; }
+  to { scale: 1 1; }
+}
+@keyframes seam-mark {
+  from { background-color: transparent; color: inherit; }
+  to { background-color: #ffd2cd; color: #b7191c; }
+}
