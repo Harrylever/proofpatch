@@ -12,6 +12,7 @@ import { Mark } from "@/components/logo";
 import { CyclingWord } from "@/components/motion/cycling-word";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
+import { GuardCard } from "@/components/guard-card";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
@@ -342,6 +343,11 @@ export function Home() {
               {run.proof && (
                 <Reveal>
                   <ProofBench finding={proven} proof={run.proof} fix={run.fix} patching={patching} patchFailed={patchFailed} />
+                </Reveal>
+              )}
+              {run.proof && run.finished && (
+                <Reveal>
+                  <GuardCard source={run.source} proof={run.proof.proof === "marker" ? "marker" : "judged"} />
                 </Reveal>
               )}
               {run.proposed && (

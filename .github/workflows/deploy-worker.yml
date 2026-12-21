@@ -108,6 +108,38 @@ jobs:
             sleep 15; waited=$((waited + 15))
           done
 
+      - name: Write PR Guard settings to the worker sandbox
+        env:
+          GUARD_APP_KEY: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+          GUARD_WEBHOOK_SECRET: ${{ secrets.GITHUB_WEBHOOK_SECRET }}
+          GUARD_APP_ID: ${{ vars.GITHUB_APP_ID || '6327833' }}
+        run: |
+          # PR Guard is on when the App private key, the webhook secret, the App id and the
+          # guard-db database URL are all present. The database URL is read from Railway here and
+          # written straight to the sandbox (mode 600): it is never stored in GitHub.
+          DB_URL=""
+          if OUT=$(railway variable list --project "$PROJECT" --environment "$ENVIRONMENT" --service guard-db --json 2>/dev/null); then
+            DB_URL=$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("DATABASE_URL","") if isinstance(d,dict) else "")')
+          fi
+          if [ -z "$GUARD_APP_KEY" ] || [ -z "$GUARD_WEBHOOK_SECRET" ] || [ -z "$DB_URL" ]; then
+            echo "PR Guard stays off: add the GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET repository secrets, and apply guard-db (railway config apply)."
+            CMD='rm -f /root/github_app.pem /root/.github_webhook_secret /root/.github_app_id /root/.database_url'
+          else
+            echo "PR Guard: settings present, writing them to the worker sandbox"
+            KEY_B64=$(printf '%s' "$GUARD_APP_KEY" | base64 -w0)
+            SECRET_B64=$(printf '%s' "$GUARD_WEBHOOK_SECRET" | base64 -w0)
+            DB_B64=$(printf '%s' "$DB_URL" | base64 -w0)
+            CMD="umask 077
+          printf '%s' '$KEY_B64' | base64 -d > /root/github_app.pem
+          printf '%s' '$SECRET_B64' | base64 -d > /root/.github_webhook_secret
+          printf '%s' '$GUARD_APP_ID' > /root/.github_app_id
+          printf '%s' '$DB_B64' | base64 -d > /root/.database_url
+          chmod 600 /root/github_app.pem /root/.github_webhook_secret /root/.github_app_id /root/.database_url
+          test -s /root/github_app.pem && echo 'PR Guard settings written'"
+          fi
+          railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+            --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- "$CMD"
+
       - name: Pull, prepare targets and restart the worker in its sandbox
         run: |
           # The checkout may predate scripts/worker_update.sh, so bootstrap it first, then hand over.

@@ -147,6 +147,24 @@ async function json<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface GuardStatus {
+  /** The worker has PR Guard switched on (GitHub App, webhook secret and database configured). */
+  configured: boolean;
+  repo: string;
+  /** The proofpatch-guard GitHub App is installed on this repository. */
+  installed: boolean;
+  /** Exploits guarded on this repository, re-fired on every pull request. */
+  guarded: number;
+  install_url: string;
+}
+
+/** PR Guard state for a repository, for the run page's Guard card. */
+export async function getGuardStatus(repo: string): Promise<GuardStatus> {
+  const res = await fetch(`${WORKER_URL}/guard/status?repo=${encodeURIComponent(repo)}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`guard status ${res.status}`);
+  return (await res.json()) as GuardStatus;
+}
+
 export async function getHealth(): Promise<Health> {
   return json(await fetch(`${WORKER_URL}/health`, { cache: "no-store" }));
 }

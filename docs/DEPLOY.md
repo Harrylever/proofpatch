@@ -109,6 +109,16 @@ Setup on the worker:
 
 **The risk to weigh:** strangers' repos run their own build steps with internet access on your Railway account, on a throwaway VM. The caps on sandbox runs per visitor and per day (`FULL_RUNS_PER_HOUR`, `FULL_RUNS_PER_DAY`) and `RUN_TIMEOUT_S` bound the cost. A spending limit on the Railway workspace is a sensible second guard.
 
+## PR Guard (G2)
+
+The `proofpatch-guard` GitHub App (Khalide-Technologies org, App ID 6327833, installable by any account) posts the `proofpatch / re-fire` check and PR comments. Its webhook points at `https://worker.example.com/github/webhook`.
+
+- **Database:** `guard-db` is a Railway Postgres declared in `.railway/railway.ts` (apply with `railway config apply` from the repo root; `railway config plan` previews). The schema is created by `backend/proofpatch/migrations/001_guard.sql` when the worker starts.
+- **Repository secrets:** `GITHUB_APP_PRIVATE_KEY` (the App's `.pem` file, whole text) and `GITHUB_WEBHOOK_SECRET` (the App's webhook secret). **Variable:** `GITHUB_APP_ID` (defaults to 6327833) and optionally `GUARD_CHECKS_PER_HOUR` / `GUARD_CHECKS_PER_DAY`.
+- The deploy workflow reads `DATABASE_URL` from the `guard-db` service with the Railway CLI and writes it, the key, the secret and the App id to `/root` files on the worker sandbox (mode 600), never through GitHub secrets or logs. `scripts/railway_worker.sh` exports them with `GUARD=1` when all four files are present; without them PR Guard stays off and `/health` shows `"guard": false`.
+- Checks build and run on throwaway Railway sandboxes (`REMOTE_SANDBOX=1`, as for any other public repo), one check at a time on a lane separate from visitor runs. A check stops after `RUN_TIMEOUT_S` (default 1200 s).
+- Locally: set `GUARD=1`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET` and `DATABASE_URL` (`.env` holds the first four). `TEST_DATABASE_URL` runs the database tests (`backend/tests/test_db.py`), which are skipped otherwise.
+
 ## Check it
 
 - `https://worker.example.com/health` shows `"public": true`, `"sandbox": true` and both targets under `full_sources`.

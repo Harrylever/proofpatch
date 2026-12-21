@@ -51,6 +51,20 @@ fi
 if [ -s /root/.frontend_origin ]; then
   export FRONTEND_ORIGIN="$(cat /root/.frontend_origin)"
 fi
+# PR Guard (G2): on when the App key, webhook secret, App id and database URL are all present.
+# The deploy workflow writes these files from GitHub secrets and the Railway guard-db service.
+if [ -s /root/github_app.pem ] && [ -s /root/.github_webhook_secret ] && [ -s /root/.github_app_id ] \
+   && [ -s /root/.database_url ]; then
+  export GUARD=1
+  export GITHUB_APP_PRIVATE_KEY_PATH=/root/github_app.pem
+  export GITHUB_WEBHOOK_SECRET="$(cat /root/.github_webhook_secret)"
+  export GITHUB_APP_ID="$(tr -d '[:space:]' < /root/.github_app_id)"
+  export GITHUB_APP_SLUG="${GITHUB_APP_SLUG:-proofpatch-guard}"
+  export DATABASE_URL="$(tr -d '[:space:]' < /root/.database_url)"
+  if [ -s /root/.frontend_origin ]; then export SITE_URL="$(cat /root/.frontend_origin)"; fi
+else
+  export GUARD=0
+fi
 # Docker build network policy (read by the worker, not by the throwaway sandboxes: the worker
 # sends --network to whichever Docker daemon DOCKER_HOST points at). A throwaway remote sandbox
 # exists to build an arbitrary repo's own Dockerfile, so the worker defaults to allow when
