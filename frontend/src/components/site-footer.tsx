@@ -56,10 +56,10 @@ export function SiteFooter() {
 
       {/* The wordmark: edge to edge, flush to the bottom, fading out towards it. */}
       <svg
-        viewBox="0 0 1000 150"
+        viewBox="0 0 1000 192"
         aria-hidden
         focusable="false"
-        className="mt-12 block h-auto w-full select-none text-quiet opacity-45 [mask-image:linear-gradient(to_bottom,#000_0%,#000_30%,transparent_92%)]"
+        className="mt-6 block h-auto w-full select-none text-quiet opacity-45 [mask-image:linear-gradient(to_bottom,#000_0%,#000_30%,transparent_92%)]"
       >
         <text
           x="0"
