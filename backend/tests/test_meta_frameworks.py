@@ -134,3 +134,24 @@ def test_query_osv_merges_rows_bridged_by_a_later_record():
     # B bridges the A and C rows through X and Y: one advisory remains
     assert len(rows) == 1 and rows[0]["id"] == "A"
     assert set(rows[0]["aliases"]) >= {"X", "Y", "B", "C"}
+
+
+def test_query_osv_merge_keeps_an_active_alias_reportable():
+    from proofpatch.suites import osv
+    records = {
+        "A": {"id": "A", "aliases": ["X"], "summary": "a", "withdrawn": "2024-01-01T00:00:00Z"},
+        "B": {"id": "B", "aliases": ["X"], "summary": "b"},
+    }
+
+    def fetch(url, body=None):
+        if url.endswith("/v1/querybatch"):
+            return {"results": [{"vulns": [{"id": "A"}, {"id": "B"}]}]}
+        return records[url.rsplit("/", 1)[-1]]
+
+    p = osv.LockedPackage("golang.org/x/net", "v0.25.0", "Go", False, "go.mod")
+    rows = osv.query_osv([p], fetch=fetch)["Go:golang.org/x/net@v0.25.0"]
+    assert len(rows) == 1 and rows[0]["withdrawn"] is False
+    # both withdrawn stays withdrawn
+    records["B"]["withdrawn"] = "2024-02-01T00:00:00Z"
+    rows = osv.query_osv([p], fetch=fetch)["Go:golang.org/x/net@v0.25.0"]
+    assert len(rows) == 1 and rows[0]["withdrawn"] is True

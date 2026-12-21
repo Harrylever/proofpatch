@@ -303,9 +303,13 @@ def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]
                     for i in hits_idx:
                         merged |= {rows[i]["id"], *rows[i]["aliases"]}
                     first = rows[hits_idx[0]]
+                    # the merged row is withdrawn only when every record in it is withdrawn, so an
+                    # active alias keeps the vulnerability reportable
+                    withdrawn = adv["withdrawn"] and all(rows[i]["withdrawn"] for i in hits_idx)
                     for i in reversed(hits_idx[1:]):
                         del rows[i]
                     first["aliases"] = sorted(merged - {first["id"]})
+                    first["withdrawn"] = withdrawn
                     continue
                 rows.append(adv)
             out[k] = rows
