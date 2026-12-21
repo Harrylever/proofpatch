@@ -4,7 +4,7 @@ cannot map is told so plainly instead of ending in a misleading "nothing to prov
 No model calls: package.json dependencies, Python requirement files, and the manifests of other
 ecosystems (go.mod, pom.xml, Gemfile, ...). A folder without a manifest falls back to the imports
 in its source files. Each app found (a monorepo has several) gets a support level:
-  full: mapped, triaged, proven in the sandbox and fixed (Express, Fastify, Hono, NestJS, Next.js, FastAPI, Flask, Django, Laravel)
+  full: mapped, triaged, proven in the sandbox and fixed (Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, FastAPI, Flask, Django, Laravel)
   map:  mapped and triaged; findings stay "found, not yet proven"
   none: not supported yet
 """
@@ -28,9 +28,9 @@ JS_FRAMEWORKS = [
     ("sails", "Sails", "none"),
     ("@loopback/core", "LoopBack", "none"),
     ("next", "Next.js", "full"),
-    ("nuxt", "Nuxt", "none"),
-    ("@sveltejs/kit", "SvelteKit", "none"),
-    ("@remix-run/node", "Remix", "none"),
+    ("nuxt", "Nuxt", "full"),
+    ("@sveltejs/kit", "SvelteKit", "full"),
+    ("@remix-run/node", "Remix", "full"),
     ("hono", "Hono", "full"),
 ]
 FRONTEND_DEPS = {"react", "vue", "svelte", "@angular/core", "solid-js", "preact", "vite"}
@@ -64,6 +64,10 @@ SOURCE_HINTS = [
     (re.compile(r"""require\(['"]fastify['"]\)|from ['"]fastify['"]"""), "Fastify", "JavaScript", "full",
      (".js", ".ts", ".mjs", ".cjs")),
     (re.compile(r"""from ['"]hono['"]"""), "Hono", "TypeScript", "full", (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"""from ['"]@sveltejs/kit['"]|from ['"]@remix-run/"""), "SvelteKit/Remix", "TypeScript", "full",
+     (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"""from ['"]nuxt['"]|from ['"]h3['"]|defineEventHandler\s*\(|from ['"]nitropack"""), "Nuxt",
+     "TypeScript", "full", (".js", ".ts", ".mjs", ".cjs")),
     (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full", (".py",)),
     (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full", (".py",)),
     (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full", (".py",)),
@@ -71,8 +75,8 @@ SOURCE_HINTS = [
     (re.compile(r"^<\?php", re.MULTILINE), "Other PHP", "PHP", "none", (".php",)),
 ]
 NO_FRAMEWORK = "no server framework found"
-SUPPORTED_TEXT = ("proofpatch maps Express, Fastify, Hono, NestJS, Next.js, FastAPI, Flask, Django and Laravel "
-                  "(all proven and fixed in a sandbox)")
+SUPPORTED_TEXT = ("proofpatch maps Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, FastAPI, Flask, "
+                  "Django and Laravel (all proven and fixed in a sandbox)")
 
 
 def _manifests(root: Path) -> list[Path]:

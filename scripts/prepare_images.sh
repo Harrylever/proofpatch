@@ -14,6 +14,9 @@ docker build -t proofpatch/vuln-hono:latest targets/vuln-hono
 docker build -t proofpatch/vuln-fastapi:latest targets/vuln-fastapi
 docker build -t proofpatch/vuln-flask:latest targets/vuln-flask
 docker build -t proofpatch/vuln-next:latest targets/vuln-next
+docker build -t proofpatch/vuln-remix:latest targets/vuln-remix
+docker build -t proofpatch/vuln-sveltekit:latest targets/vuln-sveltekit
+docker build -t proofpatch/vuln-nuxt:latest targets/vuln-nuxt
 docker build -t proofpatch/vuln-django:latest targets/vuln-django
 docker build -t proofpatch/vuln-laravel:latest targets/vuln-laravel
 echo "Images ready:"

@@ -52,7 +52,7 @@ def test_monorepo_lists_each_app(tmp_path):
     pkg(tmp_path, {"@sveltejs/kit": "^2"}, "apps/web")
     d = detect(tmp_path)
     by = {a["path"]: (a["framework"], a["support"]) for a in d["apps"]}
-    assert by == {"apps/api": ("NestJS", "full"), "apps/web": ("SvelteKit", "none")}
+    assert by == {"apps/api": ("NestJS", "full"), "apps/web": ("SvelteKit", "full")}
     assert d["supported"]
 
 

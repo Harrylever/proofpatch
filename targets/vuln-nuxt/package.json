@@ -1,0 +1,9 @@
+{
+  "name": "vuln-nuxt-target",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Deliberately vulnerable demo target for proofpatch. Never deploy.",
+  "type": "module",
+  "scripts": { "build": "nuxt build", "start": "node .output/server/index.mjs" },
+  "dependencies": { "better-sqlite3": "^11.3.0", "nuxt": "^3.14.159" }
+}

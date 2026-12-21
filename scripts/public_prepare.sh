@@ -30,6 +30,9 @@ docker build -q -t proofpatch/cache:nodegoat workdir/nodegoat >/dev/null
 docker build -q -t proofpatch/cache:vuln-fastapi targets/vuln-fastapi >/dev/null
 docker build -q -t proofpatch/cache:vuln-flask targets/vuln-flask >/dev/null
 docker build -q -t proofpatch/cache:vuln-next targets/vuln-next >/dev/null
+docker build -q -t proofpatch/cache:vuln-remix targets/vuln-remix >/dev/null
+docker build -q -t proofpatch/cache:vuln-sveltekit targets/vuln-sveltekit >/dev/null
+docker build -q -t proofpatch/cache:vuln-nuxt targets/vuln-nuxt >/dev/null
 docker build -q -t proofpatch/cache:vuln-django targets/vuln-django >/dev/null
 docker build -q -t proofpatch/cache:vuln-laravel targets/vuln-laravel >/dev/null
 
@@ -50,6 +53,9 @@ check nodegoat workdir/nodegoat /home/node/app node:node
 check vuln-fastapi targets/vuln-fastapi /app 65534:65534
 check vuln-flask targets/vuln-flask /app 65534:65534
 check vuln-next targets/vuln-next /app node:node
+check vuln-remix targets/vuln-remix /app node:node
+check vuln-sveltekit targets/vuln-sveltekit /app node:node
+check vuln-nuxt targets/vuln-nuxt /app node:node
 check vuln-django targets/vuln-django /app 65534:65534
 check vuln-laravel targets/vuln-laravel /app 65534:65534
 

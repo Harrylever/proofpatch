@@ -57,6 +57,43 @@ def _is_hono_input_call(n: Node) -> bool:
         return False
     fn = n.child_by_field_name("function")
     return fn is not None and fn.type == "member_expression" and bool(HONO_REQ_RE.match(_text(fn)))
+
+
+# Meta-framework request input (SvelteKit, Remix, Nuxt): request bodies, URL search params, route
+# params and Nitro's event helpers.
+REQUEST_BODY_RE = re.compile(r"(?:^|\.)(?:request|req)\.(json|formData|text|blob|arrayBuffer)$")
+SEARCH_PARAMS_GET_RE = re.compile(r"\.searchParams\.(get|getAll|has)$")
+SEARCH_PARAMS_MEMBER_RE = re.compile(r"\.searchParams$")
+FRAMEWORK_PARAMS_RE = re.compile(r"^(?:event\.)?params(?:\.[\w$]+)*$")
+NUXT_INPUT_FUNCS = {"getQuery", "readBody", "readRawBody", "getRouterParam", "getHeader",
+                    "getHeaders", "readMultipartFormData", "getValidatedQuery"}
+
+
+def _framework_input(n: Node, rel: str) -> str | None:
+    """Source text when `n` reads request input through a meta-framework's own API."""
+    from .routes import framework_file
+    fw = framework_file(rel)
+    if fw is None:
+        return None
+    if n.type == "call_expression":
+        fn = n.child_by_field_name("function")
+        if fn is None:
+            return None
+        if fn.type == "member_expression":
+            t = _text(fn)
+            if REQUEST_BODY_RE.search(t):
+                return f"{t}()"
+            if SEARCH_PARAMS_GET_RE.search(t):
+                return _text(n)
+            if fw == "nuxt" and _text(fn.child_by_field_name("property")) in NUXT_INPUT_FUNCS:
+                return _text(n)
+        elif fn.type == "identifier" and fw == "nuxt" and _text(fn) in NUXT_INPUT_FUNCS:
+            return _text(n)
+    elif n.type == "member_expression":
+        t = _text(n)
+        if SEARCH_PARAMS_MEMBER_RE.search(t) or FRAMEWORK_PARAMS_RE.match(t):
+            return t
+    return None
 FUNC_TYPES = {"arrow_function", "function_expression", "function", "function_declaration",
               "generator_function", "method_definition"}
 NEST_INPUTS = {"Body", "Param", "Query", "Headers", "Req", "Ip", "Session", "UploadedFile"}
@@ -1472,6 +1509,9 @@ def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> lis
                 seen.setdefault(f"{_text(fn)}()", Source(f"{_text(fn)}()", _line(n)))
         elif n.type == "call_expression" and _is_hono_input_call(n):
             seen.setdefault(_text(n), Source(_text(n), _line(n)))
+        fsrc = _framework_input(n, rel)
+        if fsrc:
+            seen.setdefault(fsrc, Source(fsrc, _line(n)))
     for _, label, line, _ in nest_inputs:
         seen.setdefault(label, Source(label, line))
     if is_next_file(rel):
@@ -1525,10 +1565,16 @@ def _expr_taint(n: Node | None, tainted: dict[str, str], where: str = "") -> str
             return f"{_text(fn)}() ({at})"  # await req.json(): the request body itself
         if _is_hono_input_call(n):
             return f"{_text(n)} ({at})"  # Hono: c.req.query('cmd'), await c.req.json()
+        fsrc = _framework_input(n, where)
+        if fsrc:
+            return f"{fsrc} ({at})"
     if n.type == "member_expression":
         t = _text(n)
         if t in tainted:  # exact key: `dto.qty` mapped to "" means the field is known safe
             return tainted[t] or None
+        fsrc = _framework_input(n, where)
+        if fsrc:
+            return f"{fsrc} ({at})"
         base = _base_ident(n)
         if base is not None and base in tainted:  # @Req() request: the whole object is input
             return tainted[base] or None
@@ -2354,6 +2400,12 @@ class _JsAnalyzer:
             v = source_val(text, self.file, _line(n))
             self.arg_vals[n.id] = v
             return v
+        fsrc = _framework_input(n, self.file)
+        if fsrc:
+            self.sources_seen.append((fsrc, _line(n)))
+            v = source_val(fsrc, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
         prop_name = _text(prop) if prop is not None else ""
         if obj is not None and obj.type == "identifier":
             base = _text(obj)
@@ -2448,6 +2500,12 @@ class _JsAnalyzer:
             text = _text(n)
             self.sources_seen.append((text, _line(n)))
             v = source_val(text, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        fsrc = _framework_input(n, self.file)
+        if fsrc:
+            self.sources_seen.append((fsrc, _line(n)))
+            v = source_val(fsrc, self.file, _line(n))
             self.arg_vals[n.id] = v
             return v
         if fn is not None:
@@ -3400,10 +3458,15 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         hinit[name] = f"{label} ({hfile}:{line})"
         for f in safe:
             hinit[f"{name}.{f}"] = ""  # a DTO field coerced to a number/boolean/enum: not tainted
-    from .routes import is_next_file
+    from .routes import framework_file, is_next_file
     if is_next_file(hfile):
         for pname in _next_params(handler):
             hinit.setdefault(pname, f"route params ({hfile}:{_line(handler)})")  # never coerced
+    if framework_file(hfile) in {"sveltekit", "remix"}:
+        hparams = handler.child_by_field_name("parameters")
+        if hparams is not None and re.search(r"\bparams\b", _text(hparams)):
+            hinit.setdefault("params", f"route params ({hfile}:{_line(handler)})")
+            hinit.setdefault("event.params", f"route params ({hfile}:{_line(handler)})")
     if fr.server_action:
         for name in _param_names(handler):
             hinit.setdefault(name, f"server action argument ({hfile}:{_line(handler)})")

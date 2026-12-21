@@ -1333,6 +1333,12 @@ def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
                    "request.nextUrl.searchParams."))
     port = _guess_port(root)
     env.setdefault("PORT", str(port))  # apps that read process.env.PORT listen where the probe looks
+    if "nuxt" in deps:
+        env.setdefault("NITRO_PORT", str(port))
+        env.setdefault("NITRO_HOST", "0.0.0.0")
+        env.setdefault("HOST", "0.0.0.0")
+    if "@sveltejs/kit" in deps:
+        env.setdefault("HOST", "0.0.0.0")
     return TargetSpec(label=pkg.get("name") or root.name, port=port, env=env, services=services,
                       health_path="/health" if "'/health'" in _read(root / "server.js") else "/")
 

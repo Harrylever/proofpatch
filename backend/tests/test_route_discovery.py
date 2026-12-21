@@ -129,3 +129,18 @@ def test_21_hono_routes_subapps_and_on_methods():
     assert pairs("21_hono", "high") == {
         ("GET", "/ping"), ("POST", "/login"), ("GET", "/multi"), ("POST", "/multi"),
         ("GET", "/users/:id"), ("GET", "/users/search"), ("GET", "/admin/stats")}
+
+
+def test_22_sveltekit_endpoints():
+    assert pairs("22_sveltekit", "high") == {
+        ("GET", "/api/ping"), ("POST", "/api/ping"), ("DELETE", "/users/:id"), ("GET", "/health")}
+
+
+def test_23_remix_flat_routes():
+    assert pairs("23_remix", "high") == {
+        ("GET", "/api/ping"), ("POST", "/api/ping"), ("GET", "/users/:id"), ("GET", "/")}
+
+
+def test_24_nuxt_server_routes():
+    assert pairs("24_nuxt", "high") == {
+        ("GET", "/api/ping"), ("DELETE", "/api/users/:id"), ("ANY", "/health")}

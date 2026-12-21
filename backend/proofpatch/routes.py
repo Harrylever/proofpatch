@@ -1267,10 +1267,10 @@ def _next_url(segments: list[str], app: bool = False) -> str | None:
             return None
         if not s or (s.startswith("(") and s.endswith(")")) or (app and s.startswith("@")):
             continue
-        m = re.fullmatch(r"\[\[\.\.\.(.+)\]\]|\[\.\.\.(.+)\]|\[(.+)\]", s)
+        m = re.fullmatch(r"\[\[\.\.\.(.+)\]\]|\[\.\.\.(.+)\]|\[\[(.+)\]\]|\[(.+)\]", s)
         if m:
             name = next(g for g in m.groups() if g)
-            out.append("*" + name if "..." in s else ":" + name)
+            out.append("*" + name if ("..." in s or s.startswith("[[")) else ":" + name)
         else:
             out.append(s)
     return "/" + "/".join(out) if out else "/"
@@ -1684,8 +1684,159 @@ def discover_next(ri) -> list[FoundRoute]:
     return out
 
 
+# ----- Remix, SvelteKit and Nuxt: file-based server routes ------------------------------------
+SVELTEKIT_ROUTE = re.compile(r"(?:^|/)src/routes/(?:(.+)/)?\+server\.[cm]?[jt]sx?$")
+REMIX_ROUTE = re.compile(r"(?:^|/)app/routes/(.+)\.[cm]?[jt]sx?$")
+NUXT_ROUTE = re.compile(r"(?:^|/)server/(api|routes)/(.+)\.[cm]?[jt]s$")
+NUXT_METHOD_SUFFIX = re.compile(r"^(.*)\.(get|post|put|patch|delete|head|options)$", re.I)
+NEXT_ROUTE_FILE = re.compile(r"(?:^|/)route\.[cm]?[jt]sx?$")
+
+
+def framework_file(rel: str) -> str | None:
+    """Which meta-framework's server-route convention this file follows, if any."""
+    if NEXT_APP_ROUTE.search(rel) or NEXT_PAGES_API.search(rel):
+        return "next"
+    if SVELTEKIT_ROUTE.search(rel):
+        return "sveltekit"
+    if REMIX_ROUTE.search(rel) and not NEXT_ROUTE_FILE.search(rel):
+        return "remix"
+    if NUXT_ROUTE.search(rel):
+        return "nuxt"
+    return None
+
+
+def _exported_named_fns(sym: "_Syms", root: Node, wanted: set[str]) -> list[tuple[str, Node, int]]:
+    """(exported name, function node, line) for each top-level export whose name is in `wanted`."""
+    out: list[tuple[str, Node, int]] = []
+    for n in root.named_children:
+        if n.type != "export_statement":
+            continue
+        decl, value = n.child_by_field_name("declaration"), n.child_by_field_name("value")
+        if decl is not None and decl.type == "function_declaration":
+            nm = decl.child_by_field_name("name")
+            if nm is not None and _text(nm) in wanted:
+                out.append((_text(nm), decl, _line(nm)))
+        elif decl is not None and decl.type == "lexical_declaration":
+            for d in decl.named_children:
+                if d.type != "variable_declarator":
+                    continue
+                nm, v = d.child_by_field_name("name"), d.child_by_field_name("value")
+                if nm is None or _text(nm) not in wanted or v is None:
+                    continue
+                fn = sym.funcs.get(_text(v)) if v.type == "identifier" else (v if v.type in FUNC_TYPES else None)
+                if fn is not None:
+                    out.append((_text(nm), fn, _line(nm)))
+        elif value is not None and value.type == "identifier" and _text(value) in wanted \
+                and _text(value) in sym.funcs:
+            out.append((_text(value), sym.funcs[_text(value)], _line(value)))
+        else:
+            for c in n.children:
+                if c.type != "export_clause":
+                    continue
+                for spec in c.named_children:
+                    nm, al = spec.child_by_field_name("name"), spec.child_by_field_name("alias")
+                    if nm is None:
+                        continue
+                    exported = _text(al or nm)
+                    if exported in wanted and _text(nm) in sym.funcs:
+                        out.append((exported, sym.funcs[_text(nm)], _line(spec)))
+    return out
+
+
+def _nuxt_handler(sym: "_Syms", root: Node) -> Node | None:
+    """`export default defineEventHandler(async (event) => ...)`, unwrapped to the handler."""
+    wrappers = {"defineEventHandler", "eventHandler", "defineLazyEventHandler", "defineCachedEventHandler"}
+    for n in root.named_children:
+        if n.type != "export_statement" or not any(c.type == "default" for c in n.children):
+            continue
+        for c in n.named_children:
+            if c.type in FUNC_TYPES:
+                return c
+            if c.type == "identifier":
+                return sym.funcs.get(_text(c))
+            if c.type == "call_expression":
+                fn, args = c.child_by_field_name("function"), c.child_by_field_name("arguments")
+                if fn is None or _text(fn) not in wrappers or args is None or not args.named_children:
+                    continue
+                a = args.named_children[0]
+                if a.type in FUNC_TYPES:
+                    return a
+                if a.type == "identifier":
+                    return sym.funcs.get(_text(a))
+    return None
+
+
+def discover_sveltekit(ri) -> list[FoundRoute]:
+    """SvelteKit endpoints: `src/routes/**/+server.ts` exporting GET/POST/... handlers."""
+    out: list[FoundRoute] = []
+    for rel in ri.idx:
+        m = SVELTEKIT_ROUTE.search(rel)
+        if not m:
+            continue
+        segs = m.group(1).split("/") if m.group(1) else []
+        url = _next_url(segs)
+        if url is None:
+            continue
+        sym, root = _Syms(rel, ri.idx[rel].root), ri.idx[rel].root
+        for method, fn, line in _exported_named_fns(sym, root, NEXT_METHODS):
+            out.append(FoundRoute(method, url, url, rel, line, [fn], fn, obj_id=f"sveltekit:{rel}"))
+    return out
+
+
+def discover_remix(ri) -> list[FoundRoute]:
+    """Remix flat routes: `app/routes/api.ping.ts` -> `/api/ping`; `loader` is GET, `action` POST."""
+    out: list[FoundRoute] = []
+    for rel in ri.idx:
+        m = REMIX_ROUTE.search(rel)
+        if not m or NEXT_ROUTE_FILE.search(rel):
+            continue
+        parts: list[str] = []
+        for seg in m.group(1).split("."):
+            if not seg or seg == "_index" or seg.startswith("_"):
+                continue  # pathless layout segments and the index marker are not in the URL
+            if seg == "$":
+                parts.append("*splat")
+            elif seg.startswith("$"):
+                parts.append(":" + seg[1:])
+            else:
+                parts.append(seg)
+        url = "/" + "/".join(parts) if parts else "/"
+        sym, root = _Syms(rel, ri.idx[rel].root), ri.idx[rel].root
+        for name, fn, line in _exported_named_fns(sym, root, {"loader", "action"}):
+            method = "GET" if name == "loader" else "POST"
+            out.append(FoundRoute(method, url, url, rel, line, [fn], fn, obj_id=f"remix:{rel}"))
+    return out
+
+
+def discover_nuxt(ri) -> list[FoundRoute]:
+    """Nuxt/Nitro server routes: `server/api/ping.get.ts` -> GET /api/ping."""
+    out: list[FoundRoute] = []
+    for rel in ri.idx:
+        m = NUXT_ROUTE.search(rel)
+        if not m:
+            continue
+        prefix, rest = m.group(1), m.group(2)
+        segs = rest.split("/")
+        method = "ANY"
+        sm = NUXT_METHOD_SUFFIX.match(segs[-1])
+        if sm:
+            segs[-1], method = sm.group(1), sm.group(2).upper()
+        if segs and segs[-1] == "index":
+            segs = segs[:-1]
+        url = _next_url(segs)
+        if url is None:
+            continue
+        url = _join("/api", url) if prefix == "api" else url
+        sym, root = _Syms(rel, ri.idx[rel].root), ri.idx[rel].root
+        fn = _nuxt_handler(sym, root)
+        if fn is None:
+            continue
+        out.append(FoundRoute(method, url, url, rel, _line(fn), [fn], fn, obj_id=f"nuxt:{rel}"))
+    return out
+
+
 def discover(ri) -> list[FoundRoute]:
     d = Discovery(ri)
     d._bind_params()
     d.scan()
-    return d.found() + discover_next(ri)
+    return d.found() + discover_next(ri) + discover_sveltekit(ri) + discover_remix(ri) + discover_nuxt(ri)

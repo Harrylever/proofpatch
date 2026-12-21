@@ -80,6 +80,24 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         compile="node_modules/.bin/next build",  # `next start` serves .next/, not the source
     ),
     AllowedTarget(
+        key="vuln-remix", label="Remix app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-remix",),
+        path=REPO_ROOT / "targets" / "vuln-remix", workdir="/app",
+        compile="node_modules/.bin/remix vite:build",
+    ),
+    AllowedTarget(
+        key="vuln-sveltekit", label="SvelteKit app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-sveltekit",),
+        path=REPO_ROOT / "targets" / "vuln-sveltekit", workdir="/app",
+        compile="node_modules/.bin/vite build",
+    ),
+    AllowedTarget(
+        key="vuln-nuxt", label="Nuxt app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nuxt",),
+        path=REPO_ROOT / "targets" / "vuln-nuxt", workdir="/app",
+        compile="NUXT_TELEMETRY_DISABLED=1 node_modules/.bin/nuxt build",
+    ),
+    AllowedTarget(
         key="vuln-django", label="Django app",
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-django",),
         path=REPO_ROOT / "targets" / "vuln-django", workdir="/app",
