@@ -123,3 +123,28 @@ fastify.route({ method: 'GET', url: '/run', handler });
 """}
     paths = map_sources(srcs)
     assert sink_for(paths, "/run", "sql").sink.tainted
+
+
+def test_fastify_method_style_handler_in_route_object():
+    srcs = {"server.js": b"""const fastify = require('fastify')();
+fastify.route({ method: 'GET', url: '/run', async handler(request, reply) {
+  return reply.send(execSync(request.query.cmd));
+} });
+"""}
+    paths = map_sources(srcs)
+    assert sink_for(paths, "/run", "shell").sink.tainted
+
+
+def test_fastify_imported_shorthand_handler_resolves():
+    srcs = {
+        "server.js": b"""const fastify = require('fastify')();
+const { handler } = require('./handler');
+fastify.route({ method: 'GET', url: '/run', handler });
+""",
+        "handler.js": b"""exports.handler = function (request, reply) {
+  return reply.send(execSync(request.query.cmd));
+};
+""",
+    }
+    paths = map_sources(srcs)
+    assert sink_for(paths, "/run", "shell").sink.tainted

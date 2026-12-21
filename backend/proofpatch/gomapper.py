@@ -59,16 +59,51 @@ def _walk(n: Node):
         yield from _walk(c)
 
 
+_GO_SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'",
+                      "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+
+
+def _go_unescape(t: str) -> str:
+    """Decode Go escape sequences in an interpreted string without reinterpreting existing UTF-8
+    bytes (`"/café"` stays `/café`; `"\\u00e9"` becomes `é`)."""
+    out: list[str] = []
+    i = 0
+    while i < len(t):
+        c = t[i]
+        if c != "\\" or i + 1 >= len(t):
+            out.append(c)
+            i += 1
+            continue
+        n = t[i + 1]
+        if n in _GO_SIMPLE_ESCAPES:
+            out.append(_GO_SIMPLE_ESCAPES[n])
+            i += 2
+        elif n in "01234567" and i + 3 < len(t) and re.fullmatch(r"[0-7]{3}", t[i + 1:i + 4]):
+            out.append(chr(int(t[i + 1:i + 4], 8)))  # `\160` -> 'p'
+            i += 4
+        elif n == "x" and i + 3 < len(t) and re.fullmatch(r"[0-9a-fA-F]{2}", t[i + 2:i + 4]):
+            out.append(chr(int(t[i + 2:i + 4], 16)))
+            i += 4
+        elif n == "u" and i + 5 < len(t) and re.fullmatch(r"[0-9a-fA-F]{4}", t[i + 2:i + 6]):
+            out.append(chr(int(t[i + 2:i + 6], 16)))
+            i += 6
+        elif n == "U" and i + 9 < len(t) and re.fullmatch(r"[0-9a-fA-F]{8}", t[i + 2:i + 10]):
+            cp = int(t[i + 2:i + 10], 16)
+            out.append(chr(cp) if cp <= 0x10FFFF else "\ufffd")
+            i += 10
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def _strval(n: Node | None) -> str | None:
     if n is None or n.type not in {"interpreted_string_literal", "raw_string_literal"}:
         return None
     t = _text(n)
     if n.type == "raw_string_literal":
         return t[1:-1]
-    try:
-        return bytes(t[1:-1], "utf8").decode("unicode_escape")
-    except UnicodeDecodeError:
-        return t[1:-1]
+    return _go_unescape(t[1:-1])
 
 
 def _path_norm(p: str) -> str:
@@ -135,6 +170,17 @@ class GoRepo:
     def pkg_of(self, rel: str, local: str) -> str:
         return self.imports.get(rel, {}).get(local, "")
 
+    def package_dir(self, import_path: str) -> str | None:
+        """The collected source directory for an import path: the longest trailing path suffix
+        that is a directory of Go files in this repo."""
+        dirs = {posixpath.dirname(r) for r in self.trees}
+        segs = import_path.strip("/").split("/")
+        for k in range(len(segs), 0, -1):
+            cand = "/".join(segs[-k:])
+            if cand in dirs:
+                return cand
+        return None
+
     def resolve_handler(self, rel: str, expr: Node | None, depth: int = 0) -> tuple[str, Node] | None:
         if expr is None or depth > 4:
             return None
@@ -157,11 +203,11 @@ class GoRepo:
                 hit = self.methods.get((d, recv_type, _text(fld)))
                 if hit:
                     return hit
-            # package-qualified handler: http.HandlerFunc(h) / handlers.Ping
+            # package-qualified handler: `handlers.Ping` lives in the imported package's directory
             if op.type == "identifier" and _text(op) in self.imports.get(rel, {}):
-                hit = self.funcs.get((d, _text(fld)))
-                if hit:
-                    return hit
+                pdir = self.package_dir(self.imports[rel][_text(op)])
+                hit = self.funcs.get((pdir, _text(fld))) if pdir is not None else None
+                return hit  # never a same-named function of the importing package
             if op.type == "identifier":
                 for key, val in self.methods.items():
                     if key[0] == d and key[2] == _text(fld):
@@ -287,8 +333,9 @@ def _is_nethttp_default(repo: GoRepo, rel: str, n: Node) -> bool:
             and repo.pkg_of(rel, _text(op)) == "net/http" and _text(fld) == "DefaultServeMux")
 
 
-ROUTER_TYPES = {"gin.Engine": "gin", "echo.Echo": "echo", "fiber.App": "fiber",
-                "chi.Router": "chi", "mux.Router": "mux", "http.ServeMux": "nethttp"}
+ROUTER_TYPES = {"gin.Engine": "gin", "gin.RouterGroup": "gin", "echo.Echo": "echo", "echo.Group": "echo",
+                "fiber.App": "fiber", "fiber.Group": "fiber", "chi.Router": "chi", "mux.Router": "mux",
+                "http.ServeMux": "nethttp"}
 
 
 def _param_router_kind(ty: str, imports: dict[str, str] | None = None) -> str | None:
@@ -403,8 +450,10 @@ def _apply_mounts(repo: GoRepo, rel: str, node: Node, env: dict[str, tuple[str, 
 
 
 def _build_scopes(repo: GoRepo, rel: str, node: Node, env: dict[str, tuple[str, str]],
-                  scopes: dict[int, dict[str, tuple[str, str]]]) -> None:
-    """Walk one lexical scope in declaration order, recording each block's visible router bindings."""
+                  scopes: dict[int, dict[str, tuple[str, str]]],
+                  bound: dict[str, tuple[str, str]] | None = None) -> None:
+    """Walk one lexical scope in declaration order, recording each block's visible router bindings.
+    `bound` is what one call site passes for a function's router parameters."""
     imports = repo.imports.get(rel, {})
     local = dict(env)
     if node.type in FUNC_TYPES:
@@ -412,6 +461,7 @@ def _build_scopes(repo: GoRepo, rel: str, node: Node, env: dict[str, tuple[str, 
             kind = _param_router_kind(ty, imports)
             if name and kind:
                 local[name] = (kind, "")
+        local.update(bound or {})
         body = node.child_by_field_name("body")
         if body is not None and body.type == "block":
             _build_scopes(repo, rel, body, local, scopes)
@@ -423,6 +473,7 @@ def _build_scopes(repo: GoRepo, rel: str, node: Node, env: dict[str, tuple[str, 
         return
     for child in node.named_children:
         _build_stmt(repo, rel, child, local, scopes, None)
+    scopes[node.id] = dict(local)  # package-level routers
 
 
 def _build_stmt(repo: GoRepo, rel: str, child: Node, local: dict[str, tuple[str, str]],
@@ -483,17 +534,70 @@ def _mux_pattern(pat: str) -> tuple[str, str]:
     return method, rest
 
 
+MAX_ROUTER_CONTEXTS = 500  # (helper, router arguments) pairs scanned per repo
+
+
+def _router_call(repo: GoRepo, rel: str, n: Node, lookup) -> tuple[str, Node, dict[str, tuple[str, str]]] | None:
+    """`setup(r.Group("/api"))` -> (file, `setup`, {its parameter: router kind and prefix})."""
+    fn, args = n.child_by_field_name("function"), n.child_by_field_name("arguments")
+    if fn is None or args is None or fn.type not in {"identifier", "selector_expression"}:
+        return None
+    vals = [_resolve_binding(repo, rel, a, lookup) for a in args.named_children]
+    if not any(vals):
+        return None
+    callee = repo.resolve_handler(rel, fn)
+    if callee is None:
+        return None
+    bound = {name: val for (name, _), val in zip(_func_params(callee[1]), vals) if name and val}
+    return (*callee, bound) if bound else None
+
+
 def go_routes(repo: GoRepo) -> list[GoRoute]:
-    out: list[GoRoute] = []
+    """Routes of every function. A helper that is handed a router is scanned once per distinct
+    router it receives, so `setup(r.Group("/a"))` and `setup(r.Group("/b"))` both register."""
+    scopes: dict[int, dict[str, tuple[str, str]]] = {}
+    file_env: dict[str, dict[str, tuple[str, str]]] = {}
+    tops: list[tuple[str, Node]] = []
     for rel, root in repo.trees.items():
-        scopes: dict[int, dict[str, tuple[str, str]]] = {root.id: {}}
         _build_scopes(repo, rel, root, {}, scopes)
-        _scan_routes(repo, rel, root, scopes, out)
+        file_env[rel] = scopes[root.id]
+        tops += [(rel, c) for c in root.named_children]
+    first: dict[int, tuple[list[GoRoute], list]] = {}
+    for rel, node in tops:
+        first[node.id] = ([], [])
+        _scan_routes(repo, rel, node, scopes, *first[node.id])
+    helpers = {callee.id for _, calls in first.values() for _, callee, _ in calls}
+    out: list[GoRoute] = []
+    seen: set[tuple] = set()
+    reached: set[int] = set()
+
+    def follow(calls: list) -> None:
+        todo = list(calls)
+        while todo and len(seen) < MAX_ROUTER_CONTEXTS:
+            crel, callee, bound = todo.pop(0)
+            key = (callee.id, tuple(sorted(bound.items())))
+            if key in seen:
+                continue
+            seen.add(key)
+            reached.add(callee.id)
+            local_scopes: dict[int, dict[str, tuple[str, str]]] = {}
+            _build_scopes(repo, crel, callee, file_env[crel], local_scopes, bound)
+            _scan_routes(repo, crel, callee, local_scopes, out, todo)
+
+    for _, node in tops:
+        if node.id not in helpers:
+            out += first[node.id][0]
+            follow(first[node.id][1])
+    for _, node in tops:  # helpers that only call each other: keep their routes, prefix unknown
+        if node.id in helpers and node.id not in reached:
+            out += first[node.id][0]
     return out
 
 
 def _scan_routes(repo: GoRepo, rel: str, node: Node, scopes: dict[int, dict[str, tuple[str, str]]],
-                 out: list[GoRoute], extra: dict[int, dict[str, tuple[str, str]]] | None = None) -> None:
+                 out: list[GoRoute], calls: list,
+                 extra: dict[int, dict[str, tuple[str, str]]] | None = None) -> None:
+    """Append the routes registered in `node`, and to `calls` each call that passes a router on."""
     extra = extra or {}
     # a `r.Route("/x", func(r chi.Router) { ... })` body is scanned once, under its prefix
     skip: set[int] = set()
@@ -506,10 +610,18 @@ def _scan_routes(repo: GoRepo, rel: str, node: Node, scopes: dict[int, dict[str,
                 an = args.named_children
                 if len(an) == 2 and an[1].type == "func_literal":
                     skip.add(an[1].id)
+            if fn is not None and fn.type == "selector_expression" \
+                    and _text(fn.child_by_field_name("field")) == "Methods":
+                obj = fn.child_by_field_name("operand")
+                if obj is not None and obj.type == "call_expression":
+                    skip.add(obj.id)  # handled by the Methods branch with its method list
     lookup = lambda n, name: _lookup(scopes, extra, n, name)
     for n in _walk_skip(node, skip):
         if n.type != "call_expression":
             continue
+        handed = _router_call(repo, rel, n, lookup)
+        if handed is not None:
+            calls.append(handed)
         fn = n.child_by_field_name("function")
         if fn is None or fn.type != "selector_expression":
             continue
@@ -531,7 +643,7 @@ def _scan_routes(repo: GoRepo, rel: str, node: Node, scopes: dict[int, dict[str,
                 if cb_params and cb_params[0][0]:
                     inner_extra[cb.id] = {**inner_extra.get(cb.id, {}),
                                           cb_params[0][0]: (base[0], _join(base[1], p))}
-                _scan_routes(repo, rel, cb, scopes, out, inner_extra)
+                _scan_routes(repo, rel, cb, scopes, out, calls, inner_extra)
             continue
         # mounts are folded into router bindings by _apply_mounts
         if name == "Mount":
@@ -552,6 +664,14 @@ def _scan_routes(repo: GoRepo, rel: str, node: Node, scopes: dict[int, dict[str,
                 method, p = _mux_pattern(pat)
                 h = repo.resolve_handler(rel, arg_nodes[-1])
                 out.append(GoRoute(method, _path_norm(_join(base[1], p)), rel, rel, _line(n), h))
+            continue
+
+        # gorilla without Methods: r.HandleFunc("/x", h) matches every method
+        if name == "HandleFunc" and base and base[0] == "mux" and len(arg_nodes) >= 2:
+            p = _strval(arg_nodes[0])
+            if p is not None:
+                h = repo.resolve_handler(rel, arg_nodes[-1])
+                out.append(GoRoute("ANY", _path_norm(_join(base[1], p)), rel, rel, _line(n), h))
             continue
 
         # gorilla: r.HandleFunc("/x", h).Methods("GET", "POST")
@@ -773,8 +893,11 @@ def _classify_call(ctx: _Ctx, n: Node) -> tuple[str, str, Node | None] | None:
         label = f"{_text(op)}.{name}"
         if pkg == "os/exec" and name in SHELL_FUNCS:
             rest = arg_nodes[1:] if name == "CommandContext" else arg_nodes  # skip ctx
+            for a in rest:  # a request-derived operand outranks a merely dynamic one (e.g. a variable)
+                if _taint_of(ctx, a):
+                    return "shell", label, a
             for a in rest:
-                if _taint_of(ctx, a) or _is_dynamic(ctx, a):
+                if _is_dynamic(ctx, a):
                     return "shell", label, a
             return None
         if pkg == "os" and name in PATH_FUNCS:
@@ -925,7 +1048,10 @@ def _scan_callee(ctx: _Ctx, n: Node, out: list, depth: int) -> None:
     arg_nodes = list(args.named_children)
     tainted_args = [(i, _taint_of(ctx, a)) for i, a in enumerate(arg_nodes)]
     tainted_args = [(i, h) for i, h in tainted_args if h]
-    if not tainted_args:
+    # the request/context object itself passed to a helper (`run(r)`) keeps its identity
+    req_args = [i for i, a in enumerate(arg_nodes)
+                if ctx.var is not None and a.type == "identifier" and _text(a) == ctx.var]
+    if not tainted_args and not req_args:
         return
     rel, node = ctx.rel, fn
     if fn.type == "identifier":
@@ -950,6 +1076,10 @@ def _scan_callee(ctx: _Ctx, n: Node, out: list, depth: int) -> None:
     for i, trace in tainted_args:
         if i < len(params) and params[i][0]:
             sub.env[params[i][0]] = trace
+    for i in req_args:
+        if i < len(params) and params[i][0]:
+            sub.kind, sub.var = ctx.kind, params[i][0]
+            break
     _scan_body(sub, node.child_by_field_name("body"), out, depth + 1)
     ctx.sources.update(sub.sources)
 

@@ -373,12 +373,55 @@ def _parse_go_mod(text: str, acc: _Acc) -> None:
             acc.add(mod, ver, direct)
 
 
-def _parse_go_sum(text: str, acc: _Acc) -> None:
+def _go_replace_map(text: str) -> dict[str, tuple[set[str], bool, set[str]]]:
+    """module -> (replaced versions, module-wide flag, versions of the same module that replace it)."""
+    out: dict[str, tuple[set[str], bool, set[str]]] = {}
+    section = ""
+    for raw in text.splitlines():
+        code = raw.split("//", 1)[0].strip()
+        if not code:
+            continue
+        head = code.split()[0]
+        if code.endswith("(") and head in {"require", "replace", "exclude", "retract"}:
+            section = head
+            continue
+        if code == ")":
+            section = ""
+            continue
+        if section != "replace" and head != "replace":
+            continue
+        line = code[len("replace"):].strip() if head == "replace" else code
+        if "=>" not in line:
+            continue
+        left, right = line.split("=>", 1)
+        lparts, rparts = left.split(), right.split()
+        if not lparts or not rparts:
+            continue
+        mod = lparts[0]
+        old_ver = lparts[1] if len(lparts) > 1 and _go_version(lparts[1]) else None
+        new_ver = rparts[1] if len(rparts) >= 2 and _go_version(rparts[1]) else None
+        versions, all_, keep = out.get(mod, (set(), False, set()))
+        if old_ver is None:
+            all_ = True
+        else:
+            versions = versions | {old_ver}
+        if new_ver and rparts[0] == mod:  # a fork's version says nothing about this module's
+            keep = keep | {new_ver}
+        out[mod] = (versions, all_, keep)
+    return out
+
+
+def _parse_go_sum(text: str, acc: _Acc, replaces: dict | None = None) -> None:
+    replaces = replaces or {}
     for raw in text.splitlines():
         parts = raw.split()
         if len(parts) < 2:
             continue
         mod, ver = parts[0], parts[1].removesuffix("/go.mod")
+        if mod in replaces:
+            versions, all_, keep = replaces[mod]
+            if (all_ or ver in versions) and ver not in keep:
+                continue  # superseded by a go.mod replace directive
         if (v := _go_version(ver)):
             acc.add(mod, v, False)
 
@@ -424,7 +467,10 @@ def parse_lockfile(path: Path, root: Path) -> LockParse | None:
         elif kind == "go.mod":
             _parse_go_mod(text, acc)
         elif kind == "go.sum":
-            _parse_go_sum(text, acc)
+            mod_path = path.parent / "go.mod"
+            replaces = _go_replace_map(mod_path.read_text(errors="replace")) \
+                if mod_path.is_file() else {}
+            _parse_go_sum(text, acc, replaces)
         else:
             _parse_composer_lock(text, acc)
     except Exception as exc:  # noqa: BLE001 - a bad lockfile must never abort the scan

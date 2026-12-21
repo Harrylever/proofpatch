@@ -395,3 +395,15 @@ def test_copy_flags_are_parsed_only_at_the_front_of_the_instruction():
     assert split_dockerfile_for_deps(extra_flag, "d") is None
     legit = ("FROM node:22-slim\nCOPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n" + base)
     assert split_dockerfile_for_deps(legit, "d") is not None
+
+
+def test_requirements_file_keeps_its_own_destination_name(tmp_path):
+    (tmp_path / "requirements").mkdir()
+    (tmp_path / "requirements" / "base.txt").write_text("flask\n")
+    tail = "RUN pip install -r requirements/base.txt\nCOPY . .\n"
+    ok = "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements/base.txt requirements/base.txt\n" + tail
+    assert split_dockerfile_for_deps(ok, "d", tmp_path) is not None
+    outside = "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements/base.txt /usr/local/bin/base.txt\n" + tail
+    assert split_dockerfile_for_deps(outside, "d", tmp_path) is None
+    renamed = "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements/base.txt requirements/other.txt\n" + tail
+    assert split_dockerfile_for_deps(renamed, "d", tmp_path) is None
