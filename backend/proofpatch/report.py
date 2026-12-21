@@ -410,7 +410,7 @@ def to_markdown(report: dict) -> str:
             skipped = skipped_lines(f.get("dep_scan"))
             if skipped:
                 out += [f"- {line}" for line in skipped] + [""]
-        if not deps:
+        if not deps and not (f.get("dep_scan") or {}).get("error"):
             out += ["No checked package version matched a published advisory.", ""]
         for sf in deps:
             s = sf["subject"]

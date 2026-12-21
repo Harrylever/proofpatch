@@ -242,3 +242,24 @@ def test_vector_and_label_mapped():
     assert adv["cvss"] == 9.8 and adv["severity"] == "MEDIUM"
     assert osv._to_advisory({"id": "Y", "severity": [{"score": "7.5"}]})["cvss"] == 7.5
     assert osv._to_advisory({"id": "Z"})["cvss"] is None
+
+
+def test_malformed_record_is_an_osv_error_not_a_crash():
+    def fetch(url, body=None):
+        if url.endswith("/v1/querybatch"):
+            return {"results": [{"vulns": [{"id": "GHSA-bad"}]}]}
+        return {"id": "GHSA-bad", "affected": [{"package": {"ecosystem": "npm", "name": "lodash"},
+                                                "ranges": ["oops"]}]}
+    with pytest.raises(osv.OsvError, match="OSV query failed: AttributeError"):
+        osv.query_osv([pkg()], fetch=fetch)
+    entries, info = osv.lookup([pkg()], {"entries": {}}, fetch=fetch)
+    assert entries == {} and "AttributeError" in info["live_error"]
+
+
+def test_live_cache_prunes_expired_entries(monkeypatch):
+    monkeypatch.delenv("OSV_OFFLINE", raising=False)
+    monkeypatch.setattr(osv, "_default_fetch", fake_fetch([]))
+    monkeypatch.setattr(osv, "_live_cache", {"npm:stale@1.0.0": (0.0, []), "npm:fresh@1.0.0": (9e18, [])})
+    osv.lookup([pkg("other", "1.0.0")], {"entries": {}})
+    assert "npm:stale@1.0.0" not in osv._live_cache
+    assert {"npm:fresh@1.0.0", "npm:other@1.0.0"} <= set(osv._live_cache)

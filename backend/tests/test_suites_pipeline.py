@@ -91,3 +91,19 @@ def test_scan_failure_never_aborts_the_audit(tmp_path, monkeypatch):
     assert res["suite_findings"] == [] and "suite exploded" in res["suites"]["deps"]["error"]
     assert any(e.get("step") == "triage" and e.get("status") == "done" for e in events)
     assert "scan" in res["metrics"]["phases_ms"] and Path(res["report"]["path"]).exists()
+
+
+def test_corrupt_snapshot_entry_never_reads_as_a_clean_scan(tmp_path, monkeypatch):
+    snap = tmp_path / "corrupt.json"
+    snap.write_text(json.dumps({"generated_at": "2026-12-21T00:00:00+00:00", "entries": {
+        "npm:lodash@4.17.20": ["oops"], "npm:express@4.18.2": []}}))
+    repo = _repo(tmp_path, express=True)
+    events = []
+    monkeypatch.setenv("OSV_SNAPSHOT", str(snap))
+    res = pipeline.audit(str(repo), Settings("", "", "auto", 200, tmp_path / "runs"), mode="reason",
+                         exploit=False, patch=False, nexus=scripted_nexus(tmp_path, [TRIAGE] * 5),
+                         run_dir=tmp_path / "run", emit=lambda *a, **k: events.append(k))
+    assert "scan failed: AttributeError" in res["suites"]["deps"]["error"]
+    md = Path(res["report"]["path"]).read_text()
+    assert "scan failed: AttributeError" in md and "results incomplete" in md
+    assert "No checked package version matched a published advisory." not in md

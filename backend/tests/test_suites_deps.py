@@ -201,3 +201,39 @@ def test_coverage_line_none_without_lockfiles_and_skipped_lines():
            "snapshot_generated_at": "2026-12-21T06:12:26+00:00"}
     assert deps.coverage_line(big) == ("1,091 packages from package-lock.json; 0 without advisory data "
                                        "(not checked); snapshot 2026-12-21")
+
+
+def test_malformed_live_record_leaves_packages_unchecked_with_reason(tmp_path):
+    _repo(tmp_path, "")
+
+    def fetch(url, body=None):
+        if url.endswith("/v1/querybatch"):
+            return {"results": [{"vulns": [{"id": "GHSA-bad"}]} for _ in body["queries"]]}
+        return {"id": "GHSA-bad", "affected": [{"package": {"ecosystem": "npm", "name": "express"},
+                                                "ranges": ["oops"]}]}
+    out = deps.detect(tmp_path, [], [], {}, snapshot=SNAP, fetch=fetch)
+    assert [f["subject"]["package"] for f in out] == ["lodash"]
+    s = deps.last_summary()
+    assert (s["checked"], s["unchecked"]) == (1, 1)
+    assert "live OSV lookup failed: OSV query failed: AttributeError" in deps.coverage_line(s)
+
+
+def test_detect_crash_leaves_everything_unchecked(tmp_path, monkeypatch):
+    _repo(tmp_path, "")
+
+    def boom(*a, **k):
+        raise RuntimeError("lookup exploded")
+    monkeypatch.setattr(deps.osv, "lookup", boom)
+    try:
+        deps.detect(tmp_path, [], [], {}, snapshot=SNAP)
+    except RuntimeError:
+        pass
+    s = deps.last_summary()
+    assert (s["packages"], s["checked"], s["unchecked"]) == (2, 0, 2)
+
+
+def test_coverage_line_renders_error_and_pluralises():
+    one = {**deps._blank(), "lockfiles": ["package-lock.json"], "packages": 1, "checked": 1}
+    assert deps.coverage_line(one).startswith("1 package from package-lock.json; 0 without")
+    err = {**one, "error": "scan failed: AttributeError: x"}
+    assert "; scan failed: AttributeError: x; results incomplete" in deps.coverage_line(err)

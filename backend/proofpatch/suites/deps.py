@@ -49,8 +49,11 @@ def coverage_line(summary: dict | None) -> str | None:
     if not s.get("lockfiles"):
         return None
     files = ", ".join(s["lockfiles"])
-    line = (f"{s.get('packages', 0):,} packages from {files}; "
+    n = s.get("packages", 0)
+    line = (f"{n:,} package{'' if n == 1 else 's'} from {files}; "
             f"{s.get('unchecked', 0):,} without advisory data (not checked)")
+    if s.get("error"):
+        line += f"; {s['error']}; results incomplete"
     if s.get("live_checked"):
         line += f"; {s['live_checked']:,} looked up live on OSV"
     gen = str(s.get("snapshot_generated_at") or "")[:10]
@@ -122,6 +125,7 @@ def detect(root: Path, files: list[str], paths: list, stack: dict,
         if parse.lockfile:
             _summary["lockfiles"].append(parse.lockfile)
     _summary["packages"] = len(pkgs)
+    _summary["unchecked"] = len(pkgs)  # nothing counts as checked until the lookup says so
     entries, info = osv.lookup(pkgs, snapshot, fetch=fetch) if pkgs else ({}, {})
     checked = sum(1 for p in pkgs if osv.key(p.ecosystem, p.name, p.version) in entries)
     _summary.update(checked=checked, unchecked=len(pkgs) - checked,

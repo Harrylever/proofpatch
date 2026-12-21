@@ -282,11 +282,12 @@ def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]
         for vid, rec in recs.items():
             if not isinstance(rec, dict):
                 raise OsvError(f"OSV returned no record for {vid}")
+        # mapping is inside the try: a malformed record is an OSV failure (packages stay unchecked)
+        return {k: [_to_advisory(recs[v], uniq[k]) for v in vs] for k, vs in hits.items()}
     except OsvError:
         raise
-    except Exception as exc:  # network, HTTP, JSON
+    except Exception as exc:  # network, HTTP, JSON, malformed records
         raise OsvError(f"OSV query failed: {type(exc).__name__}: {exc}"[:300]) from exc
-    return {k: [_to_advisory(recs[v], uniq[k]) for v in vs] for k, vs in hits.items()}
 
 
 _live_cache: dict[str, tuple[float, list[dict]]] = {}
@@ -323,6 +324,8 @@ def lookup(packages: list[LockedPackage], snapshot: dict, fetch=None) -> tuple[d
     now = time.time()
     todo: list[LockedPackage] = []
     with _live_lock:
+        for k in [k for k, (ts, _) in _live_cache.items() if now - ts >= LIVE_TTL_S]:
+            del _live_cache[k]  # prune expired answers so the worker cache cannot grow without bound
         for p in missing:
             k = key(p.ecosystem, p.name, p.version)
             hit = _live_cache.get(k) if fetch is None else None
