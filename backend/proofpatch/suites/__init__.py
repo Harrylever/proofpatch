@@ -63,3 +63,8 @@ def card(f: dict) -> dict:
             "subject": f["subject"], "severity": f["severity"],
             "evidence_state": f["evidence_state"], "oracle_kind": f["oracle"]["kind"],
             "detail": f["detail"], "reachability": f["reachability"]}
+
+
+from . import deps as _deps  # noqa: E402  (registers the dependency suite)
+
+SUITES.append(Suite(name="deps", families=("dep_cve",), detect=_deps.detect))
