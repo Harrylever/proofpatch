@@ -6,12 +6,17 @@ Nexus writes the request plan; the plan is never fired unless it follows the cha
 shows the chain's end effect (chain_hits). There is no model judge fallback for a chain.
 """
 import json
+import shutil
+from pathlib import Path
 
 from . import families
-from .exploit import (_json_obj, _summary, build_context, parse_plan, trim)
+from . import patch as patch_mod
+from .exploit import _summary, build_context, parse_plan, trim
 from .nexus import Nexus
+from .refire import probe_complete
 from .sandbox import Sandbox, SandboxError
 from .standards import tags_for
+from .verification import classify_outcome
 
 CHAIN_TITLE = " → "
 
@@ -77,13 +82,15 @@ def _prompt(redirect_finding: dict, ssrf_finding: dict, spec, context: str, cana
         f"Second flaw (SSRF): {p2['method']} {p2['route']} — {h2['kind']} via "
         f"{(p2.get('sink') or {}).get('call')} at {h2['where']}. Triage note: {ssrf_finding.get('reason', '')}\n"
         f"Sandbox: the app is at {spec.base_url}. {spec.notes}\n"
-        "Chain proof rule (harness-enforced): the plan must send the canary URL "
-        f"{canary_url} exactly (raw or URL-encoded) as the destination the first flaw passes to the second, "
-        f"and must request both routes ({p1['method']} {p1['route']} and {p2['method']} {p2['route']}). "
-        "Never target any other host, cloud metadata address, loopback port or external site: such a plan "
-        "is rejected unfired. The harness confirms the chain only when the canary service logs that request "
-        "AND a response shows the canary's answer or a redirect to it; the marker you give is ignored. "
-        "Do not put the canary's answer text in a request.\n\n"
+        "Chain proof rule (harness-enforced): one request must call the SSRF route "
+        f"({p2['method']} {p2['route']}) with the canary URL {canary_url} nested inside the redirect route "
+        f"({p1['method']} {p1['route']}) — for example the SSRF parameter set to "
+        f"{p1['route']}?<redirect parameter>={canary_url}, raw or URL-encoded — so the server itself follows "
+        "the redirect to the canary. Do not send the canary URL to the SSRF route directly. Never target any "
+        "other host, cloud metadata address, loopback port or external site: such a plan is rejected unfired. "
+        "The harness confirms the chain only when the canary service logs that request AND a response shows "
+        "the canary's answer or a redirect to it; the marker you give is ignored. Do not put the canary's "
+        "answer text in a request.\n\n"
         f"{context}"
         + (f"\n\nYour previous attempt did not prove the chain:\n{feedback}" if feedback else "")
     )
@@ -95,12 +102,12 @@ def prove_chain(redirect_finding: dict, ssrf_finding: dict, sb: Sandbox, nexus: 
     Returns the chain record (`confirmed` / `proven`, `evidence`, `attempts`, `failure_kind`)."""
     record = chain_record(redirect_finding, ssrf_finding)
     cid = record["id"]
-    token = families.new_token()
-    marker = families.harness_marker("ssrf", token)
-    canary_url = families.attack_value("ssrf", token)
     context = _context(redirect_finding, ssrf_finding, root, files)
     feedback = ""
     for n in range(attempts):
+        token = families.new_token()  # fresh per attempt: a canary log hit from an earlier attempt never counts
+        marker = families.harness_marker("ssrf", token)
+        canary_url = families.attack_value("ssrf", token)
         prompt = _prompt(redirect_finding, ssrf_finding, sb.spec, context, canary_url, feedback)
         raw = nexus.chat("chain", SYSTEM, prompt, max_tokens=8000, reasoning_effort="medium")
         plan, problem = parse_plan(raw, marker)
@@ -124,6 +131,8 @@ def prove_chain(redirect_finding: dict, ssrf_finding: dict, sb: Sandbox, nexus: 
         if plan is None:
             feedback = f"Your reply was unusable: {problem}"
             continue
+        record["plan"] = plan
+        record["explanation"] = plan.get("explanation", "")
         if not sb.running():
             sb.restart()
         att["executed"] = True
@@ -164,20 +173,14 @@ def prove_chain(redirect_finding: dict, ssrf_finding: dict, sb: Sandbox, nexus: 
 
 
 # patching the chain --------------------------------------------------------------------------
-import shutil  # noqa: E402
-from pathlib import Path  # noqa: E402
-
-from . import patch as patch_mod  # noqa: E402
-from .exploit import marker_hits  # noqa: E402
-from .refire import probe_complete  # noqa: E402
-from .verification import classify_outcome  # noqa: E402
 
 CHAIN_PATCH_NOTE = (
     " Two flaws chain: an open redirect and an SSRF. Fix the root cause of ONE link with the smallest "
     "safe change (for example allowlist redirect destinations to relative paths, or stop the "
-    "server-side fetch following a redirect off-site / re-validate the final URL). Do not block only "
-    "the canary host or one payload; keep both routes working for normal use. The normal-use check "
-    "must request BOTH routes: the open redirect route and the SSRF route."
+    "server-side fetch following a redirect off-site: validate the destination before requesting it, or "
+    "disable redirect following and check the Location). Do not block only the canary host or one "
+    "payload; keep both routes working for normal use. The normal-use check must request BOTH routes: "
+    "the open redirect route and the SSRF route."
 )
 
 
@@ -189,6 +192,28 @@ def _patch_prompt(chain: dict, context: str, feedback: str) -> str:
             f"Plan that reached the internal canary:\n{steps}\n"
             f"Why it works: {chain.get('explanation', '')}\n\n{context[:9000]}"
             + (f"\n\nYour previous fix did not hold:\n{feedback}" if feedback else ""))
+
+
+def _normal_use_ok(before: list[dict], after: list[dict], marker: str, on_routes: dict[str, list[int]]) -> bool:
+    """Normal use on both chain routes still works after the patch and behaves like it did on the
+    original app: every check step answers acceptably, markers that appeared before appear again, and a
+    redirect that worked before still returns a redirect to the same place."""
+    if not before or len(after) < len(before):
+        return False
+    for idxs in on_routes.values():
+        if not idxs or not any(patch_mod._answer_ok(after[i]) for i in idxs if i < len(after)):
+            return False
+    for i, b in enumerate(before):
+        a = after[i]
+        if not patch_mod._answer_ok(a):
+            return False
+        if patch_mod._passes([b], marker) and not patch_mod._passes([a], marker):
+            return False
+        if isinstance(b.get("status"), int) and 300 <= b["status"] < 400:
+            if not (isinstance(a.get("status"), int) and 300 <= a["status"] < 400
+                    and a.get("location") == b.get("location")):
+                return False
+    return patch_mod._passes(after, marker)
 
 
 def patch_chain(chain: dict, redirect_finding: dict, ssrf_finding: dict, original: Sandbox, nexus: Nexus,
@@ -254,7 +279,9 @@ def patch_chain(chain: dict, redirect_finding: dict, ssrf_finding: dict, origina
             original.restart()
         before = original.fire(check["steps"])
         att["check_before"] = trim(before, check["marker"])
-        if not patch_mod._passes(before, check["marker"]):
+        if not patch_mod._passes(before, check["marker"]) or not all(
+                any(patch_mod._answer_ok(before[i]) for i in idxs if i < len(before))
+                for idxs in (on_redirect, on_ssrf)):
             fail(att, "normal-use check fails on the original app")
             feedback = (f"Your normal-use check failed on the ORIGINAL app (marker {check['marker']!r} "
                         f"not found), so it proves nothing. Responses:\n{_summary(before)}")
@@ -281,28 +308,28 @@ def patch_chain(chain: dict, redirect_finding: dict, ssrf_finding: dict, origina
             feedback = f"The patched app did not build or start: {e}"
             continue
         complete = probe_complete(responses, plan["steps"])
-        hit = families.chain_hits(responses, plan["marker"], canary_log)
-        exploit_blocked = complete and hit is None
-        if not complete and hit is None:
+        token = str(plan.get("marker", ""))
+        token = token[len(families.CANARY_PREFIX):] if token.startswith(families.CANARY_PREFIX) else ""
+        canary_reached = bool(token) and f"/{token}" in canary_log.lower()
+        exploit_blocked = complete and not canary_reached
+        if not complete and not canary_reached:
             att["exploit_blocked"] = None
             fail(att, "chain replay on the patched app did not complete (probe failure); inconclusive")
             feedback = "The chain replay on your patched app did not complete; the result is inconclusive."
             continue
         att["exploit_after"] = trim(responses, plan["marker"])
         att["exploit_blocked"] = exploit_blocked
+        att["canary_reached"] = canary_reached
         record["exploit_blocked"] = exploit_blocked
         att["canary_log_after"] = canary_log[-2000:]
         att["check_after"] = trim(check_after, check["marker"])
-        att["still_works"] = patch_mod._passes(check_after, check["marker"])
-        on_route = sorted(set(on_redirect) | set(on_ssrf))
-        route_hits = [i for i in marker_hits(check_after, check["marker"]) if i in on_route]
-        route_ok = bool(route_hits) and all(patch_mod._answer_ok(check_after[i])
-                                            for i in route_hits if i < len(check_after))
+        att["still_works"] = _normal_use_ok(before, check_after, check["marker"],
+                                            {"open redirect": on_redirect, "ssrf": on_ssrf})
         att["diff_review"] = {
             "files": sorted(texts.keys()), "diff_nonempty": bool(att["diff"].strip()),
-            "route_usable": bool(att["still_works"] and route_ok),
+            "route_usable": bool(att["still_works"]),
             "notes": ("source-only edits; normal-use requests to both chain routes succeed"
-                      if att["still_works"] and route_ok else
+                      if att["still_works"] else
                       "the normal-use check did not show both chain routes working after the patch"),
         }
         att["regression"] = {

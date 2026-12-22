@@ -86,12 +86,10 @@ def check_plan(kind: str, steps: list[dict], token: str) -> str:
         decoded = blob
         for f in forms:
             decoded = decoded.replace(f, " ")
-        decoded = decoded.replace("%3A%2F%2F", "://").replace("%3a%2f%2f", "://")
-        for m in ABS_URL_RE.finditer(decoded):
-            host = m.group(1).split("@")[-1].split(":")[0].strip("[]").lower()
-            if host not in {CANARY_HOST, "target"}:
-                return (f"the plan names another destination ({m.group(0)!r}); only the canary "
-                        f"{v} may be requested")
+        decoded = unquote(unquote_plus(decoded)).replace("%3A%2F%2F", "://").replace("%3a%2f%2f", "://")
+        bad = other_destination(decoded, {CANARY_HOST, "target"})
+        if bad:
+            return f"the plan names another destination ({bad!r}); only the canary {v} may be requested"
     return ""
 
 
@@ -143,16 +141,23 @@ def chain_candidate(findings: list[dict]) -> tuple[dict, dict] | None:
     return redirects[0], ssrfs[0]
 
 
-def _route_rx(route: str) -> re.Pattern:
-    """A route template as a regex: a parameter segment (:id, {id}, <id>) matches one segment."""
+def _route_src(route: str, param: str = r"[^/?#&\"'\s]+") -> str:
+    """A route template as regex source: a parameter segment (:id, {id}, <id>) matches `param`."""
+    segs = [seg for seg in route.strip("/").split("/") if seg != ""]
+    if not segs:
+        return r"/(?=[?#&\"'\s]|$)"
     parts = []
-    for seg in route.strip("/").split("/"):
+    for seg in segs:
         if seg.startswith(":") or (seg.startswith("{") and seg.endswith("}")) \
                 or (seg.startswith("<") and seg.endswith(">")):
-            parts.append(r"[^/?#&\"'\s]+")
+            parts.append(param)
         else:
             parts.append(re.escape(seg))
-    return re.compile(r"(?<![\w-])/" + "/".join(parts) + r"(?=$|[/?#&\"'\s])")
+    return r"/" + "/".join(parts)
+
+
+def _route_rx(route: str) -> re.Pattern:
+    return re.compile(r"(?<![\w-])" + _route_src(route) + r"(?=$|[/?#&\"'\s])")
 
 
 def _plan_text(steps: list[dict]) -> str:
@@ -163,9 +168,33 @@ def _plan_text(steps: list[dict]) -> str:
     return "\n".join({raw, once, unquote_plus(raw), unquote(once), unquote_plus(once)})
 
 
+def _decoded_forms(text: str) -> list[str]:
+    once = unquote(text)
+    return list(dict.fromkeys([text, once, unquote_plus(text), unquote(once), unquote_plus(once)]))
+
+
+def _host_of(raw: str) -> str:
+    return raw.split("@")[-1].split(":")[0].strip("[]").lower()
+
+
+def other_destination(text: str, allowed: set[str]) -> str | None:
+    """The first URL-like destination in `text` whose host is not in `allowed`. Covers absolute
+    URLs with any number of slashes or backslashes after the scheme (`http://`, `http:/`,
+    `http:\\`), and scheme-relative `//host` or `\\\\host` values."""
+    for m in re.finditer(r"(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+([^/\s\\\"'?#&]+)", text):
+        if _host_of(m.group(1)) not in allowed:
+            return m.group(0)
+    for m in re.finditer(r"(?<![\w:/.\\])(?:/|\\){2}([A-Za-z0-9][A-Za-z0-9.\-]*(?::\d+)?)", text):
+        if _host_of(m.group(1)) not in allowed:
+            return m.group(0)
+    return None
+
+
 def check_chain_plan(steps: list[dict], redirect_finding: dict, ssrf_finding: dict, token: str) -> str:
     """'' when the plan follows the chain rule, else the problem (the plan is never fired).
-    The plan must send the canary URL exactly, name no other host, and touch both routes."""
+    The SSRF route must be requested with the canary URL nested inside the redirect route, so the
+    server itself follows the redirect to the canary; the canary URL may never be handed to the
+    SSRF route directly, no other host may appear, and the canary's answer may not be sent."""
     if not isinstance(steps, list) or not steps:
         return "the plan has no steps"
     for s in steps:
@@ -173,22 +202,41 @@ def check_chain_plan(steps: list[dict], redirect_finding: dict, ssrf_finding: di
             return "every step needs a path starting with /"
     blob = json.dumps(steps, ensure_ascii=False)
     v = attack_value("ssrf", token)
+    marker = harness_marker("ssrf", token)
     forms = {v, quote(v, safe=""), quote_plus(v), quote(v)}
     if not any(f in blob for f in forms):
         return f"the plan must send {v!r} exactly (the harness-generated canary URL)"
-    decoded = blob
-    for f in forms:
-        decoded = decoded.replace(f, " ")
-    decoded = unquote(unquote_plus(decoded)).replace("%3A%2F%2F", "://").replace("%3a%2f%2f", "://")
-    for m in ABS_URL_RE.finditer(decoded):
-        host = m.group(1).split("@")[-1].split(":")[0].strip("[]").lower()
-        if host not in {CANARY_HOST, "target"}:
-            return f"the plan names another destination ({m.group(0)!r}); only the canary {v} may be requested"
     text = _plan_text(steps)
-    for finding in (redirect_finding, ssrf_finding):
-        route = _route_of(finding)
-        if route and not _route_rx(route).search(text):
-            return f"the plan does not use the {_kind_of(finding)} route {route}: both flaws must be in the chain"
+    if marker.lower() in text.lower():
+        return f"the plan contains the canary's answer {marker!r}; only the server's reply may produce it"
+    scan = text
+    for f in forms:
+        scan = scan.replace(f, " ")
+    bad = other_destination(scan, {CANARY_HOST, "target"})
+    if bad:
+        return f"the plan names another destination ({bad!r}); only the canary {v} may be requested"
+    red_route, ssrf_route = _route_of(redirect_finding), _route_of(ssrf_finding)
+    if not ssrf_route:
+        return "the plan does not use the ssrf route: both flaws must be in the chain"
+    ssrf_rx = _route_rx(ssrf_route)
+    nested_rx = (re.compile(r"(?<![\w-])" + _route_src(red_route, param=r"[^?#&\"'\s]+") + r"\?[^\"'\s]*?"
+                            + re.escape(v), re.I) if red_route else None)
+    nested_ok = False
+    for s in steps:
+        forms_s = _decoded_forms(json.dumps(s, ensure_ascii=False))
+        decoded_path = unquote_plus(unquote(str(s.get("path", ""))))
+        path_only = decoded_path.split("?", 1)[0]
+        on_ssrf = bool(ssrf_rx.search(path_only))
+        nested = bool(nested_rx and any(nested_rx.search(t) for t in forms_s))
+        has_canary = any(v in t or any(f in t for f in forms) for t in forms_s)
+        if on_ssrf and has_canary and not nested:
+            return (f"the plan sends the canary URL to the SSRF route {ssrf_route} directly; it must be "
+                    f"reached through the redirect route {red_route}")
+        if on_ssrf and nested:
+            nested_ok = True
+    if not nested_ok:
+        return (f"the plan must request the SSRF route {ssrf_route} with the redirect route {red_route} "
+                f"leading to the canary URL {v}")
     return ""
 
 

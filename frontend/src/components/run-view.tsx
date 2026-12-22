@@ -211,14 +211,14 @@ export function AttackPath({ finding }: { finding: FindingCard | undefined }) {
 
 /* ── Attack chain (open redirect + SSRF, proven end to end) ── */
 
-export function ChainCard({ chain }: { chain: ChainState }) {
+export function ChainCard({ chain, running = false }: { chain: ChainState; running?: boolean }) {
   const last = chain.hops.length - 1;
   return (
     <section aria-label="Attack chain" className="bg-card p-6 shadow-card sm:px-7">
       <div className="mb-5 flex flex-wrap items-baseline justify-between gap-3">
         <h2 className="m-0 text-xl font-semibold tracking-[-0.02em]">Attack chain</h2>
         <span className={cn("text-sm", chain.confirmed ? "text-fail-ink" : "text-quiet")}>
-          {chain.confirmed ? "Proven end to end" : "Not proven"}
+          {chain.confirmed ? "Proven end to end" : running ? "Trying the chain…" : "Not proven"}
         </span>
       </div>
       <div className="flex flex-wrap items-stretch font-mono text-[13px]">
@@ -246,8 +246,10 @@ export function ChainCard({ chain }: { chain: ChainState }) {
       </div>
       <p className="mt-4 mb-0 text-sm text-quiet">
         {chain.confirmed
-          ? "The canary service logged the request and a response showed the chain's end effect: neither flaw alone reaches it."
-          : "The chain was attempted and not proven."}
+          ? "The canary service logged the request and a response showed the chain's end effect: the server itself followed the redirect to the canary."
+          : running
+            ? "Attempting the chain in the sandbox."
+            : "The chain was attempted and not proven."}
         {chain.fixed === true && " One link was fixed and the same chain no longer reaches the canary."}
         {chain.fixed === false && " The fix did not hold: the chain still reaches the canary or normal use broke."}
       </p>

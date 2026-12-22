@@ -70,17 +70,18 @@ def render_exploit(ex: dict) -> list[str]:
                 continue
             out.append(f"  attempt {a['n']}: {len(a['plan']['steps'])} step(s), canary {a['plan']['marker']!r}"
                        + (f"; {a['problem']}" if a.get("problem") else ""))
-        if ch.get("confirmed") and ch.get("plan"):
-            ev = ch.get("evidence") or {}
-            last_step = ch["plan"]["steps"][-1]
-            last_att = ch["attempts"][-1] if ch.get("attempts") else {}
-            last = (last_att.get("responses") or [{}])[-1]
-            out.append(f"  proof request: {last_step['method']} {last_step['path']}")
-            out.append(f"  evidence: canary logged {ev.get('canary_logged')}, body marker {ev.get('body_marker')}, "
-                       f"last response {last.get('status')} {(ev.get('body_excerpt') or '')[:160]!r}")
-        if ch.get("patch"):
-            out += render_patch(ch["patch"])
-        return out
+        if ch.get("confirmed"):
+            if ch.get("plan"):
+                ev = ch.get("evidence") or {}
+                last_step = ch["plan"]["steps"][-1]
+                last_att = ch["attempts"][-1] if ch.get("attempts") else {}
+                last = (last_att.get("responses") or [{}])[-1]
+                out.append(f"  proof request: {last_step['method']} {last_step['path']}")
+                out.append(f"  evidence: canary logged {ev.get('canary_logged')}, body marker {ev.get('body_marker')}, "
+                           f"last response {last.get('status')} {(ev.get('body_excerpt') or '')[:160]!r}")
+            if ch.get("patch"):
+                out += render_patch(ch["patch"])
+            return out  # a proven chain is the run's result; an unproven one falls through to single findings
     for rec in ex["tried"]:
         status = f"PROVEN ({rec['proof']})" if rec["confirmed"] else "not proven"
         out.append(f"  {rec['finding_id']}: {status} after {len(rec['attempts'])} attempt(s)")

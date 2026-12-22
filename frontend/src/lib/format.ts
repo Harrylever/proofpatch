@@ -19,6 +19,10 @@ export const CALL_LABEL: Record<string, string> = {
   verify: "Judge the evidence",
   patch: "Write the fix",
   patch_retry: "Write the fix (retry)",
+  chain: "Plan the chain",
+  chain_retry: "Plan the chain (retry)",
+  chain_patch: "Fix one link",
+  chain_patch_retry: "Fix one link (retry)",
   report: "Write the report",
 };
 

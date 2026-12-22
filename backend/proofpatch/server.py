@@ -219,7 +219,7 @@ def summarize(result: dict) -> dict:
             "chain": ({"title": chain.get("title"), "proven": bool(chain.get("confirmed")),
                        "fixed": bool((chain.get("patch") or {}).get("fixed")),
                        "outcome": (chain.get("patch") or {}).get("outcome")}
-                      if chain.get("plan") else None)}
+                      if chain else None)}
 
 
 def _guard_from_env(runs_dir: Path):

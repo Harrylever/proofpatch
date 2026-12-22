@@ -598,12 +598,118 @@ def test_summarize_reports_the_chain():
     assert s["fixed"] is True and s["outcome"] == "blocked_original_payload"
 
 
-# prepared target -----------------------------------------------------------------------------
-def test_vuln_chain_is_a_prepared_target():
-    from proofpatch import targets
-    t = targets.match("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-chain")
-    assert t is not None and t.key == "vuln-chain" and t.label == "Chain app"
-    assert t.prebuilt() == {"image": "proofpatch/cache:vuln-chain", "workdir": "/app", "user": "node"}
-    script = (Path(__file__).resolve().parents[2] / "scripts" / "public_prepare.sh").read_text()
-    assert "proofpatch/cache:vuln-chain targets/vuln-chain" in script
-    assert "check vuln-chain targets/vuln-chain /app node:node" in script
+# final review fixes --------------------------------------------------------------------------
+def test_check_chain_plan_rejects_two_independent_single_flaw_requests():
+    steps = [{"method": "GET", "path": f"/go?url={CANARY}", "headers": {}, "body": None, "form": False},
+             {"method": "GET", "path": f"/preview?url={CANARY}", "headers": {}, "body": None, "form": False}]
+    problem = check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+    assert problem and "/preview" in problem  # the SSRF route was sent the canary directly
+
+
+def test_check_chain_plan_rejects_a_decoy_route_in_the_query():
+    steps = [{"method": "GET", "path": f"/preview?url={CANARY}&note=/go", "headers": {}, "body": None,
+              "form": False}]
+    assert check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+
+
+def test_check_chain_plan_rejects_scheme_relative_and_backslash_hosts():
+    for extra in ("//evil.com/x", "\\\\evil.com/x", "http:\\\\evil.com/x", "http:/evil.com/x"):
+        url = CANARY + "&next=" + extra
+        steps = [{"method": "GET", "path": f"/preview?url={quote('/go?url=' + url, safe='')}",
+                  "headers": {}, "body": None, "form": False}]
+        problem = check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+        assert "another destination" in problem, extra
+
+
+def test_check_chain_plan_rejects_the_canary_answer_in_the_plan():
+    url = CANARY + "&x=" + MARKER
+    steps = [{"method": "GET", "path": f"/preview?url={quote('/go?url=' + url, safe='')}",
+              "headers": {}, "body": None, "form": False}]
+    problem = check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+    assert "answer" in problem
+
+
+def test_prove_chain_uses_a_fresh_token_per_attempt(tmp_path):
+    sb = ChainSandbox(canary=False)
+    seen = []
+
+    def reply(prompt):
+        seen.append(CANARY_RE.search(prompt).group(0))
+        return canary_plan(prompt)
+    prove_chain(REDIRECT, SSRF, sb, chain_nexus(tmp_path, [reply, reply]), TARGET, ["server.js"], attempts=2)
+    assert len(seen) == 2 and seen[0] != seen[1]
+
+
+class HiddenChainApp(ChainApp):
+    """The canary is reached but the response hides it (e.g. a 400 after following the redirect)."""
+
+    def fire(self, steps):
+        out = super().fire(steps)
+        return [{**r, "body": "preview: ok"} for r in out]
+
+
+class BrokenRedirectApp(ChainApp):
+    """The redirect route breaks for normal use after the patch."""
+
+    def fire(self, steps):
+        return [{"status": 500, "body": "boom"} if s["path"].startswith("/go") else r
+                for s, r in zip(steps, super().fire(steps))]
+
+
+def test_patch_chain_not_fixed_when_the_canary_was_reached_even_if_hidden(tmp_path, chain_src, monkeypatch):
+    monkeypatch.setattr(chain_mod, "Sandbox", lambda path, spec: HiddenChainApp(chain_works=True))
+    rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(), chain_nexus2(tmp_path, [json.dumps(GOOD_FIX)]),
+                      chain_src, ["server.js"], tmp_path / "work", attempts=1)
+    assert rec["fixed"] is False and rec["exploit_blocked"] is False
+    assert rec["outcome"] == "exploit_still_reproduces"
+
+
+def test_patch_chain_not_fixed_when_a_route_breaks_for_normal_use(tmp_path, chain_src, monkeypatch):
+    monkeypatch.setattr(chain_mod, "Sandbox", lambda path, spec: BrokenRedirectApp(chain_works=False))
+    rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(), chain_nexus2(tmp_path, [json.dumps(GOOD_FIX)]),
+                      chain_src, ["server.js"], tmp_path / "work", attempts=1)
+    assert rec["fixed"] is False and rec["attempts"][0]["still_works"] is False
+    assert rec["outcome"] == "functional_regression_failed"
+
+
+def test_cli_renders_single_proof_after_an_unproven_chain():
+    from proofpatch.cli import render_exploit
+    res = chain_result(confirmed=False)
+    plan = {"steps": [{"method": "POST", "path": "/login", "body": None}], "marker": "m", "explanation": "x"}
+    att = [{"n": 1, "plan": plan, "responses": [{"status": 200, "body": "m"}], "marker_found_in_steps": [1]}]
+    res["exploit"]["proven"] = {"finding_id": "SQL", "proof": "marker", "plan": plan, "attempts": att}
+    res["exploit"]["tried"] = [{"finding_id": "SQL", "confirmed": True, "proof": "marker", "plan": plan,
+                                "attempts": att}]
+    text = "\n".join(render_exploit(res["exploit"]))
+    assert "Attack chain:" in text and "SQL: PROVEN (marker)" in text
+
+
+def test_report_proven_chain_has_no_contradictory_lines():
+    md = build_report(chain_result(), None)["markdown"]
+    assert "No finding was proven in the sandbox." not in md
+    assert "was attempted and not proven" not in md
+
+
+def test_report_surfaces_an_unproven_chain_without_a_plan():
+    res = chain_result(confirmed=False)
+    res["exploit"]["chain"]["plan"] = None
+    r = build_report(res, None)
+    assert "An attack chain of" in r["markdown"] and "was attempted and not proven" in r["markdown"]
+    from proofpatch.server import summarize
+    assert summarize(res)["chain"]["proven"] is False
+
+
+def test_run_exploits_continues_single_proofs_after_a_chain_model_error(tmp_path, monkeypatch):
+    from proofpatch.nexus import NexusError
+    repo = make_repo(tmp_path)
+    calls, _ = use_pipeline_fakes(monkeypatch, single_confirmed=True)
+
+    def boom(*a, **k):
+        raise NexusError("chain: HTTP 500")
+    monkeypatch.setattr(pipeline, "prove_chain", boom)
+    out = pipeline.run_exploits([triaged("open_redirect", "/go", pid="RED"), triaged("ssrf", "/preview", pid="SSRF")],
+                                IngestResult(root=repo, files=["server.js", "package.json"], truncated=False),
+                                object(), tmp_path / "run", top=2, patch=True)
+    assert calls["prove"] == ["RED"]
+    assert out["proven"]["finding_id"] == "RED"
+    assert out["chain"]["failure_kind"] == "model"

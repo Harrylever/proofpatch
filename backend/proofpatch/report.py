@@ -177,12 +177,13 @@ def build_facts(result: dict) -> dict:
             else:
                 pf["patch"]["problems"] = [a.get("problem") for a in pt["attempts"] if a.get("problem")]
         facts["proven"] = pf
-    if chain.get("plan"):
+    if chain:
+        plan = chain.get("plan") or {}
         hops = [{**h, "tags": tags_for(h.get("kind"))} for h in chain.get("hops") or []]
         cf: dict = {"id": chain.get("id"), "title": chain.get("title"), "proven": bool(chain.get("confirmed")),
                     "proof": chain.get("proof"), "hops": hops, "attempts": len(chain.get("attempts") or []),
-                    "steps": [_step_text(s) for s in chain["plan"]["steps"]],
-                    "explanation": chain.get("explanation") or chain["plan"].get("explanation") or "",
+                    "steps": [_step_text(s) for s in plan.get("steps") or []],
+                    "explanation": chain.get("explanation") or plan.get("explanation") or "",
                     "evidence": chain.get("evidence"), "patch": None}
         cp = chain.get("patch") or {}
         if cp:
@@ -362,7 +363,7 @@ def _chain_agent_prompt(facts: dict, cf: dict) -> str:
     if ev.get("body_excerpt"):
         lines += ["Response excerpt:", "", _fence(ev["body_excerpt"]), ""]
     lines += ["The chain is proven because the sandbox canary service logged the request and a response showed "
-              "the chain's end effect: neither flaw alone reaches the canary.", ""]
+              "the chain's end effect: the server itself followed the redirect to the canary.", ""]
     lines += ["## Reference fix" if fixed else "## Fix status"]
     if fixed:
         lines += ["The fix below was applied in the sandbox and passed both checks. Use it as a reference and adapt "
@@ -486,13 +487,18 @@ def to_markdown(report: dict) -> str:
                     pl["attack_idea"], "", "```http", *pl["steps"], "```", "",
                     f"If the flaw is real, a response would contain `{pl['marker']}`. Run proofpatch locally with "
                     "Docker to prove it in the sandbox.", ""]
+    elif cf and cf["proven"]:
+        pass  # the chain section above is the proof
     else:
         out += ["No finding was proven in the sandbox.", ""]
-        if cf:
-            out += [f"An attack chain of {cf['title']} was attempted and not proven.", ""]
+    if cf and not cf["proven"]:
+        out += [f"An attack chain of {cf['title']} was attempted and not proven.", ""]
     if f["others"]:
+        chain_rows = bool(cf and cf["proven"])
         out += ["## Other findings", "",
-                "These were found in the code but not proven here, so treat them as leads, not facts.", "",
+                ("These were found in the code; only paths marked proven are confirmed flaws."
+                 if chain_rows else
+                 "These were found in the code but not proven here, so treat them as leads, not facts."), "",
                 "| Route | Where | Class | Standards | Score | Status | Confidence | Unknown | Evidence |",
                 "|---|---|---|---|---|---|---|---|---|"]
         for o in f["others"]:

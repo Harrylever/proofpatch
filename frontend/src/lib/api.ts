@@ -120,6 +120,7 @@ export type Attempt =
       responses: ProbeResponse[];
     }
   | { stage: "chain_patch"; chain_id: string; n: number; explanation: string | null; problem: string | null }
+  | { stage: "chain_patch_problem"; chain_id: string; n: number; problem: string }
   | {
       stage: "chain_reprove";
       chain_id: string;

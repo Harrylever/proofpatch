@@ -413,7 +413,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                 <ProofBench finding={proven} proof={run.proof} fix={run.fix} patching={patching} patchFailed={patchFailed} bare />
               )}
               {run.proof && <AttackPath finding={proven} />}
-              {run.chain && <ChainCard chain={run.chain} />}
+              {run.chain && <ChainCard chain={run.chain} running={!run.finished} />}
               {run.proposed && (
                 <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />
               )}
@@ -528,7 +528,9 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
             </main>
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
-                  <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} signing={!!health?.receipts} />
+                  {!(chainProven && !run.primaryProof) && (
+                    <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} signing={!!health?.receipts} />
+                  )}
                   {runId && run.finished && !run.error && run.proof?.proof === "marker" && run.fixed === true && !!run.fix?.diff.trim() && (
                     <OpenPullRequest
                       key={runId}

@@ -251,8 +251,11 @@ Express app, `node:22-slim`, same Dockerfile shape as `vuln-express` (copy `pack
 - The chain: `GET /preview?url=/go?url=http://canary:8080/<token>` → the server fetches `/go`,
   which 302s to the canary, the fetch follows it, the canary logs `/<token>` and returns
   `pp-canary-<token>` as the preview body.
-- README states it is deliberately vulnerable and what the two flaws are. Add the prepared target
-  entry to `targets.py` (`key="vuln-chain"`, label "Chain app", path `targets/vuln-chain`,
+- README states it is deliberately vulnerable and what the two flaws are. The prepared-target
+  registration (`targets.py` entry `key="vuln-chain"`, `scripts/public_prepare.sh` build + offline
+  check, and the deploy health-check list) lands in the **follow-up**, not this PR: merging a
+  `backend/**` change to `main` runs `public_prepare.sh` and would expose the target on the live
+  worker before the follow-up is approved., label "Chain app", path `targets/vuln-chain`,
   workdir `/app`, owner `node:node`) and to `scripts/public_prepare.sh` (build cache image +
   offline check), so the public worker can run it like the other demo apps.
 - **If the real mapper does not flag `targets/vuln-chain` as written, reshape the demo target
@@ -269,8 +272,8 @@ Express app, `node:22-slim`, same Dockerfile shape as `vuln-express` (copy `pack
   gallery saves). In this PR: `docs/PARITY.md` G6 moves to `partial` (pipeline and local run
   done; public run pending), a `BUILD_LOG.md` line is added, and the landing "Attack chains" card
   stays "Not live yet".
-- **Follow-up after merge, approved separately by the human:** prepare `vuln-chain` on the
-  Railway worker (`public_prepare.sh` / deploy), run it publicly and save that run, flip the
+- **Follow-up after merge, approved separately by the human:** register and prepare `vuln-chain`
+  (`targets.py`, `public_prepare.sh`, deploy health check), run it publicly and save that run, flip the
   landing "Attack chains" card to `live: true`, add the chain demo to `run-form.tsx` quick
   targets, set `docs/PARITY.md` G6 to `have`, and close issue #59. These touch `main` / the live
   worker, so they are not part of this branch's work.

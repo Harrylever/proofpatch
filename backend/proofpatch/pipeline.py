@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .benchmarks import score
-from .chain import patch_chain, prove_chain
+from .chain import chain_record, patch_chain, prove_chain
 from .config import Settings
 from .dataflow import SCHEMA_VERSION
 from .detect import detect
@@ -469,7 +469,8 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
             spec.services = [*spec.services, CANARY]
         out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services],
                           "remote": remote}
-        trying = ([f["path"]["id"] for f in chain_pair] if chain_pair else []) + [f["path"]["id"] for f in targets]
+        trying = list(dict.fromkeys(([f["path"]["id"] for f in chain_pair] if chain_pair else [])
+                                    + [f["path"]["id"] for f in targets]))
         emit("step", step="exploit", status="start", sandbox=out["sandbox"], trying=trying)
         # The sandbox comes up before any exploit is planned: a build or startup failure belongs to
         # the proof step, and the steps that never ran get marked skipped rather than left blank.
@@ -482,7 +483,11 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
                 out["sandbox"]["build_network_used"] = sb.build_network_used
             emit("step", step="verify", status="start", note="target is up in the sandbox")
             if chain_pair:
-                chain = prove_chain(chain_pair[0], chain_pair[1], sb, nexus, src, ing.files, emit=emit)
+                try:
+                    chain = prove_chain(chain_pair[0], chain_pair[1], sb, nexus, src, ing.files, emit=emit)
+                except NexusError as e:  # an optional stage must not cancel the single-finding proofs
+                    chain = chain_record(chain_pair[0], chain_pair[1])
+                    chain.update(failure_kind="model", error=f"NexusError: {e}")
                 out["chain"] = chain
                 out["chains"] = [chain]
             chain_proven = bool(out["chain"] and out["chain"]["confirmed"])
