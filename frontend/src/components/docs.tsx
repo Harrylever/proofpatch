@@ -29,6 +29,7 @@ const TOC: { group: string; items: { id: string; label: string }[] }[] = [
       { id: "frameworks", label: "Supported frameworks" },
       { id: "cli", label: "Command line" },
       { id: "api", label: "Worker API" },
+      { id: "receipts", label: "Proof receipts" },
       { id: "guard", label: "PR Guard" },
     ],
   },
@@ -523,6 +524,8 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
                 [<C key="e">POST /runs</C>, <><C>{`{"source": "<public GitHub URL or local folder>"}`}</C> or <C>{`{"code": "<pasted code>"}`}</C>, optional <C>{`"mode": "full" | "reason"`}</C>. Returns <C>run_id</C>.</>],
                 [<C key="e">GET /runs/&#123;id&#125;/events</C>, "Server-sent events: run, step (ingest, map, triage, exploit, verify, patch, report; start, done, skipped or error), model (one per Nexus call, with the model that served it), attempt, then done or error. Replays from the start or from Last-Event-ID; finished runs replay from events.jsonl."],
                 [<C key="e">GET /runs/&#123;id&#125;</C>, "The run's result and report."],
+                [<C key="e">GET /runs/&#123;id&#125;/receipt</C>, "The signed receipt (zip) of a run proven by a marker; 409 for any other run, 503 when the worker has no signing key."],
+                [<C key="e">GET /receipts/key</C>, "The public key receipts are signed with (PEM)."],
                 [<C key="e">GET /runs</C>, "Saved runs, newest first (the gallery)."],
                 [<C key="e">GET /health</C>, "Whether Docker is available, public mode, the active run, limits and whether PR Guard is configured."],
                 [<C key="e">GET /guard/status?repo=owner/name</C>, "Whether the proofpatch-guard App is installed on a repo and how many exploits are guarded there."],
@@ -541,6 +544,39 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
               without it, other repos are reason-only, like all pasted code. Sandbox runs are also capped per visitor (
               <C>FULL_RUNS_PER_HOUR</C>, default 2) and across all visitors (<C>FULL_RUNS_PER_DAY</C>, default 30). Every
               run stops after <C>RUN_TIMEOUT_S</C> (default 1200).
+            </P>
+          </Section>
+
+          <Section id="receipts" title="Proof receipts">
+            <P>
+              A run proven by a marker has a signed receipt you can keep, attach to a pull request or hand to an auditor.
+              Download it from the run page when the worker has a signing key. A proof that rests on a model&apos;s
+              judgement never gets one.
+            </P>
+            <Table
+              head={["File", "Holds"]}
+              rows={[
+                [<C key="r">receipt.json</C>, "The flaw, the verdict, the scanned commit, what was not tested, the model calls and the SHA-256 of the files below"],
+                [<C key="r">exploit.har</C>, "The exploit's requests and responses before and after the patch, plus the normal-use check"],
+                [<C key="r">patch.diff</C>, "The fix, when the same exploit failed against it"],
+                [<C key="r">receipt.sig</C>, "An Ed25519 signature over receipt.json"],
+              ]}
+            />
+            <H3>Check one</H3>
+            <P>
+              Get the public key once, then check any receipt offline. The check fails if a file was changed, added or
+              removed, or if another key signed it.
+            </P>
+            <CodeBlock
+              code={`curl -o proofpatch.pem <worker URL>/receipts/key
+cd backend
+uv run python -m proofpatch verify <receipt.zip> --key <path to proofpatch.pem>`}
+            />
+            <H3>What it does not prove</H3>
+            <P>
+              The signature shows that proofpatch issued the record and nobody changed it. It does not run the exploit
+              again. Runs saved before commits were recorded, and folders with uncommitted changes, say the commit is
+              not recorded. Response bodies over 2,000 characters are shortened and marked as such.
             </P>
           </Section>
 

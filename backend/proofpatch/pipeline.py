@@ -238,7 +238,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         for s in ("triage", "exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason=stack["message"])
         metrics["phases_ms"]["triage"] = metrics["phases_ms"]["exploit"] = metrics["phases_ms"]["patch"] = 0.0
-        result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
+        result = {"source": source, "commit": ing.commit, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
                   "truncated": ing.truncated, "candidates": 0, "triaged": 0, "findings": [],
                   "run_dir": str(run_dir), "stack": stack, "unsupported": stack["message"], "metrics": metrics,
                   "suite_findings": suite_findings, "suites": suites_summary}
@@ -268,7 +268,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     metrics["phases_ms"]["triage"] = round((time.perf_counter() - t_phase) * 1000, 2)
     emit("step", step="triage", status="done", findings=[finding_card(f) for f in ranked])
 
-    result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
+    result = {"source": source, "commit": ing.commit, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
               "truncated": ing.truncated, "candidates": len(paths), "triaged": len(ranked),
               "findings": ranked, "run_dir": str(run_dir), "stack": stack, "metrics": metrics,
               "suite_findings": suite_findings, "suites": suites_summary}

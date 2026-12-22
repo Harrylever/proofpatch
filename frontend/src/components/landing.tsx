@@ -426,6 +426,8 @@ export function Comparison() {
 
 /* ── Platform ─────────────────────────────────────────────── */
 
+const RECEIPTS = "Proof receipts";
+
 const PLATFORM: { title: string; body: string; snippet: string; live?: boolean }[] = [
   {
     title: "PR Guard",
@@ -434,7 +436,7 @@ const PLATFORM: { title: string; body: string; snippet: string; live?: boolean }
     live: true,
   },
   {
-    title: "Proof receipts",
+    title: RECEIPTS,
     body: "Each fix as a signed bundle: request, both responses, the diff and the model calls.",
     snippet: "receipt.json · exploit.har · patch.diff",
   },
@@ -461,7 +463,9 @@ const PLATFORM: { title: string; body: string; snippet: string; live?: boolean }
   },
 ];
 
-export function Platform() {
+/** `receipts`: the worker can sign receipts, so the card only says "Live today" when that is true. */
+export function Platform({ receipts }: { receipts: boolean }) {
+  const cards = PLATFORM.map((c) => (c.title === RECEIPTS ? { ...c, live: receipts } : c));
   return (
     <section id="platform" className={cn(SECTION, "scroll-mt-8")}>
       <SectionHead
@@ -470,7 +474,7 @@ export function Platform() {
         lede="Items marked “not live yet” are proposed features, not shipped."
       />
       <div className="grid grid-cols-1 gap-x-16 gap-y-14 md:grid-cols-2">
-        {PLATFORM.map((c) => (
+        {cards.map((c) => (
           <article key={c.title} className="border-t border-hairline pt-7">
               <div className="flex items-baseline justify-between gap-4">
                 <h3 className="m-0 text-[26px] font-semibold tracking-[-0.03em]">{c.title}</h3>
@@ -571,7 +575,7 @@ const TIERS: { name: string; price: string; note: string; features: string[]; da
   },
 ];
 
-export function Pricing() {
+export function Pricing({ receipts }: { receipts: boolean }) {
   return (
     <section id="pricing" className={cn(SECTION, "scroll-mt-8 pb-16 sm:pb-20")}>
       <SectionHead label="Pricing" title="Pay for proofs, not seats." lede="Built for small teams that ship fast." />
@@ -592,7 +596,9 @@ export function Pricing() {
         ))}
       </div>
       <p className="mt-6 text-sm text-quiet">
-        Proof receipts and live targets are proposed features, not live yet.
+        {receipts
+          ? "Live targets are a proposed feature, not live yet."
+          : "Proof receipts and live targets are proposed features, not live yet."}
       </p>
     </section>
   );

@@ -211,7 +211,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
               {/* PathFunnel strands stay: not in the artifact, and a downgrade to lose (docs/PARITY.md D5). */}
               <PathFunnel />
             </div>
-            <Platform />
+            <Platform receipts={!workerDown && !!health?.receipts} />
             <Benchmarks />
             <Reveal delay={90}>
               <div id="run" className="mx-auto w-full max-w-[1120px] scroll-mt-8 px-5 py-20 sm:px-8 sm:py-28">
@@ -224,7 +224,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                 <Gallery onOpen={open} />
               </Reveal>
             </div>
-            <Pricing />
+            <Pricing receipts={!workerDown && !!health?.receipts} />
             <Faq />
             <div className="mx-auto w-full max-w-[1120px] px-5 sm:px-8">
               <ClosingCta />
@@ -515,7 +515,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
             </main>
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
-                  <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} />
+                  <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} signing={!!health?.receipts} />
                   {run.proof && run.finished && (
                     <GuardCard source={run.source} proof={run.proof.proof === "marker" ? "marker" : "judged"} />
                   )}

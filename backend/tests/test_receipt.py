@@ -1,0 +1,215 @@
+"""Proof receipts: built from saved runs, checked offline, and refused when anything was changed."""
+import io
+import json
+import shutil
+import subprocess
+import zipfile
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from proofpatch import cli, receipt
+from proofpatch.config import REPO_ROOT, Settings
+from proofpatch.ingest import commit_of, ingest
+from proofpatch.server import create_app
+
+GALLERY = REPO_ROOT / "gallery"
+RUNS = sorted(p.parent.name for p in GALLERY.glob("*/result.json"))
+RUN = "20261221-165034-3356"  # Go Gin, SQL injection on POST /login
+KEY = Ed25519PrivateKey.from_private_bytes(b"\x01" * 32)
+PUB = KEY.public_key()
+
+
+def files_of(bundle):
+    with zipfile.ZipFile(io.BytesIO(bundle)) as z:
+        return {n: z.read(n) for n in z.namelist()}
+
+
+def zipped(files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for n, b in files.items():
+            z.writestr(n, b)
+    return buf.getvalue()
+
+
+def edited_run(tmp_path, change):
+    d = tmp_path / RUN
+    shutil.copytree(GALLERY / RUN, d)
+    r = json.loads((d / "result.json").read_text())
+    change(r)
+    (d / "result.json").write_text(json.dumps(r))
+    return d
+
+
+@pytest.mark.parametrize("run_id", RUNS)
+def test_every_marker_proven_gallery_run_gives_a_receipt_that_verifies(run_id):
+    result = json.loads((GALLERY / run_id / "result.json").read_text())
+    if result["exploit"]["proven"]["proof"] != "marker":
+        with pytest.raises(receipt.ReceiptError):
+            receipt.build(run_id, GALLERY / run_id, KEY)
+        return
+    bundle = receipt.build(run_id, GALLERY / run_id, KEY)
+    assert bundle == receipt.build(run_id, GALLERY / run_id, KEY)
+    r = receipt.verify(bundle, [PUB])
+    assert r["verdict"]["fixed"] and r["target"]["commit"] is None
+    f = files_of(bundle)
+    assert f["patch.diff"].decode() == result["exploit"]["patch"]["diff"]
+    phases = {e["_phase"] for e in json.loads(f["exploit.har"])["log"]["entries"]}
+    assert phases == {"before the patch", "after the patch", "normal use after the patch"}
+    assert receipt.render(r).startswith("VALID")
+
+
+def test_har_holds_the_request_as_sent_and_both_responses():
+    har = json.loads(files_of(receipt.build(RUN, GALLERY / RUN, KEY))["exploit.har"])
+    before, after = har["log"]["entries"][:2]
+    assert before["request"]["url"].startswith("http://target:") and before["request"]["url"].endswith("/login")
+    assert json.loads(before["request"]["postData"]["text"])["username"].startswith("' UNION")
+    assert (before["response"]["status"], after["response"]["status"]) == (200, 401)
+    assert "pp437920" in before["response"]["content"]["text"]
+    assert "pp437920" not in after["response"]["content"]["text"]
+
+
+def test_har_encodes_forms_and_marks_shortened_bodies():
+    req = receipt._request({"method": "POST", "path": "/x?a=1", "form": True, "body": {"q": "a b", "n": 2}}, "http://t")
+    assert req["postData"] == {"mimeType": "application/x-www-form-urlencoded", "text": "q=a+b&n=2"}
+    assert req["queryString"] == [{"name": "a", "value": "1"}]
+    content = receipt._response({"status": 200, "body": "x" * 2000, "body_length": 9000})["content"]
+    assert content["size"] == 9000 and "truncated" in content["comment"]
+    assert receipt._response({"error": "timed out"})["status"] == 0
+
+
+@pytest.mark.parametrize("name", ["receipt.json", "exploit.har", "patch.diff"])
+def test_a_changed_file_fails(name):
+    f = files_of(receipt.build(RUN, GALLERY / RUN, KEY))
+    f[name] = f[name].replace(b"a", b"b", 1)
+    with pytest.raises(receipt.ReceiptError, match="changed"):
+        receipt.verify(zipped(f), [PUB])
+
+
+def test_added_removed_and_unreadable_bundles_fail():
+    f = files_of(receipt.build(RUN, GALLERY / RUN, KEY))
+    with pytest.raises(receipt.ReceiptError, match="added"):
+        receipt.verify(zipped(f | {"note.txt": b"hi"}), [PUB])
+    with pytest.raises(receipt.ReceiptError, match="removed"):
+        receipt.verify(zipped({k: v for k, v in f.items() if k != "patch.diff"}), [PUB])
+    with pytest.raises(receipt.ReceiptError, match="receipt.sig"):
+        receipt.verify(zipped({k: v for k, v in f.items() if k != "receipt.sig"}), [PUB])
+    for junk in (b"", b"not a zip", zipped(f | {"receipt.sig": b"[]"})):
+        with pytest.raises(receipt.ReceiptError):
+            receipt.verify(junk, [PUB])
+
+
+def test_another_key_cannot_pass_as_ours():
+    other = Ed25519PrivateKey.generate()
+    f = files_of(receipt.build(RUN, GALLERY / RUN, other))
+    with pytest.raises(receipt.ReceiptError, match="not trusted"):
+        receipt.verify(zipped(f), [PUB])
+    sig = json.loads(f["receipt.sig"]) | {"key_id": receipt.key_id(PUB)}  # claims to be our key
+    with pytest.raises(receipt.ReceiptError, match="signature"):
+        receipt.verify(zipped(f | {"receipt.sig": json.dumps(sig).encode()}), [PUB])
+    with pytest.raises(receipt.ReceiptError, match="no public key"):
+        receipt.verify(zipped(f), [])
+
+
+def test_a_judged_or_missing_proof_is_never_signed(tmp_path):
+    d = edited_run(tmp_path / "a", lambda r: r["exploit"]["proven"].update(proof="judged"))
+    with pytest.raises(receipt.ReceiptError):
+        receipt.build(RUN, d, KEY)
+    d = edited_run(tmp_path / "b", lambda r: r["exploit"].update(proven=None))
+    with pytest.raises(receipt.ReceiptError):
+        receipt.build(RUN, d, KEY)
+
+
+def test_a_failed_fix_is_not_claimed(tmp_path):
+    d = edited_run(tmp_path, lambda r: r["exploit"]["patch"].update(fixed=False))
+    bundle = receipt.build(RUN, d, KEY)
+    r = receipt.verify(bundle, [PUB])
+    assert not r["verdict"]["fixed"] and not r["verdict"]["root_cause_verified"]
+    assert "patch.diff" not in files_of(bundle)
+    assert "no fix in this receipt" in receipt.render(r)
+
+
+# commit -----------------------------------------------------------------------------------------
+def git(d, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                           "-C", str(d), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_commit_is_recorded_only_when_the_files_are_exactly_at_it(tmp_path):
+    app = tmp_path / "repo" / "app"
+    app.mkdir(parents=True)
+    (app / "server.js").write_text("a")
+    assert commit_of(app, ["server.js"]) is None  # not a repo
+    git(app.parent, "init", "-q")
+    git(app.parent, "add", ".")
+    git(app.parent, "commit", "-qm", "x")
+    assert ingest(str(app), tmp_path / "w", 10).commit == git(app, "rev-parse", "HEAD")
+    (app / "new.js").write_text("b")  # scanned, but not in the commit
+    assert ingest(str(app), tmp_path / "w", 10).commit is None
+    (app / "new.js").unlink()
+    (app / "server.js").write_text("changed")
+    assert ingest(str(app), tmp_path / "w", 10).commit is None
+
+
+def test_a_bare_repo_planted_in_the_scanned_folder_is_not_used(tmp_path):
+    d = tmp_path / "evil"
+    subprocess.run(["git", "init", "-q", "--bare", str(d)], check=True)
+    ran = tmp_path / "ran"
+    git(d, "config", "core.bare", "false")
+    git(d, "config", "core.worktree", ".")
+    git(d, "config", "core.fsmonitor", f"touch {ran}")
+    (d / "a.js").write_text("a")
+    assert commit_of(d, ["a.js"]) is None
+    assert not ran.exists()
+
+
+# worker and command line ------------------------------------------------------------------------
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    def make(key=True):
+        pem = tmp_path / "key.pem"
+        if key is True:
+            pem.write_bytes(KEY.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption()))
+        elif key:
+            pem.write_text(key)
+        monkeypatch.setenv("RECEIPT_SIGNING_KEY_PATH", str(pem) if key else "")
+        s = Settings("k", "https://x.test/v1", "auto", 200, tmp_path / "runs", gallery_dir=GALLERY)
+        return TestClient(create_app(s, sandbox_available=lambda: False, public=True, remote_sandbox=False,
+                                     guard_setup=None))
+    return make
+
+
+def test_download_then_verify_with_the_published_key(client, tmp_path, capsys):
+    c = client()
+    assert c.get("/health").json()["receipts"] is True
+    r = c.get(f"/runs/{RUN}/receipt")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    assert f"proofpatch-receipt-{RUN}.zip" in r.headers["content-disposition"]
+    bundle, pub = tmp_path / "r.zip", tmp_path / "pub.pem"
+    bundle.write_bytes(r.content)
+    pub.write_bytes(c.get("/receipts/key").content)
+    assert b"PRIVATE" not in pub.read_bytes()
+    assert cli.main(["verify", str(bundle), "--key", str(pub)]) == 0
+    assert "VALID" in capsys.readouterr().out
+    bundle.write_bytes(b"junk")
+    assert cli.main(["verify", str(bundle), "--key", str(pub)]) == 1
+    assert "NOT VALID" in capsys.readouterr().err
+    assert c.get("/runs/20200101-000000-abcd/receipt").status_code == 404
+
+
+@pytest.mark.parametrize("key", [None, "not a key"])
+def test_without_a_usable_key_receipts_are_off_and_the_worker_still_starts(client, key):
+    c = client(key)
+    assert c.get("/health").json()["receipts"] is False
+    assert c.get(f"/runs/{RUN}/receipt").status_code == 503
+    assert c.get("/receipts/key").status_code == 503
+
+
+def test_committed_keys_are_public_keys():
+    for p in receipt.KEYS_DIR.glob("*.pem"):
+        assert "PRIVATE" not in p.read_text()
+    receipt.trusted_keys()

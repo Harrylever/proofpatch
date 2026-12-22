@@ -1,5 +1,6 @@
 """CLI: ingest -> map -> triage [-> exploit + verify in the sandbox [-> patch + re-prove]].
-Usage: python -m proofpatch audit <path-or-url> [--exploit] [--patch] [--top N] [--all] [--events]"""
+Usage: python -m proofpatch audit <path-or-url> [--exploit] [--patch] [--top N] [--all] [--events]
+       python -m proofpatch verify <receipt.zip> [--key <public.pem>]"""
 import argparse
 import json
 import secrets
@@ -7,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import pipeline
+from . import pipeline, receipt
 from .config import Settings
 from .exploit import visible
 from .nexus import Nexus
@@ -163,7 +164,18 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--label", help="what the run calls its source, e.g. the repo's public URL")
     a.add_argument("--mode", choices=pipeline.MODES, default="full",
                    help="reason: no sandbox; write a proposed proof for the top lead and stop (pasted code always uses this)")
+    v = sub.add_parser("verify", help="check a proof receipt's signature and files, offline")
+    v.add_argument("bundle", type=Path, help="the downloaded receipt .zip")
+    v.add_argument("--key", type=Path, help="public key (PEM) to check against, instead of the keys in receipt_keys/")
     args = ap.parse_args(argv)
+    if args.cmd == "verify":
+        try:
+            keys = [receipt.load_public_key(args.key.read_bytes())] if args.key else receipt.trusted_keys()
+            print(receipt.render(receipt.verify(args.bundle.read_bytes(), keys)))
+        except (receipt.ReceiptError, OSError) as e:
+            print(f"NOT VALID: {e}", file=sys.stderr)
+            return 1
+        return 0
     code = sys.stdin.read() if args.source == "-" else None
     mode = "reason" if code is not None else args.mode
     print(render(audit(None if code is not None else args.source, Settings.load(), exploit=args.exploit,

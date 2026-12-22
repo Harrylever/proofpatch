@@ -120,6 +120,16 @@ The `proofpatch-guard` GitHub App (Khalide-Technologies org, App ID 6327833, ins
 - Checks build and run on throwaway Railway sandboxes (`REMOTE_SANDBOX=1`, as for any other public repo), one check at a time on a lane separate from visitor runs. At `RUN_TIMEOUT_S` (default 1200 s) the check is completed as neutral, and the runner is told to stop at its next step (between sides, app folders or exploits) and clean up; a build already in progress can keep running until it returns, and the lane waits for it to exit before starting the next check. It is not a hard cap on a sandbox's runtime. While draining for a deploy no new check is queued (a PR push gets a neutral "Worker updating" check to re-run), and the drain wait covers a check in progress: `/health` shows `guard_busy` beside `busy`.
 - Locally: set `GUARD=1`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET` and `DATABASE_URL` (`.env` holds the first four). `TEST_DATABASE_URL` runs the database tests (`backend/tests/test_db.py`), which are skipped otherwise. Point `TEST_DATABASE_URL` at a dedicated throwaway database, never at your Guard `DATABASE_URL`: the tests delete every row from the Guard tables after each test.
 
+## Proof receipts
+
+The worker signs a receipt for any run with a marker proof when it has an Ed25519 key. Without one, `/health` shows `"receipts": false`, the download is hidden and the landing keeps "Not live yet".
+
+1. Make the key outside the repository: `openssl genpkey -algorithm ed25519 -out receipt-key.pem`. Keep a safe copy.
+2. Commit its **public** half, so `python -m proofpatch verify` works offline: `openssl pkey -in receipt-key.pem -pubout -out backend/proofpatch/receipt_keys/<year>.pem`.
+3. Save the whole text of `receipt-key.pem` as the repository secret `RECEIPT_SIGNING_KEY`. The next worker deploy writes it to `/root/receipt_signing_key.pem` (mode 600) and fails its health check if the key cannot be loaded.
+
+To rotate, repeat with a new key and keep the old public key in `receipt_keys/`. If a key leaks, delete its public key there: receipts signed with it stop verifying, and downloading them again signs them with the new key. Locally, set `RECEIPT_SIGNING_KEY_PATH` in `.env`.
+
 ## Check it
 
 - `https://worker.example.com/health` shows `"public": true`, `"sandbox": true` and both targets under `full_sources`.

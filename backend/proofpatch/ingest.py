@@ -17,6 +17,7 @@ class IngestResult:
     root: Path
     files: list[str]  # paths relative to root
     truncated: bool
+    commit: str | None = None  # the commit these files are at, when that is certain
 
 
 def is_url(src: str) -> bool:
@@ -108,8 +109,32 @@ def collect_files(root: Path, max_files: int) -> IngestResult:
     return IngestResult(root=root, files=found, truncated=total > len(found))
 
 
+def commit_of(root: Path, files: list[str]) -> str | None:
+    """The commit `files` are at, or None: not a git checkout, a scanned file git does not track, or
+    uncommitted changes. A receipt names this commit, so a guess is worse than nothing."""
+    def git(*args: str) -> str | None:
+        # the folder may be a stranger's repo: never use a bare repo planted in it or its hooks
+        try:
+            r = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false",
+                                "-C", str(root), *args], capture_output=True, text=True, timeout=30,
+                               env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+        except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    head = git("rev-parse", "--verify", "HEAD")
+    if not head or not files:
+        return None
+    tracked = git("ls-files", "-z")
+    if tracked is None or not set(files) <= set(tracked.split("\0")):
+        return None
+    return head.strip() if git("status", "--porcelain", "--untracked-files=no", "--", ".") == "" else None
+
+
 def ingest(src: str, workdir: Path, max_files: int) -> IngestResult:
     root = clone(src, workdir / "repo") if is_url(src) else Path(src).resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"not a directory: {root}")
-    return collect_files(root, max_files)
+    out = collect_files(root, max_files)
+    out.commit = commit_of(out.root, out.files)
+    return out

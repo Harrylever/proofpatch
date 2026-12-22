@@ -140,6 +140,8 @@ export interface Health {
   full_sources: { label: string; url: string }[] | null;
   /** Public worker only: any other public repo is proven on a throwaway sandbox, destroyed after the run. */
   remote_sandbox?: boolean;
+  /** The worker has a signing key, so proven runs have a downloadable receipt. */
+  receipts?: boolean;
   busy: string | null;
 }
 
@@ -208,6 +210,11 @@ export async function getReport(runId: string): Promise<RunReportText> {
     result?: { report?: { agent_prompt?: string | null } };
   }>(await fetch(`${WORKER_URL}/runs/${runId}`));
   return { markdown: r.report_markdown, prompt: r.result?.report?.agent_prompt ?? null };
+}
+
+/** The signed receipt bundle (zip) of a run proven by a marker. */
+export function receiptUrl(runId: string) {
+  return `${WORKER_URL}/runs/${runId}/receipt`;
 }
 
 export function eventsUrl(runId: string) {
