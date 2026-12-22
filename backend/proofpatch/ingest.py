@@ -1,6 +1,7 @@
 """Step 1: get the code. Local path or GitHub URL -> capped list of JS files."""
 import os
 import re
+import shutil
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -239,10 +240,49 @@ def commit_of(root: Path, files: list[str], contents: dict[str, bytes] | None = 
     return head_oid
 
 
+# The same generated folders copy_source omits, except .git: the snapshot needs it for the commit
+# check. The later sandbox copy omits .git as before, so it never reaches the target.
+SNAPSHOT_SKIP = shutil.ignore_patterns("node_modules", ".next", "coverage", "dist", "__pycache__",
+                                       ".venv", "venv", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+                                       ".tox", "*.pyc")
+
+
+def _snapshot_local(root: Path, workdir: Path) -> Path:
+    """Copy a local folder once. Detection, mapping, static suites and the later sandbox copy all
+    read this stable tree, so a concurrent edit cannot change the code behind the recorded commit.
+    Copy the repository root when `root` is a subfolder, keeping its .git available for the check."""
+    source, rel = root, Path()
+    top_raw = _git(root, "rev-parse", "--show-toplevel")
+    if top_raw:
+        top = Path(os.fsdecode(top_raw.rstrip(b"\n"))).resolve()
+        if root.is_relative_to(top):
+            source, rel = top, root.relative_to(top)
+    dest = workdir / "source"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dest_rel = dest.resolve().relative_to(source)
+    except ValueError:
+        dest_rel = None
+
+    def ignore(directory, names):
+        skipped = set(SNAPSHOT_SKIP(directory, names))
+        if dest_rel is not None and Path(directory).resolve() == source / dest_rel.parent:
+            skipped.add(dest_rel.name)  # never copy the snapshot into itself during a self-scan
+        return skipped
+
+    shutil.copytree(source, dest, ignore=ignore)
+    return dest / rel
+
+
 def ingest(src: str, workdir: Path, max_files: int) -> IngestResult:
-    root = clone(src, workdir / "repo") if is_url(src) else Path(src).resolve()
+    local = not is_url(src)
+    root = Path(src).resolve() if local else clone(src, workdir / "repo")
     if not root.is_dir():
         raise FileNotFoundError(f"not a directory: {root}")
+    if local:
+        root = _snapshot_local(root, workdir)
     out = collect_files(root, max_files)
     out.commit = commit_of(out.root, out.files, contents=out.contents)
     return out

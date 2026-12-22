@@ -15,6 +15,7 @@ from proofpatch import cli, ingest as ingest_mod, receipt
 from proofpatch.config import REPO_ROOT, Settings
 from proofpatch.ingest import commit_of, ingest
 from proofpatch.mapper import map_repo
+from proofpatch.sandbox import copy_source
 from proofpatch.server import create_app
 
 GALLERY = REPO_ROOT / "gallery"
@@ -219,6 +220,7 @@ def test_mapper_uses_the_same_snapshot_as_the_commit_check(tmp_path):
     original = 'const express = require("express"); const app = express();\n' \
                'app.get("/original", (req, res) => { eval(req.query.x); });\n'
     (root / "app.js").write_text(original)
+    (root / "package.json").write_text('{"name":"before","scripts":{"start":"node app.js"}}')
     git(root, "init", "-q")
     git(root, "add", ".")
     git(root, "commit", "-qm", "first")
@@ -226,8 +228,13 @@ def test_mapper_uses_the_same_snapshot_as_the_commit_check(tmp_path):
     head = git(root, "rev-parse", "HEAD")
     assert ing.commit == head
     (root / "app.js").write_text(original.replace("/original", "/changed"))
+    (root / "package.json").write_text('{"name":"after"}')  # unscanned, but copied into the sandbox
     assert commit_of(root, ing.files, contents=ing.contents) == head
     assert [p.route for p in map_repo(ing.root, ing.files, contents=ing.contents)] == ["/original"]
+    sandbox_src = copy_source(ing.root, tmp_path / "sandbox")
+    assert (sandbox_src / "app.js").read_text() == original
+    assert json.loads((sandbox_src / "package.json").read_text())["name"] == "before"
+    assert not (sandbox_src / ".git").exists()
 
 
 def test_inherited_git_location_variables_do_not_redirect_the_commit_check(tmp_path, monkeypatch):
