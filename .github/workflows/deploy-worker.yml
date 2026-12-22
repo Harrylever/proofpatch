@@ -152,6 +152,29 @@ jobs:
           railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
             --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- "$CMD"
 
+      - name: Write the receipt signing key to the worker sandbox
+        id: receipts
+        env:
+          RECEIPT_SIGNING_KEY: ${{ secrets.RECEIPT_SIGNING_KEY }}
+        run: |
+          # Proof receipts are on when this secret holds an Ed25519 private key (PEM); without it
+          # the file is removed and the worker issues none.
+          if [ -z "$RECEIPT_SIGNING_KEY" ]; then
+            echo "Proof receipts stay off: add the RECEIPT_SIGNING_KEY repository secret."
+            echo "expected=false" >> "$GITHUB_OUTPUT"
+            CMD='rm -f /root/receipt_signing_key.pem'
+          else
+            echo "expected=true" >> "$GITHUB_OUTPUT"
+            KEY_B64=$(printf '%s\n' "$RECEIPT_SIGNING_KEY" | base64 -w0)
+            echo "::add-mask::$KEY_B64"
+            CMD="umask 077
+          printf '%s' '$KEY_B64' | base64 -d > /root/receipt_signing_key.pem
+          chmod 600 /root/receipt_signing_key.pem
+          test -s /root/receipt_signing_key.pem && echo 'receipt signing key written'"
+          fi
+          railway sandbox exec --project "$PROJECT" --environment "$ENVIRONMENT" \
+            --id "$RAILWAY_SANDBOX_ID" --timeout 60 -- "$CMD"
+
       - name: Pull, prepare targets and restart the worker in its sandbox
         run: |
           # The checkout may predate scripts/worker_update.sh, so bootstrap it first, then hand over.
@@ -195,6 +218,7 @@ jobs:
       - name: Check the worker health
         env:
           GUARD_EXPECTED: ${{ steps.guard.outputs.expected }}
+          RECEIPTS_EXPECTED: ${{ steps.receipts.outputs.expected }}
         run: |
           curl -fsS --max-time 30 "$WORKER_URL/health" | tee /tmp/health.json
           echo
@@ -211,6 +235,9 @@ jobs:
           guard_expected = os.environ.get("GUARD_EXPECTED") == "true"
           if guard_expected and not h.get("guard"):
               print("worker healthy but PR Guard is off although its secrets and database are configured")
+              sys.exit(1)
+          if os.environ.get("RECEIPTS_EXPECTED") == "true" and not h.get("receipts"):
+              print("worker healthy but proof receipts are off: RECEIPT_SIGNING_KEY is not a usable Ed25519 PEM key")
               sys.exit(1)
           if not (h.get("ok") and h.get("public") and h.get("sandbox")) or missing:
               print(f"worker not healthy: ok={h.get('ok')} public={h.get('public')} sandbox={h.get('sandbox')} "

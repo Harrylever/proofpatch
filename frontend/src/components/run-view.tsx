@@ -1,17 +1,18 @@
 "use client";
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { type Attempt, type FindingCard, type ModelCall, listRuns, type ProbeResponse, type RunSummary } from "@/lib/api";
+import { type Attempt, type FindingCard, type ModelCall, listRuns, type ProbeResponse, receiptUrl, type RunSummary } from "@/lib/api";
 import { CALL_LABEL, STEP_LABEL, visibleText } from "@/lib/format";
 import { STEPS, type RunState } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
+import { buttonVariants } from "@/components/ui/button";
 import { shortSkipNote } from "@/components/step-rail";
 
 /*
   The run page from the redesign artifact (Proof.dc.html): a replay scrubber, an attack path,
   a proof receipt, model calls with timings and "also tried on this run". Everything is built
   from what the worker actually sends — step timestamps come from the event stream, spend from
-  the run list. Receipt signing and PR Guard are proposed, so they say "not live yet".
+  the run list. The signed receipt is offered only when the worker has a signing key.
 */
 
 const clock = (s: number) => {
@@ -266,13 +267,19 @@ export function RunReceipt({
   finding,
   sourceLabel,
   spend,
+  runId,
+  signing,
 }: {
   run: RunState;
   finding: FindingCard | undefined;
   sourceLabel: string;
   spend: RunSummary["spend"] | null;
+  runId: string | null;
+  /** The worker can sign receipts (health.receipts). */
+  signing: boolean;
 }) {
-  const proof = run.proof;
+  // The saved result keeps the first confirmed proof, and that is the one a receipt describes.
+  const proof = run.primaryProof;
   const steps = proof?.plan.steps ?? [];
   const hitIndex = proof ? (proof.markerSteps[0] ?? steps.length) - 1 : -1;
   const before = proof?.responses[hitIndex];
@@ -297,6 +304,10 @@ export function RunReceipt({
     return `HTTP ${before.status}`;
   })();
 
+  // the worker signs successfully finished runs with a deterministic proof, never a model's judgement
+  const download =
+    signing && runId && run.finished && !run.error && proof?.proof === "marker" ? receiptUrl(runId) : null;
+
   const rows: [string, ReactNode, string?][] = [
     ["Target", sourceLabel],
     ["Flaw", finding ? `${finding.tags?.cwe.id ?? finding.kind} · ${finding.route}` : "—"],
@@ -311,7 +322,7 @@ export function RunReceipt({
     <section aria-label="Proof receipt" className="bg-card shadow-panel">
       <div className="flex items-center justify-between gap-3 border-b border-dashed border-ring px-5 py-4">
         <h2 className="m-0 text-[15px] font-medium font-semibold">Proof receipt</h2>
-        <span className="text-xs text-quiet">not signed yet</span>
+        {download && <span className="text-xs text-pass-ink">Signed</span>}
       </div>
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 px-5 py-4 font-mono text-xs leading-5">
         {rows.map(([k, v, tone]) => (
@@ -321,9 +332,20 @@ export function RunReceipt({
           </div>
         ))}
       </dl>
-      <p className="border-t border-dashed border-ring px-5 py-3 text-xs leading-relaxed text-quiet">
-        Downloading a signed receipt bundle is a proposed feature, not live yet.
-      </p>
+      {download && (
+        <div className="border-t border-dashed border-ring px-5 py-4">
+          <a href={download} download className={cn(buttonVariants({ variant: "outline" }), "w-full")}>
+            Download signed receipt
+          </a>
+          <p className="mt-3 mb-0 text-xs leading-relaxed text-quiet">
+            The requests, responses{run.fix ? ", patch" : ""} and model calls. Anyone can{" "}
+            <a href="/docs#receipts" className="text-signal underline-offset-4 hover:underline">
+              check the signature offline
+            </a>
+            .
+          </p>
+        </div>
+      )}
     </section>
   );
 }
