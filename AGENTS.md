@@ -12,6 +12,8 @@ Short, pointer-style on purpose. Read these before making changes:
 
 - Backend tests (offline): `(cd backend && uv run pytest)`
 - Frontend: `(cd frontend && bun run lint && bun run build)`
+- CLI and MCP server: `(cd cli && cargo test)`; `make cli` builds the release binary; `make cli-test` runs the Rust tests and the npm shim test
+- MCP server locally: `(cd cli && cargo run -- mcp)`; npm packages are assembled with `node cli/npm/build.mjs --binary <path> --platform <platform>` and published by the `publish-cli` workflow
 - Web worker: `make worker`; web page: `make web`
 
 Use **bun** for the frontend (`bun install`, `bun dev`, `bun run …`) — never

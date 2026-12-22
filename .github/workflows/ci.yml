@@ -1,6 +1,6 @@
 name: CI
 
-# Backend tests and the frontend lint + build. Runs on every pull request, and on main as the
+# Backend tests, the frontend lint + build and the CLI tests. Runs on every pull request, and on main as the
 # `test` job of the Deploy worker workflow (which calls this file), so a merge is tested before
 # anything goes live.
 on:
@@ -39,3 +39,22 @@ jobs:
         run: cd frontend && bun run lint
       - name: Build
         run: cd frontend && bun run build
+
+  cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --manifest-path cli/Cargo.toml --check
+      - name: Clippy
+        run: cargo clippy --manifest-path cli/Cargo.toml --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --manifest-path cli/Cargo.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: npm shim tests
+        run: node --test cli/tests/npm-shim.mjs

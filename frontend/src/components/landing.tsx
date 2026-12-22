@@ -452,8 +452,8 @@ const PLATFORM: { title: string; body: string; snippet: string; live?: boolean }
   },
   {
     title: "Agent mode",
-    body: "An MCP server and CLI, so a coding agent can prove a route before it opens a pull request.",
-    snippet: "npx proofpatch prove POST /login",
+    body: "An MCP server and CLI, so a coding agent can prove a repo before it opens a pull request.",
+    snippet: "npx proofpatch prove <repo>",
   },
   {
     title: "Thirteen frameworks",

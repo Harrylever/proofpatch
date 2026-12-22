@@ -1,0 +1,27 @@
+{
+  "name": "proofpatch",
+  "version": "0.1.0",
+  "description": "Prove a vulnerability in a repo before opening a pull request: CLI and MCP server for the proofpatch worker",
+  "bin": {
+    "proofpatch": "bin/proofpatch.js"
+  },
+  "files": [
+    "bin"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@proofpatch/cli-darwin-arm64": "0.1.0",
+    "@proofpatch/cli-darwin-x64": "0.1.0",
+    "@proofpatch/cli-linux-x64": "0.1.0",
+    "@proofpatch/cli-linux-arm64": "0.1.0",
+    "@proofpatch/cli-win32-x64": "0.1.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Harrylever/proofpatch.git",
+    "directory": "cli"
+  }
+}
