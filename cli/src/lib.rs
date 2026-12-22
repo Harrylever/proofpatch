@@ -1,3 +1,4 @@
+pub mod mcp;
 pub mod prove;
 pub mod receipt_cmd;
 pub mod verdict;

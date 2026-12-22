@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 
 use std::path::PathBuf;
 
+use proofpatch_cli::mcp;
 use proofpatch_cli::prove::{ProveOptions, run as run_prove};
 use proofpatch_cli::receipt_cmd::run_receipt;
 use proofpatch_cli::verify::run_verify;
@@ -56,6 +57,8 @@ enum Cmd {
         #[arg(long)]
         key: Option<PathBuf>,
     },
+    /// Run a stdio MCP server exposing prove, get_run, verify_receipt and health to coding agents
+    Mcp,
     /// Download a run's signed receipt zip
     Receipt {
         /// The run id
@@ -104,6 +107,13 @@ async fn main() {
             let w = Worker::new(&worker);
             run_verify(&bundle, key.as_deref(), &w, &mut out, &mut err).await
         }
+        Cmd::Mcp => match mcp::serve(Worker::new(&worker), site).await {
+            Ok(()) => 0,
+            Err(e) => {
+                let _ = writeln!(err, "mcp server failed: {e}");
+                1
+            }
+        },
         Cmd::Receipt { run_id, output } => {
             let w = Worker::new(&worker);
             run_receipt(&w, &run_id, output.as_deref(), &mut out, &mut err).await

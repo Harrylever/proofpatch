@@ -37,11 +37,11 @@ pub enum WaitOutcome {
 
 /// Stream the run's SSE events until `done`/`error`, the stream closes (then poll `GET /runs/{id}`),
 /// or the deadline passes.
-pub async fn stream_steps(
+pub async fn stream_steps<F: FnMut(&str, &Value)>(
     worker: &Worker,
     run_id: &str,
     timeout_s: u64,
-    on_step: &mut dyn FnMut(&str, &Value),
+    on_step: &mut F,
 ) -> Result<StreamEnd, CliError> {
     let deadline = Instant::now() + Duration::from_secs(timeout_s.max(1));
     let url = worker.events_url(run_id);
