@@ -7,8 +7,9 @@ import type { FindingCard } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { TagLinks } from "./tag-links";
 
-function status(f: FindingCard, provenId: string | null, mode: string | null) {
+function status(f: FindingCard, provenId: string | null, mode: string | null, chainIds: string[]) {
   if (f.id === provenId) return { text: "Proven", className: "text-exploit" };
+  if (chainIds.includes(f.id)) return { text: "Proven (chain)", className: "text-exploit" };
   if (!f.parsed) return { text: "Not scored", className: "text-muted-foreground" };
   if (f.exploitable) return { text: mode === "reason" ? "Found, not yet proven" : "Found, not proven", className: "text-foreground" };
   return { text: "Unlikely", className: "text-muted-foreground" };
@@ -19,10 +20,13 @@ export function Findings({
   findings,
   provenId,
   mode,
+  chainIds = [],
 }: {
   findings: FindingCard[];
   provenId: string | null;
   mode: string | null;
+  /** Findings proven as part of an attack chain (not individually). */
+  chainIds?: string[];
 }) {
   const [open, setOpen] = useState(true);
   const listId = useId();
@@ -64,8 +68,8 @@ export function Findings({
       <div className="min-h-0 overflow-hidden">
       <ul className="list-none bg-card p-0 shadow-card">
         {findings.map((f) => {
-          const st = status(f, provenId, mode);
-          const proven = f.id === provenId;
+          const st = status(f, provenId, mode, chainIds);
+          const proven = f.id === provenId || chainIds.includes(f.id);
           return (
             <li
               key={f.id}
