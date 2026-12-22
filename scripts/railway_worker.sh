@@ -7,6 +7,8 @@
 #                            public repo is proven on a throwaway sandbox (REMOTE_SANDBOX=1);
 #                            without it, only the prepared examples run.
 #   /root/.frontend_origin   the page's address, e.g. https://proofpatch.up.railway.app
+#   /root/.clerk_issuer      Clerk issuer URL for session verification (optional, P2)
+#   /root/.clerk_secret_key  Clerk Backend API key (optional, P2; keep mode 600)
 # The project and environment ids come from the token's own scope, passed explicitly below.
 set -euo pipefail
 cd "$(dirname "$0")/../backend"
@@ -47,6 +49,11 @@ else
 fi
 if [ -s /root/.frontend_origin ]; then
   export FRONTEND_ORIGIN="$(cat /root/.frontend_origin)"
+fi
+# Opening pull requests (P2) also needs the Guard App and database configured as well.
+if [ -s /root/.clerk_issuer ] && [ -s /root/.clerk_secret_key ]; then
+  export CLERK_ISSUER="$(tr -d '[:space:]' < /root/.clerk_issuer)"
+  export CLERK_SECRET_KEY="$(cat /root/.clerk_secret_key)"
 fi
 # PR Guard (G2): on when the App key, webhook secret, App id and database URL are all present.
 # The deploy workflow writes these files from GitHub secrets and the Railway guard-db service.

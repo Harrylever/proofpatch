@@ -120,6 +120,18 @@ The `proofpatch-guard` GitHub App (Khalide-Technologies org, App ID 6327833, ins
 - Checks build and run on throwaway Railway sandboxes (`REMOTE_SANDBOX=1`, as for any other public repo), one check at a time on a lane separate from visitor runs. At `RUN_TIMEOUT_S` (default 1200 s) the check is completed as neutral, and the runner is told to stop at its next step (between sides, app folders or exploits) and clean up; a build already in progress can keep running until it returns, and the lane waits for it to exit before starting the next check. It is not a hard cap on a sandbox's runtime. While draining for a deploy no new check is queued (a PR push gets a neutral "Worker updating" check to re-run), and the drain wait covers a check in progress: `/health` shows `guard_busy` beside `busy`.
 - Locally: set `GUARD=1`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET` and `DATABASE_URL` (`.env` holds the first four). `TEST_DATABASE_URL` runs the database tests (`backend/tests/test_db.py`), which are skipped otherwise. Point `TEST_DATABASE_URL` at a dedicated throwaway database, never at your Guard `DATABASE_URL`: the tests delete every row from the Guard tables after each test.
 
+### Opening pull requests from a run (P2)
+
+A marker-proven, fixed run can be opened as a GitHub pull request by a signed-in user whose connected GitHub account has `write`, `maintain` or `admin` permission on the scanned repository. The worker verifies the Clerk session token against Clerk's JWKS, resolves the GitHub account through Clerk's Backend API, and uses the repository's proofpatch-guard installation. It never accepts a GitHub username from the browser.
+
+Setup:
+
+1. In the proofpatch-guard App settings, change **Contents** from read to **read and write** (Pull requests remains read and write), then approve the updated permission on each installation. The App still cannot merge PRs.
+2. Give the worker `CLERK_ISSUER` (the Clerk instance issuer, without a trailing slash) and `CLERK_SECRET_KEY` (the Backend API key). Locally these belong in the git-ignored root `.env` alongside the Guard settings. On the Railway worker, write them to `/root/.clerk_issuer` and `/root/.clerk_secret_key` (mode 600); `scripts/railway_worker.sh` exports both on restart. `/health` reports `"pull_requests": true` only when Clerk and Guard are configured.
+3. The signed-in user must have GitHub connected in Clerk. The run page otherwise explains what is missing rather than offering a working-looking button.
+
+`POST /runs/{id}/pull-request` accepts optional `title` and `base` fields and requires `Authorization: Bearer <Clerk session token>`. The default base is the `/tree/<branch>/...` source branch, otherwise the repository's default branch. The worker creates new Git blobs, a tree, commit and `proofpatch/<run_id>` branch; it never force-pushes. If the touched source changed since the run, the request fails with 409 instead of opening a different patch. Retrying returns the existing open PR; an existing branch without an open PR is refused. No sandbox or public-mode limit changes, and no automatic merge.
+
 ## Check it
 
 - `https://worker.example.com/health` shows `"public": true`, `"sandbox": true` and both targets under `full_sources`.
