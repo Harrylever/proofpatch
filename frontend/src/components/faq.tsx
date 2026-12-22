@@ -55,8 +55,10 @@ const ITEMS: QA[] = [
     q: "Does it ever open a pull request, commit or merge?",
     a: (
       <>
-        No. proofpatch never pushes commits and never merges anything: the patch is shown as a diff you apply
-        yourself. PR Guard posts a check and a comment on pull requests you open, and can block a merge only if you
+        Only when you ask, and it never merges anything. From a run proven by a marker and fixed, a signed-in GitHub
+        collaborator with write access can open the patch as a pull request when the worker is configured for it;
+        otherwise the patch is shown as a diff you apply yourself. PR Guard posts a check and a comment on pull
+        requests you open, and can block a merge only if you
         mark <code className="bg-chip px-1.5 py-0.5 font-mono text-[13.5px]">proofpatch / re-fire</code> as a required
         check in your repository&apos;s branch protection rules.
       </>
