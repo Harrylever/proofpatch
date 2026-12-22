@@ -32,6 +32,7 @@ const TOC: { group: string; items: { id: string; label: string }[] }[] = [
       { id: "receipts", label: "Proof receipts" },
       { id: "guard", label: "PR Guard" },
       { id: "pull-requests", label: "Open a pull request" },
+      { id: "agent", label: "Agent mode" },
     ],
   },
   {
@@ -673,6 +674,62 @@ uv run python -m proofpatch verify <receipt.zip> --key <path to proofpatch.pem>`
               matches the new attempt and its only parent is the current head of the requested base branch; anything
               else is refused with the reason, and you can delete the branch or use a new run. Nothing is
               force-pushed. On a worker without the setup above, the patch stays available as a diff.
+            </P>
+          </Section>
+
+          <Section id="agent" title="Agent mode">
+            <P>
+              A coding agent can prove a repo before it opens a pull request. The CLI and MCP server are a thin client
+              of the public worker — no Docker, no model keys, no checkout of this repo — and run under the same public
+              limits as the web page. Install nothing: <C>npx proofpatch</C> fetches the binary for your platform.
+            </P>
+            <CodeBlock
+              label="shell"
+              code={`npx proofpatch prove https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express
+npx proofpatch prove --code "exec(req.query.cmd)"        # a snippet: reasoning only, never executed
+npx proofpatch receipt <run_id> -o receipt.zip
+npx proofpatch verify receipt.zip                         # checks the signature and every file hash offline`}
+            />
+            <Table
+              head={["Flag", "Does"]}
+              rows={[
+                [<C key="f">--mode full | reason</C>, "full runs the exploit in the sandbox; reason only maps, triages and proposes a proof (default full; the worker falls back to reason when a repo cannot run)"],
+                [<C key="f">--json</C>, "Print only the verdict as JSON"],
+                [<C key="f">--timeout N</C>, "Seconds to wait for the run (default 1200)"],
+                [<C key="f">--worker URL</C>, "Another worker (default: PROOFPATCH_WORKER, then the public worker)"],
+                [<C key="f">--key PEM</C>, "For verify: a local public key instead of the one the worker publishes"],
+              ]}
+            />
+            <P>
+              Exit codes: <C>0</C> proven and fixed, <C>1</C> any other finished outcome (not proven, not fixed,
+              unsupported, reasoning only or error), <C>2</C> usage, worker or network error. Every verdict carries
+              the <C>run_id</C> and a <C>replay_url</C> for the run page.
+            </P>
+            <H3>MCP server</H3>
+            <P>
+              <C>npx proofpatch mcp</C> speaks MCP over stdio and exposes four tools: <C>prove</C> (submit a repo or
+              snippet and wait up to <C>wait_s</C> seconds for the verdict; a run still going returns a <C>run_id</C>{" "}
+              for <C>get_run</C>), <C>get_run</C>, <C>verify_receipt</C> and <C>health</C>. Register it with Claude
+              Code:
+            </P>
+            <CodeBlock label="shell" code={`claude mcp add proofpatch -- npx -y proofpatch mcp`} />
+            <P>or with any client that reads an mcpServers block:</P>
+            <CodeBlock
+              label="json"
+              code={`{
+  "mcpServers": {
+    "proofpatch": {
+      "command": "npx",
+      "args": ["-y", "proofpatch", "mcp"]
+    }
+  }
+}`}
+            />
+            <P>
+              CLI and MCP runs are anonymous public-worker runs: prepared targets run in full on the worker, other
+              public repos run in a throwaway sandbox when the worker has one enabled and are reasoned about only
+              otherwise, pasted code is never executed, and the per-visitor and daily caps apply. The CLI stores no
+              keys.
             </P>
           </Section>
 
