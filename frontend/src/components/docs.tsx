@@ -453,8 +453,8 @@ make nexus            # one prompt to model="auto", prints which model answered`
             <P>
               Koa, Hapi, AdonisJS, Sails, LoopBack, Starlette, Tornado, aiohttp, Sanic, Bottle, Pyramid and plain PHP
               are recognised in a repo and reported as unsupported — proofpatch stops early instead of guessing. A
-              mixed-language repo runs the JavaScript app and leaves the other languages&apos; findings “found, not yet
-              proven”. Pasted code is treated as JavaScript.
+              mixed-language repo runs one app — JavaScript if it has any findings, else Python, PHP, then Go — and leaves
+              the other languages&apos; findings “found, not yet proven”. Pasted code is treated as JavaScript.
             </P>
           </Section>
 
@@ -655,7 +655,7 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
             </P>
             <H3>Known gaps</H3>
             <P>
-              A mixed-language repo runs the JavaScript app and leaves other languages&apos; findings unproven. FastAPI
+              A mixed-language repo runs only one language&apos;s app and leaves the others&apos; findings unproven. FastAPI
               and Flask apps need a module-level <C>app</C> instance; Django needs <C>manage.py</C>; Laravel needs{" "}
               <C>artisan</C>; Go needs <C>go.mod</C>. Express middleware order and auth context are not modelled, and
               NestJS RouterModule prefixes and global guards are not mapped yet. Template-output XSS is not mapped. The
