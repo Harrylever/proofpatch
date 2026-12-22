@@ -779,3 +779,25 @@ def test_check_chain_plan_rejects_a_direct_canary_with_a_nested_decoy_parameter(
               "body": None, "form": False}]
     problem = check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
     assert "directly" in problem
+
+
+# third CodeRabbit round ----------------------------------------------------------------------
+def test_check_chain_plan_accepts_an_encoded_nested_redirect_with_inner_parameters():
+    inner = "/go?unused=1&url=" + CANARY
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
+              "body": None, "form": False}]
+    assert check_chain_plan(steps, REDIRECT, SSRF, TOKEN) == ""
+
+
+def test_check_chain_plan_accepts_a_nested_redirect_behind_a_target_origin():
+    inner = f"http://target:3000/go?url={CANARY}"
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
+              "body": None, "form": False}]
+    assert check_chain_plan(steps, REDIRECT, SSRF, TOKEN) == ""
+
+
+def test_check_chain_plan_rejects_a_nested_redirect_behind_an_evil_origin():
+    inner = f"http://target@evil.example/go?url={CANARY}"
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
+              "body": None, "form": False}]
+    assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
