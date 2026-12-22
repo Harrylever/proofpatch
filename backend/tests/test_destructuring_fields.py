@@ -239,6 +239,9 @@ def test_spreads_keep_only_the_state_they_read(monkeypatch):
     ("let c = req.body.cmd; const { value: v = (c = 'safe') } = { value() {} }; execSync(c);", True),
     ("let c = req.body.cmd; const { value: v = (c = 'safe') } = { __proto__: base }; execSync(c);", True),
     ("let c = req.body.cmd; const { toString: v = (c = 'safe') } = {}; execSync(c);", True),
+    ("let c = req.body.cmd; const { __lookupGetter__: v = (c = 'safe') } = {}; execSync(c);", True),
+    ("let undefined = 1; let c = req.body.cmd; const { value: v = (c = 'safe') } = { value: undefined }; "
+     "execSync(c);", True),
     ("let c = req.body.cmd; const [v = (c = 'safe')] = [...req.body.list]; execSync(c);", True),
 ])
 def test_a_default_runs_when_the_property_is_known_to_be_missing(body, want):
@@ -258,3 +261,8 @@ def test_a_spread_replaces_only_what_it_always_supplies(arg, want):
     assert [p.sink.tainted for p in shell] == [want]
     assert _tainted("const cmd = req.body.cmd; let input = {}; input.cmd = 'x'; input = " + arg
                     + "; execSync(input.cmd);") is want
+
+
+def test_a_spread_does_not_copy_a_prototype():
+    assert _tainted("let input = {}; input.__proto__ = req.body; "
+                    "input = { ['__proto__']: req.body, ...{ __proto__: null } }; execSync(input.__proto__.cmd);")

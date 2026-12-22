@@ -1764,11 +1764,14 @@ def _is_defined(n: "Node | str | None") -> bool:
 
 UNDEFINED = "undefined"  # what `_selected` answers for a property its literal does not have
 OBJECT_PROTOTYPE = {"constructor", "toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf",
-                    "propertyIsEnumerable", "__proto__"}
+                    "propertyIsEnumerable", "__proto__", "__defineGetter__", "__defineSetter__",
+                    "__lookupGetter__", "__lookupSetter__"}
 
 
-def _is_undefined(n: "Node | str | None") -> bool:
-    return n == UNDEFINED if isinstance(n, str) else n is not None and _text(_unwrap_js(n)) == UNDEFINED
+def _is_undefined(n: "Node | str | None", scope: "_JsScope") -> bool:
+    if isinstance(n, str):
+        return n == UNDEFINED
+    return n is not None and _text(_unwrap_js(n)) == UNDEFINED and scope.resolve(UNDEFINED) is None
 
 
 def _is_plain_object(n: Node | None) -> bool:
@@ -1998,8 +2001,9 @@ class _JsAnalyzer:
         return val
 
     def _supplies(self, n: Node, prop: str) -> bool:
-        """True when spreading `n` always sets `prop`: a literal that spells it out."""
-        return all(s is not None and not isinstance(s, str) for s in self._selected((_unwrap_js(n),), prop)) \
+        """True when spreading `n` always sets `prop`: a literal that spells it out. `__proto__: x`
+        sets the literal's prototype, which a spread does not copy."""
+        return prop != "__proto__" and all(s is not None and not isinstance(s, str) for s in self._selected((_unwrap_js(n),), prop)) \
             and _unwrap_js(n).type == "object"
 
     def _selected(self, rhs: tuple, key: str | int | None) -> tuple:
@@ -2079,7 +2083,7 @@ class _JsAnalyzer:
                 fv = self.state.get_field(rhs_sym, _text(left))
                 val = fv if fv is not None else val
             if right is not None and not (rhs and all(_is_defined(n) for n in rhs)):
-                if rhs and all(_is_undefined(n) for n in rhs):  # the default always runs
+                if rhs and all(_is_undefined(n, scope) for n in rhs):  # the default always runs
                     val, rhs = self.eval(right, scope), (right,)
                 else:  # either the selected value or the default is bound, and only then does it run
                     skipped = self.state.copy()

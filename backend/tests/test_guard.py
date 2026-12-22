@@ -1269,10 +1269,23 @@ def test_copies_that_agree_are_still_resolved(tmp_path, copies):
 
 
 @pytest.mark.parametrize("tail", ["", " # compile web", " # go build ./cmd/admin", " 2>&1", " 2> build.log", " > log 2>&1",
-                                  " -ldflags='-X a=b#c'", " && echo '# done' && ls"])
+                                  " -ldflags='-X a=b#c'", " && echo '# done' && ls", " -p 2 > log", " -p '2'>log"])
 def test_comments_and_redirections_are_not_go_packages(tmp_path, tail):
     from proofpatch.gobuild import go_packages
-    cmd = f"go build ./cmd/web{tail}" if "ldflags" not in tail else f"go build{tail} ./cmd/web"
+    cmd = f"go build{tail} ./cmd/web" if tail.startswith(" -") else f"go build ./cmd/web{tail}"
     _write_tree(tmp_path / "a", {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN,
                                  "Dockerfile": f"FROM golang\nCOPY . .\nRUN {cmd}\n"})
     assert go_packages(tmp_path / "a") == ("cmd/web",)
+
+
+def test_guard_and_sandbox_pick_the_same_go_package(tmp_path):
+    # `dist` and the like are not copied into the sandbox, so a main package there is never the one built
+    from proofpatch.gobuild import go_packages
+    from proofpatch.guard import _go_entry_moved
+    from proofpatch.sandbox import copy_source
+    skipped = {f"dist/cmd/f{i:03}.go": "package main\n" for i in range(401)}  # must not use up the scan either
+    base = {"go.mod": "module x\n", "dist/cmd/aaa/main.go": GO_MAIN, **skipped}
+    _write_tree(tmp_path / "a", base | {"service/web/main.go": GO_MAIN})
+    _write_tree(tmp_path / "b", base | {"service/admin/main.go": GO_MAIN})
+    assert go_packages(tmp_path / "a") == go_packages(copy_source(tmp_path / "a", tmp_path / "copy")) == ("service/web",)
+    assert _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "b")

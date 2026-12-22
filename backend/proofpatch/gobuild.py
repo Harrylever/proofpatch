@@ -46,22 +46,27 @@ def _under(path: str, folder: str) -> bool:
     return path == folder or path.startswith(folder.rstrip("/") + "/")
 
 
-def _uncomment(command: str) -> str:
-    """A shell line without its trailing `# comment` (`#` starts one only at the start of a word)."""
-    quote, escaped, start = "", False, True
-    for i, c in enumerate(command):
+def _plain(command: str) -> str:
+    """A shell line without its trailing `# comment` (`#` starts one only at the start of a word) and
+    without descriptors: the `2` of `2>log`, but not of `-p 2 >log`."""
+    out, word, quote, escaped = "", 0, "", False  # word: where the current one starts in `out`
+    for c in command:
         if escaped:
-            escaped = start = False
+            escaped = False
         elif c == "\\" and quote != "'":
             escaped = True
         elif quote:
             quote = "" if c == quote else quote
-        elif c == "#" and start:
-            return command[:i]
-        else:
-            quote = c if c in "'\"" else ""
-            start = c.isspace() or c in SHELL_OPS
-    return command
+        elif c == "#" and word == len(out):
+            break
+        elif c in "'\"":
+            quote = c
+        elif c.isspace() or c in SHELL_OPS:
+            if c in "<>" and out[word:].isdigit():
+                out = out[:word]
+            word = len(out) + 1
+        out += c
+    return out
 
 
 class _Recipe:
@@ -85,7 +90,7 @@ class _Recipe:
                 rest = rest.strip()
             shell = op in {"RUN", "CMD", "ENTRYPOINT"} and not rest.startswith("[")
             if shell:
-                rest = _uncomment(rest)
+                rest = _plain(rest)
             seen += len(GO_BUILD.findall(rest if shell else re.sub(r'"\s*,\s*"', " ", ins)))
             if op == "FROM":
                 words = rest.split()
@@ -104,7 +109,7 @@ class _Recipe:
                 if not shell:
                     argv = json.loads(rest)
                     if argv and posixpath.basename(argv[0]) in {"sh", "bash", "ash"} and "-c" in argv:
-                        self._shell(argv[-1])
+                        self._shell(_plain(argv[-1]))
                     else:
                         self._command(argv, self.cwd)
                 else:
@@ -156,9 +161,7 @@ class _Recipe:
                     words.append(tok)
                 skip = False
                 continue
-            if set("<>") & set(tok):  # a redirection: the next word is its file, `2` in `2>` its descriptor
-                if words and words[-1].isdigit():
-                    words.pop()
+            if set("<>") & set(tok):  # a redirection: the next word is its file
                 skip = True
                 continue
             if "(" in tok and words and words[-1].endswith("$") and self._go(words) is not None:

@@ -954,7 +954,10 @@ def _go_main_package(root: Path) -> str:
     """The package holding `func main`: `.` at the module root, else the main package directory
     (e.g. `./cmd/server`) so services in the standard cmd/ layout build."""
     candidates: list[Path] = []
-    for f in sorted(root.rglob("*.go"))[:400]:
+    # folders `copy_source` leaves out are never built; skipping them here gives the same answer for
+    # a checkout and for its copy
+    built = [f for f in sorted(root.rglob("*.go")) if not COPY_SKIP("", f.relative_to(root).parts)]
+    for f in built[:400]:
         if any(part in {"vendor", "testdata", "node_modules"} for part in f.parts):
             continue
         try:
