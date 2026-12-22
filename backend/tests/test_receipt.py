@@ -283,6 +283,21 @@ def test_snapshot_refuses_a_symlink_destination(tmp_path):
     assert keep.read_text() == "keep"
 
 
+def test_snapshot_refuses_a_symlinked_workdir(tmp_path):
+    unrelated = tmp_path / "unrelated"
+    (unrelated / "source").mkdir(parents=True)
+    keep = unrelated / "source" / "keep.txt"
+    keep.write_text("keep")
+    workdir = tmp_path / "work"
+    workdir.symlink_to(unrelated, target_is_directory=True)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "app.js").write_text("a")
+    with pytest.raises(IngestError, match="must not be a symlink"):
+        ingest(str(root), workdir, 10)
+    assert keep.read_text() == "keep"
+
+
 def test_snapshot_skips_directory_symlinks(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

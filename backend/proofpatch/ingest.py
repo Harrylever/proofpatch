@@ -259,7 +259,7 @@ def _snapshot_local(root: Path, workdir: Path, runs_dir: Path | None = None) -> 
             top = candidate
     rel = root.relative_to(top) if top is not None else Path()
     dest_path = workdir / "source"
-    if dest_path.is_symlink():
+    if workdir.is_symlink() or dest_path.is_symlink():
         raise IngestError("snapshot destination must not be a symlink")
     dest = dest_path.resolve()
     if root.is_relative_to(dest):
