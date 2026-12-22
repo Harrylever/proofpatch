@@ -30,7 +30,7 @@ class ClerkAuth:
                                   headers={"User-Agent": "proofpatch"})
         self._keys: dict[str, jwt.PyJWK] | None = None
         self._keys_at = 0.0
-        self._last_kid_refresh = 0.0
+        self._last_kid_refresh: float | None = None
 
     def _fetch_keys(self) -> dict[str, jwt.PyJWK]:
         try:
@@ -46,7 +46,7 @@ class ClerkAuth:
     def _signing_keys(self, kid: str) -> dict[str, jwt.PyJWK]:
         now = time.monotonic()
         keys = self._keys if self._keys is not None and now - self._keys_at < 300 else self._fetch_keys()
-        if kid not in keys and now - self._last_kid_refresh >= 60:
+        if kid not in keys and (self._last_kid_refresh is None or now - self._last_kid_refresh >= 60):
             self._last_kid_refresh = now
             keys = self._fetch_keys()  # Clerk key rotation: one throttled refetch for an unknown kid
         return keys

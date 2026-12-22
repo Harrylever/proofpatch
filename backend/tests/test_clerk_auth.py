@@ -101,7 +101,8 @@ def test_github_login_returns_none_for_email_only_or_clerk_failure(key):
     assert auth(key, lambda _r: httpx.Response(403, text="private failure")).github_login("user_123") is None
 
 
-def test_jwks_rotation_refreshes_unknown_key_and_outage_is_503(key):
+def test_jwks_rotation_refreshes_unknown_key_and_outage_is_503(key, monkeypatch):
+    monkeypatch.setattr("proofpatch.clerk_auth.time.monotonic", lambda: 10.0)  # CI can have a low monotonic origin
     rotated = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     rotated_pem = rotated.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                         serialization.NoEncryption()).decode()
