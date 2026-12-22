@@ -386,3 +386,14 @@ def test_patch_chain_build_failure_is_classified(tmp_path, chain_src, monkeypatc
     rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(), chain_nexus2(tmp_path, [json.dumps(GOOD_FIX)]),
                       chain_src, ["server.js"], tmp_path / "work", attempts=1)
     assert rec["fixed"] is False and rec["outcome"] == "patch_build_failed"
+
+
+# the demo target -----------------------------------------------------------------------------
+def test_mapper_finds_both_chain_flaws_in_the_demo_target():
+    from proofpatch.ingest import collect_files
+    from proofpatch.mapper import map_repo
+
+    ing = collect_files(TARGET, 200)
+    got = {(p.method, p.route, p.sink.kind, p.sink.tainted) for p in map_repo(ing.root, ing.files)}
+    assert ("GET", "/go", "open_redirect", True) in got
+    assert ("GET", "/preview", "ssrf", True) in got
