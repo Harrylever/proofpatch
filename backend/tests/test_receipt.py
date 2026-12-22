@@ -267,6 +267,32 @@ def test_snapshot_refuses_to_delete_a_source_inside_its_destination(tmp_path):
     assert original.read_text() == "a"
 
 
+def test_snapshot_refuses_a_symlink_destination(tmp_path):
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    keep = unrelated / "keep.txt"
+    keep.write_text("keep")
+    (workdir / "source").symlink_to(unrelated, target_is_directory=True)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "app.js").write_text("a")
+    with pytest.raises(IngestError, match="must not be a symlink"):
+        ingest(str(root), workdir, 10)
+    assert keep.read_text() == "keep"
+
+
+def test_snapshot_skips_directory_symlinks(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "app.js").write_text("a")
+    (root / "loop").symlink_to(root, target_is_directory=True)
+    ing = ingest(str(root), tmp_path / "work", 10)
+    assert ing.files == ["app.js"]
+    assert not (ing.root / "loop").exists()
+
+
 def test_self_scan_excludes_all_previous_run_output(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

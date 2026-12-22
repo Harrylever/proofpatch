@@ -258,7 +258,10 @@ def _snapshot_local(root: Path, workdir: Path, runs_dir: Path | None = None) -> 
         if root.is_relative_to(candidate):
             top = candidate
     rel = root.relative_to(top) if top is not None else Path()
-    dest = (workdir / "source").resolve()
+    dest_path = workdir / "source"
+    if dest_path.is_symlink():
+        raise IngestError("snapshot destination must not be a symlink")
+    dest = dest_path.resolve()
     if root.is_relative_to(dest):
         raise IngestError("local folder is inside the snapshot destination")
     if dest.exists():
@@ -277,8 +280,10 @@ def _snapshot_local(root: Path, workdir: Path, runs_dir: Path | None = None) -> 
         for name in names:
             candidate = current / name
             try:
-                if candidate.is_symlink() and not candidate.exists():
-                    skipped.add(name)  # a dangling link was never a file collect_files scanned
+                if candidate.is_symlink() and (candidate.is_dir() or not candidate.exists()):
+                    # directory links recurse or escape the audited folder; dangling links were
+                    # never files collect_files scanned. Valid file links keep their old behavior.
+                    skipped.add(name)
             except OSError:
                 skipped.add(name)
         if dest_rel is not None and current == root / dest_rel.parent:
