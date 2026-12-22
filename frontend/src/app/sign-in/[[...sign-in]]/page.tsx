@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@clerk/nextjs/server";
 import { AuthShell } from "@/components/auth-shell";
 import { SignInForm } from "@/components/auth-forms";
+import { safeReturnUrl } from "@/lib/return-url";
 
 // Clerk reads the request, so render this route at request time.
 async function RequestTime() {
@@ -11,18 +12,21 @@ async function RequestTime() {
   return null;
 }
 
-/** Signed in already: the auth pages send you home. */
-async function Guard() {
+/** Signed in already: return to the run that asked for authentication. */
+async function Guard({ destination }: { destination: Promise<string> }) {
   const { userId } = await auth();
-  if (userId) redirect("/");
+  if (userId) redirect(await destination);
   return null;
 }
 
-export default function AuthPage() {
+export default function AuthPage({ searchParams }: PageProps<"/sign-in/[[...sign-in]]">) {
+  const destination = searchParams.then((params) =>
+    safeReturnUrl(typeof params.returnUrl === "string" ? params.returnUrl : null),
+  );
   return (
     <AuthShell title="Sign in to proofpatch">
       <Suspense>
-        <Guard />
+        <Guard destination={destination} />
       </Suspense>
       <Suspense>
         <SignInForm />

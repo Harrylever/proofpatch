@@ -1,4 +1,5 @@
 """The GitHub App client: webhook signatures, the App JWT, installation tokens and API calls."""
+import base64
 import hashlib
 import hmac
 import json
@@ -92,3 +93,37 @@ def test_merge_base_for_a_fork_uses_the_recorded_commit_not_the_branch(key):
     sha = app.merge_base(7, "acme/demo", "base111", "head222", head_repo="someone/demo", head_ref="feat/x")
     assert sha == "mb123"
     assert seen["path"] == "/repos/acme/demo/compare/base111...someone:head222"
+
+
+def test_github_git_data_methods_create_a_commit_and_pr(key):
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else None
+        calls.append((req.method, req.url.path, body))
+        if req.method == "GET" and req.url.path.endswith("/git/blobs/oldblob"):
+            return httpx.Response(200, json={"encoding": "base64", "content": base64.encodebytes(b"old\n").decode()})
+        created = {
+            ("POST", "/repos/acme/demo/git/blobs"): {"sha": "newblob"},
+            ("POST", "/repos/acme/demo/git/trees"): {"sha": "newtree"},
+            ("POST", "/repos/acme/demo/git/commits"): {"sha": "newcommit"},
+            ("POST", "/repos/acme/demo/git/refs"): {"ref": "refs/heads/proofpatch/run1"},
+            ("POST", "/repos/acme/demo/pulls"): {"number": 12, "html_url": "https://github.com/acme/demo/pull/12"},
+        }
+        if (req.method, req.url.path) in created:
+            return httpx.Response(201, json=created[(req.method, req.url.path)])
+        return httpx.Response(200, json=[])
+
+    app = GitHubApp(6327833, key, transport=httpx.MockTransport(handler))
+    app._tokens[7] = ("tok", 9e12)  # noqa: SLF001
+    assert app.git_blob(7, "acme/demo", "oldblob") == b"old\n"
+    assert app.create_blob(7, "acme/demo", b"new\n") == "newblob"
+    entries = [{"path": "server.js", "mode": "100644", "type": "blob", "sha": "newblob"}]
+    assert app.create_tree(7, "acme/demo", "basetree", entries) == "newtree"
+    assert app.create_commit(7, "acme/demo", "fix it", "newtree", "basecommit") == "newcommit"
+    app.create_ref(7, "acme/demo", "refs/heads/proofpatch/run1", "newcommit")
+    assert app.create_pr(7, "acme/demo", "proofpatch/run1", "main", "title", "body")["number"] == 12
+    assert calls[2][2] == {"base_tree": "basetree", "tree": entries}
+    assert calls[3][2] == {"message": "fix it", "tree": "newtree", "parents": ["basecommit"]}
+    assert calls[4][2] == {"ref": "refs/heads/proofpatch/run1", "sha": "newcommit"}
+    assert calls[5][2]["head"] == "proofpatch/run1" and calls[5][2]["base"] == "main"

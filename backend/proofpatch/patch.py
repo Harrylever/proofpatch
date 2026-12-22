@@ -139,10 +139,18 @@ def apply_edits(root: Path, edits: list[dict]) -> dict[str, tuple[str, str]]:
 
 
 def unified_diff(texts: dict[str, tuple[str, str]]) -> str:
-    return "".join(
-        "".join(difflib.unified_diff(b.splitlines(keepends=True), a.splitlines(keepends=True),
-                                     fromfile=f"a/{rel}", tofile=f"b/{rel}"))
-        for rel, (b, a) in texts.items())
+    out = []
+    for rel, (before, after) in texts.items():
+        # splitlines() also splits form feeds and Unicode line separators inside string literals.
+        before_lines = [part + "\n" for part in before.split("\n")[:-1]] + ([before.split("\n")[-1]] if before.split("\n")[-1] else [])
+        after_lines = [part + "\n" for part in after.split("\n")[:-1]] + ([after.split("\n")[-1]] if after.split("\n")[-1] else [])
+        for line in difflib.unified_diff(before_lines, after_lines,
+                                         fromfile=f"a/{rel}", tofile=f"b/{rel}"):
+            if line.endswith("\n"):
+                out.append(line)
+            else:  # difflib does not add this marker; without it, -old and +new can join into one line
+                out += [line + "\n", "\\ No newline at end of file\n"]
+    return "".join(out)
 
 
 # run -----------------------------------------------------------------------------------------
