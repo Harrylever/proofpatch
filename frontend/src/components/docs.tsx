@@ -31,6 +31,7 @@ const TOC: { group: string; items: { id: string; label: string }[] }[] = [
       { id: "api", label: "Worker API" },
       { id: "receipts", label: "Proof receipts" },
       { id: "guard", label: "PR Guard" },
+      { id: "pull-requests", label: "Open a pull request" },
     ],
   },
   {
@@ -255,7 +256,8 @@ export function Docs() {
               How proofpatch works, end to end.
             </h1>
             <p className="mt-6 max-w-[60ch] text-[17px] leading-[1.7] text-quiet">
-              Setup, the command line, the worker API, PR Guard, and the rules the sandbox enforces. The
+              Setup, the command line, the worker API, PR Guard, opening a pull request, and the rules the sandbox
+              enforces. The
               source and the full reference live in the{" "}
               <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-signal underline-offset-4 hover:underline">
                 GitHub repository
@@ -529,6 +531,7 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
                 [<C key="e">GET /runs</C>, "Saved runs, newest first (the gallery)."],
                 [<C key="e">GET /health</C>, "Whether Docker is available, public mode, the active run, limits and whether PR Guard is configured."],
                 [<C key="e">GET /guard/status?repo=owner/name</C>, "Whether the proofpatch-guard App is installed on a repo and how many exploits are guarded there."],
+                [<C key="e">POST /runs/&#123;id&#125;/pull-request</C>, <><C>{`{"title": "<PR title>", "base": "<optional base branch>"}`}</C> with a signed-in collaborator&apos;s session token. Opens the run&apos;s marker-proven, fixed patch as a pull request through the GitHub App; 503 when this worker is not configured for it.</>],
                 [<C key="e">POST /github/webhook</C>, "GitHub App webhooks for PR Guard (pull_request, check_run re-run, installation events). Signature checked first; 503 unless PR Guard is configured."],
               ]}
             />
@@ -641,6 +644,38 @@ uv run python -m proofpatch verify <receipt.zip> --key <path to proofpatch.pem>`
             </Note>
           </Section>
 
+          <Section id="pull-requests" title="Open a pull request">
+            <P>
+              A run proven by a marker and fixed can be shipped straight from the run page: a signed-in GitHub
+              collaborator with <C>write</C>, <C>maintain</C> or <C>admin</C> permission on the scanned repository
+              opens the patch as a pull request. The worker verifies the session against Clerk and resolves the
+              connected GitHub account itself — it never takes a username from the browser. proofpatch does not merge
+              the pull request.
+            </P>
+            <H3>Set up</H3>
+            <ol className="mt-4 list-decimal space-y-2 pl-5 text-[16px] leading-[1.75] text-quiet">
+              <li>
+                In the proofpatch-guard App settings, change <C>Contents</C> from read to{" "}
+                <C>read and write</C> (<C>Pull requests</C> stays read and write), then approve the updated permission
+                on each installation.
+              </li>
+              <li>
+                Configure the worker&apos;s Clerk settings (<C>CLERK_ISSUER</C>, <C>CLERK_SECRET_KEY</C>) — see{" "}
+                <C>docs/DEPLOY.md</C> for the steps.
+              </li>
+            </ol>
+            <H3>What it does</H3>
+            <P>
+              The run page offers a title and an optional base branch. proofpatch creates a branch that changes only
+              the patch&apos;s source files — the diff is applied exactly, and a patch whose context no longer matches
+              the repository is refused rather than applied loosely — then opens the pull request. Asking again
+              returns the existing pull request. After a failed attempt, the branch is reused only when its content
+              matches the new attempt and its only parent is the current head of the requested base branch; anything
+              else is refused with the reason, and you can delete the branch or use a new run. Nothing is
+              force-pushed. On a worker without the setup above, the patch stays available as a diff.
+            </P>
+          </Section>
+
           <Section id="sandbox" title="Sandbox rules">
             <P>
               Every target runs on an internal Docker network with no internet access and no ports published to the
@@ -677,7 +712,7 @@ uv run python -m proofpatch verify <receipt.zip> --key <path to proofpatch.pem>`
                 ["Files per repo", "200 (MAX_FILES)", "Larger repos are truncated; the run header says so when the cap is reached"],
                 ["Paths sent to triage", "15 (MAX_TRIAGE)", "The most dangerous candidates go to Nexus first"],
                 ["One run at a time", "Per worker", "A second request is rejected with HTTP 409 and the active run_id; wait for that run to finish, then retry"],
-                ["Public repos only", "Today", "The patch is shown as a diff, not opened as a pull request"],
+                ["Public repos only", "Today", "On a configured worker, a signed-in collaborator can open the patch as a pull request; proofpatch never merges it"],
                 ["Pasted code", "Never run", "Reason-only: map, triage and a proposed proof"],
                 ["Dependency scan", "Advisory match, not exploited", "Coverage line always says how many packages were checked, unchecked or skipped"],
               ]}
