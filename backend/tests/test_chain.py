@@ -397,3 +397,134 @@ def test_mapper_finds_both_chain_flaws_in_the_demo_target():
     got = {(p.method, p.route, p.sink.kind, p.sink.tainted) for p in map_repo(ing.root, ing.files)}
     assert ("GET", "/go", "open_redirect", True) in got
     assert ("GET", "/preview", "ssrf", True) in got
+
+
+# pipeline integration ------------------------------------------------------------------------
+from proofpatch import pipeline  # noqa: E402
+from proofpatch.ingest import IngestResult  # noqa: E402
+
+
+def make_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"name": "x", "dependencies": {"express": "^4.21.0"}}')
+    shutil.copy(TARGET / "server.js", repo / "server.js")
+    return repo
+
+
+def triaged(kind, route, score=8, pid=None):
+    return {"vuln_type": kind, "exploitable": True, "parsed": True, "score": score, "reason": "tainted",
+            "path": {**path(kind, route, pid=pid), "lang": "js", "provable": True}}
+
+
+def use_pipeline_fakes(monkeypatch, chain_confirmed=True, single_confirmed=False):
+    calls = {"chain": [], "prove": [], "chain_patch": [], "patch": []}
+    seen = {}
+
+    class FakeSandbox:
+        def __init__(self, src, spec, *a, **k):
+            seen["spec"] = spec
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def running(self):
+            return True
+
+        def restart(self):
+            pass
+
+        def logs(self, tail=60):
+            return ""
+
+    def fake_prove_chain(red, ssrf, sb, nexus, root, files, **k):
+        calls["chain"].append((red["path"]["id"], ssrf["path"]["id"]))
+        rec = chain_record(red, ssrf)
+        rec.update(confirmed=chain_confirmed, proven=chain_confirmed,
+                   proof="chain_canary" if chain_confirmed else None)
+        return rec
+
+    def fake_patch_chain(chain, red, ssrf, original, nexus, src, files, work, **k):
+        calls["chain_patch"].append(chain["id"])
+        return {"chain_id": chain["id"], "fixed": True, "outcome": "blocked_original_payload",
+                "root_cause_verified": False, "exploit_blocked": True, "attempts": [],
+                "regression": {"normal_use_passed": True}, "diff_review": {"route_usable": True},
+                "not_tested": ["payload variants for the chain"]}
+
+    def fake_prove(f, sb, nexus, src, files, **k):
+        calls["prove"].append(f["path"]["id"])
+        return {"finding_id": f["path"]["id"], "confirmed": single_confirmed,
+                "proof": "marker" if single_confirmed else None, "attempts": []}
+
+    def fake_patch(f, proven, sb, nexus, src, files, work, **k):
+        calls["patch"].append(f["path"]["id"])
+        return {"fixed": True, "outcome": "root_cause_verified", "root_cause_verified": True}
+
+    monkeypatch.setattr(pipeline, "Sandbox", FakeSandbox)
+    monkeypatch.setattr(pipeline, "prove_chain", fake_prove_chain)
+    monkeypatch.setattr(pipeline, "patch_chain", fake_patch_chain)
+    monkeypatch.setattr(pipeline, "prove", fake_prove)
+    monkeypatch.setattr(pipeline, "patch_and_reprove", fake_patch)
+    return calls, seen
+
+
+def test_run_exploits_proves_and_patches_a_chain_before_single_findings(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    calls, seen = use_pipeline_fakes(monkeypatch, chain_confirmed=True)
+    events = []
+    sql = triaged("sql", "/login", score=10, pid="SQL")
+    out = pipeline.run_exploits([sql, triaged("open_redirect", "/go", pid="RED"),
+                                 triaged("ssrf", "/preview", pid="SSRF")],
+                                IngestResult(root=repo, files=["server.js", "package.json"], truncated=False),
+                                object(), tmp_path / "run", top=1, patch=True,
+                                emit=lambda e, **d: events.append((e, d)))
+    assert out["chain"]["confirmed"] is True and out["chain"]["patch"]["fixed"] is True
+    assert out["proven"] is None and out.get("patch") is None
+    assert calls["chain"] == [("RED", "SSRF")]
+    assert calls["prove"] == [] and calls["patch"] == []  # a proven chain outranks the SQLi
+    assert calls["chain_patch"] == [out["chain"]["id"]]
+    assert any(s.name == "canary" for s in seen["spec"].services)  # pair outside the top slice still gets the canary
+    exploit_start = next(d for e, d in events if e == "step" and d.get("step") == "exploit"
+                         and d.get("status") == "start")
+    assert exploit_start["trying"][0] in {"RED", "SSRF"}
+    assert any(e == "step" and d.get("step") == "patch" and d.get("status") == "done" and d.get("fixed")
+               for e, d in events)
+
+
+def test_run_exploits_falls_back_to_single_proofs_when_the_chain_is_not_proven(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    calls, _ = use_pipeline_fakes(monkeypatch, chain_confirmed=False, single_confirmed=True)
+    out = pipeline.run_exploits([triaged("open_redirect", "/go", pid="RED"),
+                                 triaged("ssrf", "/preview", pid="SSRF")],
+                                IngestResult(root=repo, files=["server.js", "package.json"], truncated=False),
+                                object(), tmp_path / "run", top=2, patch=True)
+    assert out["chain"]["confirmed"] is False
+    assert calls["prove"] == ["RED"]  # the existing flow runs after a failed chain
+    assert out["proven"]["finding_id"] == "RED" and calls["patch"] == ["RED"]
+
+
+def test_run_exploits_skips_the_chain_for_all_findings(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    calls, _ = use_pipeline_fakes(monkeypatch, chain_confirmed=True, single_confirmed=True)
+    pipeline.run_exploits([triaged("open_redirect", "/go", pid="RED"), triaged("ssrf", "/preview", pid="SSRF")],
+                          IngestResult(root=repo, files=["server.js", "package.json"], truncated=False),
+                          object(), tmp_path / "run", top=2, patch=True, all_findings=True)
+    assert calls["chain"] == [] and calls["prove"] == ["RED", "SSRF"]
+
+
+def test_annotate_evidence_marks_both_chain_findings_proven_without_fix_verified():
+    red, ssrf, other = triaged("open_redirect", "/go", pid="RED"), triaged("ssrf", "/preview", pid="SSRF"), \
+        triaged("sql", "/login", pid="SQL")
+    chain = chain_record(red, ssrf)
+    chain.update(confirmed=True, proven=True, proof="chain_canary")
+    result = {"findings": [red, ssrf, other]}
+    pipeline._annotate_evidence(result, {"chain": chain, "proven": None, "tried": []})
+    for f in (red, ssrf):
+        p = f["path"]
+        assert p["execution_status"] == "proven" and p["proof_binding"] == "chain"
+        assert p["chain"] == chain["id"] and p["fix_status"] == "not_attempted"
+        assert p["evidence_state"] == "proven" and f["evidence_state"] == "proven"
+    assert other["path"]["execution_status"] == "not_attempted"

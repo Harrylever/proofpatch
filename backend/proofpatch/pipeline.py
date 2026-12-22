@@ -13,10 +13,12 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .benchmarks import score
+from .chain import patch_chain, prove_chain
 from .config import Settings
 from .dataflow import SCHEMA_VERSION
 from .detect import detect
 from .evidence import finding_state, verification_summary
+from .families import chain_candidate
 from .exploit import plan_only, prove
 from .ingest import IngestResult, collect_files, ingest, save_paste
 from .ir import build_ir
@@ -138,10 +140,20 @@ def _annotate_evidence(result: dict, exploit_out: dict) -> None:
     proven_proof = (exploit_out.get("proven") or {}).get("proof")
     tried = {t.get("finding_id"): t for t in exploit_out.get("tried") or []}
     patch = exploit_out.get("patch") or {}
+    chain = exploit_out.get("chain") or {}
+    chain_ids = set(chain.get("finding_ids") or []) if chain.get("confirmed") else set()
     for f in result.get("findings", []):
         p = f.get("path") or {}
         fid = p.get("id")
         tr = tried.get(fid)
+        if fid in chain_ids:  # proven as part of the chain; the chain record holds the fix outcome
+            p["execution_status"] = "proven"
+            p["proof_binding"] = "chain"
+            p["chain"] = chain.get("id")
+            p.setdefault("fix_status", "not_attempted")
+            p["evidence_state"] = finding_state(p, tr, proven=True, patch=None)
+            f["evidence_state"] = p["evidence_state"]
+            continue
         marker_proven = fid == proven_id and proven_proof == "marker"
         if marker_proven:  # a judged confirmation is never `proven` (it follows the inconclusive branch)
             p["execution_status"] = "proven"
@@ -288,8 +300,12 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         sbx = result["exploit"].get("sandbox") or {}
         if sbx.get("timings_s"):
             metrics["sandbox"] = sbx["timings_s"]
-    proven_id = ((result.get("exploit") or {}).get("proven") or {}).get("finding_id")
-    patch_rec = (result.get("exploit") or {}).get("patch") if proven_id else None
+    ex_out = result.get("exploit") or {}
+    proven_id = (ex_out.get("proven") or {}).get("finding_id")
+    patch_rec = ex_out.get("patch") if proven_id else None
+    chain_out = ex_out.get("chain") or {}
+    if chain_out.get("confirmed") and chain_out.get("patch"):
+        patch_rec = chain_out["patch"]  # the chain's fix is the run's fix outcome
     result["verification"] = verification_summary(patch_rec)
     result["ir"] = build_ir(paths, source_label=source, files=len(ing.files), truncated=ing.truncated,
                             stack=stack, findings=result.get("findings") or [],
@@ -423,7 +439,9 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
                    and f["path"].get("lang", "js") == lang and f["path"].get("provable", True)]
     targets = exploitable if all_findings else exploitable[:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": [],
-                 "error_kind": None, "failure_kind": None}
+                 "error_kind": None, "failure_kind": None, "chain": None, "chains": []}
+    # an open redirect + SSRF pair composes; a chain outranks single findings, so it is tried first
+    chain_pair = None if all_findings else chain_candidate(exploitable)
     others = {f["path"].get("lang", "js") for f in ranked
               if f["parsed"] and f["exploitable"] and f["path"].get("lang", "js") != lang}
     if others:
@@ -446,12 +464,13 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
         src = copy_source(ing.root, run_dir / "work" / "src")  # built, and later patched, instead of the user's checkout
         spec = detect_spec(src, lang=lang)
         spec.prebuilt = prebuilt
-        if any((f["path"].get("sink") or {}).get("kind") == "ssrf" for f in targets):
+        if chain_pair or any((f["path"].get("sink") or {}).get("kind") == "ssrf" for f in targets):
             # SSRF proofs target only this canary on the sandbox's internal network (families.py)
             spec.services = [*spec.services, CANARY]
         out["sandbox"] = {"target": spec.label, "base_url": spec.base_url, "services": [s.name for s in spec.services],
                           "remote": remote}
-        emit("step", step="exploit", status="start", sandbox=out["sandbox"], trying=[f["path"]["id"] for f in targets])
+        trying = ([f["path"]["id"] for f in chain_pair] if chain_pair else []) + [f["path"]["id"] for f in targets]
+        emit("step", step="exploit", status="start", sandbox=out["sandbox"], trying=trying)
         # The sandbox comes up before any exploit is planned: a build or startup failure belongs to
         # the proof step, and the steps that never ran get marked skipped rather than left blank.
         step = "verify"
@@ -462,23 +481,38 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
             if getattr(sb, "build_network_used", None) is not None:
                 out["sandbox"]["build_network_used"] = sb.build_network_used
             emit("step", step="verify", status="start", note="target is up in the sandbox")
-            for f in targets:
-                rec = prove(f, sb, nexus, src, ing.files, emit=emit)
-                out["tried"].append(rec)
-                if rec["confirmed"]:
-                    out["proven_all"].append(rec["finding_id"])
-                    out["proven"] = out["proven"] or rec
-                    if not all_findings:
-                        break
-            emit("step", step="exploit", status="done", tried=len(out["tried"]))
+            if chain_pair:
+                chain = prove_chain(chain_pair[0], chain_pair[1], sb, nexus, src, ing.files, emit=emit)
+                out["chain"] = chain
+                out["chains"] = [chain]
+            chain_proven = bool(out["chain"] and out["chain"]["confirmed"])
+            if not chain_proven:  # a proven chain is the run's result; single proofs are not tried
+                for f in targets:
+                    rec = prove(f, sb, nexus, src, ing.files, emit=emit)
+                    out["tried"].append(rec)
+                    if rec["confirmed"]:
+                        out["proven_all"].append(rec["finding_id"])
+                        out["proven"] = out["proven"] or rec
+                        if not all_findings:
+                            break
+            emit("step", step="exploit", status="done", tried=len(out["tried"]) + (1 if out["chain"] else 0),
+                 chain_proven=chain_proven)
             done_steps.add("exploit")
             emit("step", step="verify", status="done", proven=bool(out["proven"]),
                  proof=out["proven"] and out["proven"]["proof"],
-                 finding_id=out["proven"] and out["proven"]["finding_id"])
+                 finding_id=out["proven"] and out["proven"]["finding_id"], chain_proven=chain_proven)
             done_steps.add("verify")
             step = "patch"
             if not patch:
                 emit("step", step="patch", status="skipped", reason="not requested")
+            elif chain_proven:
+                emit("step", step="patch", status="start")
+                out["chain"]["patch"] = patch_chain(out["chain"], chain_pair[0], chain_pair[1], sb, nexus, src,
+                                                    ing.files, run_dir / "work", emit=emit)
+                emit("step", step="patch", status="done", fixed=out["chain"]["patch"]["fixed"],
+                     diff=out["chain"]["patch"].get("diff"),
+                     explanation=out["chain"]["patch"].get("explanation"))
+                done_steps.add("patch")
             elif not out["proven"]:
                 emit("step", step="patch", status="skipped", reason="nothing was proven")
             elif out["proven"]["proof"] != "marker":
