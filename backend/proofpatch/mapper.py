@@ -1966,9 +1966,11 @@ class _JsAnalyzer:
         sym = scope.resolve(_text(n))
         return next((v for k, v in self.state.fields.items() if sym is not None and k[0] == sym and v.tainted), val)
 
-    def _field_of(self, n: Node, prop: str, val: Val, scope: _JsScope, st: ProgramState) -> Val:
+    def _field_of(self, n: Node, prop: str, val: Val, scope: _JsScope, st: ProgramState,
+                  own_only: bool = False) -> Val:
         """The value of property `prop` on the object that the already evaluated expression `n`
-        produces. `val` is the aggregate value, used when the property itself is not known."""
+        produces. `val` is the aggregate value, used when the property itself is not known.
+        `own_only`: leave out what the object inherits, which a spread of it does not copy."""
         n = _unwrap_js(n)
         t = n.type
         if t in {"identifier", "shorthand_property_identifier"}:
@@ -1993,20 +1995,20 @@ class _JsAnalyzer:
                     out, own = self.pair_vals.get(c.id, val), True
                 elif c.type == "spread_element" and c.named_children:
                     at = self.spread_states.get(c.id, st)  # a copy: later writes do not reach it
-                    fv = self._field_of(c.named_children[0], prop, val, scope, at)
+                    fv = self._field_of(c.named_children[0], prop, val, scope, at, own_only=True)
                     if self._supplies(c.named_children[0], prop):
                         out, own = fv, True
                     else:
                         out = join(out, fv)
-            return out if own or inherited is None else join(out, inherited)
+            return out if own or own_only or inherited is None else join(out, inherited)
         if t == "binary_expression" and _text(n.child_by_field_name("operator")) in {"||", "??", "&&"}:
-            return join(self._field_of(n.child_by_field_name("left"), prop, val, scope, st),
-                        self._field_of(n.child_by_field_name("right"), prop, val, scope, st))
+            return join(self._field_of(n.child_by_field_name("left"), prop, val, scope, st, own_only),
+                        self._field_of(n.child_by_field_name("right"), prop, val, scope, st, own_only))
         if t == "ternary_expression" or t == "conditional_expression":
-            return join(self._field_of(n.child_by_field_name("consequence"), prop, val, scope, st),
-                        self._field_of(n.child_by_field_name("alternative"), prop, val, scope, st))
+            return join(self._field_of(n.child_by_field_name("consequence"), prop, val, scope, st, own_only),
+                        self._field_of(n.child_by_field_name("alternative"), prop, val, scope, st, own_only))
         if t == "assignment_expression":
-            return self._field_of(n.child_by_field_name("right"), prop, val, scope, st)
+            return self._field_of(n.child_by_field_name("right"), prop, val, scope, st, own_only)
         if t in {"call_expression", "new_expression"}:  # may return an argument, or an object built from it
             args = n.child_by_field_name("arguments")
             for a in (args.named_children if args is not None else []):
@@ -2615,8 +2617,8 @@ class _JsAnalyzer:
                         for kc in key.named_children:
                             self.eval(kc, scope)
                     v = self.eval(value, scope)
-                    self.pair_vals[c.id] = self._with_fields(value, v, scope)
                     vals.append(v)
+                    v = self.pair_vals[c.id] = self._with_fields(value, v, scope)
                     kname = _js_key(key)
                     if kname is None:  # a computed key may be any of the properties before it
                         members = {k: join(m, v) for k, m in members.items()}
@@ -2630,14 +2632,14 @@ class _JsAnalyzer:
                     self.spread_states[c.id] = self._state_of_names(c, scope)
                     if c.named_children:  # it may override the properties before it
                         for k, m in members.items():
-                            fv = self._field_of(c.named_children[0], k, v, scope, self.state)
+                            fv = self._field_of(c.named_children[0], k, v, scope, self.state, own_only=True)
                             members[k] = fv if self._supplies(c.named_children[0], k) else join(m, fv)
                 elif c.type == "method_definition":
                     continue
                 else:
                     v = self.eval(c, scope)
-                    self.pair_vals[c.id] = self._with_fields(c, v, scope)
                     vals.append(v)
+                    v = self.pair_vals[c.id] = self._with_fields(c, v, scope)
                     if c.type == "shorthand_property_identifier":
                         members[_text(c)] = v
             if members:

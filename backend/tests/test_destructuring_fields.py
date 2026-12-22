@@ -305,3 +305,35 @@ def test_computed_keys_in_a_helper_argument(arg, want):
     shell = _shell_of("app.post('/run', (req, res) => { const key = pick(); const cmd = req.body.cmd; run(" + arg
                       + "); });\n", head="function run({ cmd = 'x' } = {}) { execSync(cmd); }\n")
     assert [p.sink.tainted for p in shell] == [want]
+
+
+@pytest.mark.parametrize("arg, want", [
+    ("{ cmd: 'safe', ...{ __proto__: req.body } }", False),
+    ("{ cmd: 'safe', ...(ready ? { __proto__: req.body } : {}) }", False),
+    ("{ cmd: 'safe', ...{ ...{ __proto__: req.body } } }", False),
+    ("{ cmd: 'safe', ...req.body }", True),
+])
+def test_a_spread_does_not_copy_inherited_properties(arg, want):
+    assert _tainted("let input = {}; input.cmd = 'x'; input = " + arg + "; execSync(input.cmd);") is want
+    shell = _shell_of("app.post('/run', (req, res) => { run(" + arg + "); });\n",
+                      head="function run({ cmd = 'x' } = {}) { execSync(cmd); }\n")
+    assert [p.sink.tainted for p in shell] == [want]
+
+
+@pytest.mark.parametrize("arg, want", [
+    ("{ cmd: req.body, ['cmd']: payload }", True),
+    ("{ cmd: payload }", True),
+    ("{ cmd: 'safe', [key]: payload }", True),
+    ("{ cmd: req.body, ['cmd']: other }", False),
+])
+def test_a_helper_argument_keeps_the_taint_of_an_objects_fields(arg, want):
+    shell = _shell_of("app.post('/run', (req, res) => { const payload = {}; payload.cmd = req.body.cmd; "
+                      "const other = {}; other.cmd = 'safe'; const key = pick(); run(" + arg + "); });\n",
+                      head="function run({ cmd = 'x' } = {}) { execSync(cmd.cmd); }\n")
+    assert [p.sink.tainted for p in shell] == [want]
+
+
+def test_a_shorthand_helper_argument_keeps_the_taint_of_an_objects_fields():
+    shell = _shell_of("app.post('/run', (req, res) => { const payload = {}; payload.cmd = req.body.cmd; "
+                      "run({ payload }); });\n", head="function run({ payload }) { execSync(payload.cmd); }\n")
+    assert [p.sink.tainted for p in shell] == [True]
