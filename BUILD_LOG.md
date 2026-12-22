@@ -161,3 +161,4 @@ Add a line here for every user-visible change (see CONTRIBUTING.md).
 ## Tue 22 Dec 2026
 
 - CodeRabbit sixth round: array destructuring no longer reads a same-named property (`const [command] = rows` keeps the request taint of `rows`), and replacing a whole object replaces its tracked fields (`input = req.body` after `input.cmd = "safe"` is request input again); the docs state the remote sandbox build-network default, the 409 answer to a second run and that the public worker saves unlisted runs; the FAQ says where other repos run and that visitor runs are kept. 1055 backend tests pass.
+- header: the signed-out button reads "Run a proof" and jumps to the run form instead of "Sign in" (same style); `/sign-in` still works by URL, and signed-in visitors keep their account controls.
