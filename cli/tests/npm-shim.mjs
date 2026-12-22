@@ -51,35 +51,43 @@ test("shim forwards SIGTERM to the native child", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pp-shim-signal-"));
   const pidfile = join(dir, "child.pid");
   const fake = join(dir, "fake-proofpatch");
+  // exec keeps the PID: the native "binary" is sleep, which dies on SIGTERM with no handler.
   writeFileSync(fake, `#!/bin/sh\necho $$ > "${pidfile}"\nexec sleep 30\n`);
   chmodSync(fake, 0o755);
+  let shimChild;
+  let nativePid;
   try {
-    const shimChild = spawn(process.execPath, [shim, "--wait"], {
+    shimChild = spawn(process.execPath, [shim, "--wait"], {
       env: { ...process.env, PROOFPATCH_CLI_BIN: fake },
       stdio: "ignore",
     });
+    const exited = new Promise((resolve) => shimChild.once("exit", (code, signal) => resolve({ code, signal })));
     const start = Date.now();
-    while (!existsSync(pidfile)) {
+    while (!existsSync(pidfile) || !readFileSync(pidfile, "utf8").trim()) {
       if (Date.now() - start > 5000) throw new Error("child did not start");
       await new Promise((r) => setTimeout(r, 50));
     }
-    const nativePid = Number(readFileSync(pidfile, "utf8").trim());
+    nativePid = Number(readFileSync(pidfile, "utf8").trim());
     shimChild.kill("SIGTERM");
-    await new Promise((r) => shimChild.once("exit", r));
+    // Well under the fixture's 30 s lifetime: a no-op forward would leave sleep running and the shim waiting.
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("shim did not exit within 5 s")), 5000));
+    const { code, signal } = await Promise.race([exited, timeout]);
+    assert.equal(code, null, "the shim should die by the forwarded signal, not exit normally");
+    assert.equal(signal, "SIGTERM");
     let alive = true;
-    for (let i = 0; i < 60; i++) {
-      try {
-        process.kill(nativePid, 0);
-      } catch (e) {
-        if (e.code === "ESRCH") {
-          alive = false;
-          break;
-        }
-      }
-      await new Promise((r) => setTimeout(r, 50));
+    try {
+      process.kill(nativePid, 0);
+    } catch (e) {
+      if (e.code === "ESRCH") alive = false;
     }
     assert.equal(alive, false, "the native child survived the shim's SIGTERM");
   } finally {
+    for (const pid of [nativePid, shimChild?.pid]) {
+      if (!pid) continue;
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });

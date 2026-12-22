@@ -689,8 +689,12 @@ uv run python -m proofpatch verify <receipt.zip> --key <path to proofpatch.pem>`
             <P>
               A coding agent can prove a repo before it opens a pull request. The CLI and MCP server are a thin client
               of the public worker — no Docker, no model keys, no checkout of this repo — and run under the same public
-              limits as the web page. Install nothing: <C>npx proofpatch</C> fetches the binary for your platform.
+              limits as the web page. Once published, <C>npx proofpatch</C> fetches the binary for your platform.
             </P>
+            <Note>
+              Not live yet: the npm packages are not published, so the <C>npx proofpatch</C> commands below do not work
+              until they are. Until then, build the binary from <C>cli/</C> with <C>cargo build --release</C>.
+            </Note>
             <CodeBlock
               label="shell"
               code={`npx proofpatch prove https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express
@@ -701,7 +705,7 @@ npx proofpatch verify receipt.zip --key proofpatch.pem   # offline: checks the s
             <Table
               head={["Flag", "Does"]}
               rows={[
-                [<C key="f">--mode full | reason</C>, "full runs the exploit in the sandbox; reason only maps, triages and proposes a proof (default full; the worker falls back to reason when a repo cannot run)"],
+                [<C key="f">--mode full | reason</C>, "full runs the exploit in the sandbox; reason only maps, triages and proposes a proof (default full; the worker switches to reason when it has no eligible sandbox for the repo — if a sandbox build fails instead, the run reports the error and you can retry with --mode reason)"],
                 [<C key="f">--json</C>, "Print only the verdict as JSON"],
                 [<C key="f">--timeout N</C>, "Seconds to wait for the run (default 1200)"],
                 [<C key="f">--worker URL</C>, "Another worker (default: PROOFPATCH_WORKER, then the public worker)"],
