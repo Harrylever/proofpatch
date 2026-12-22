@@ -1,6 +1,7 @@
 """Step 1: get the code. Local path or GitHub URL -> capped list of JS files."""
 import os
 import re
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,14 @@ def split_tree_url(url: str) -> tuple[str, str | None, str]:
     return url, None, ""
 
 
+def _git_env(**extra: str) -> dict[str, str]:
+    """Environment for Git without inherited GIT_* variables: GIT_DIR, GIT_WORK_TREE,
+    GIT_INDEX_FILE and GIT_CONFIG_* must not point these commands at another repository."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(extra)
+    return env
+
+
 def clone(url: str, dest: Path) -> Path:
     """Shallow clone a public repo (or one folder of it, via a /tree/ URL). Never runs repo code."""
     repo, branch, sub = split_tree_url(url)
@@ -47,7 +56,7 @@ def clone(url: str, dest: Path) -> Path:
     cmd = ["git", "clone", "--depth", "1", "--single-branch", "--no-tags"]
     cmd += ["--branch", branch] if branch else []
     r = subprocess.run([*cmd, repo, str(dest)], capture_output=True, text=True, timeout=120,
-                       env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                       env=_git_env(GIT_TERMINAL_PROMPT="0"))
     if r.returncode != 0:  # private, missing, or a typo: never prompt for credentials
         raise IngestError(f"could not clone {url} (is it a public repo?): {r.stderr.strip()[-200:]}")
     root = (dest / sub).resolve()
@@ -109,26 +118,111 @@ def collect_files(root: Path, max_files: int) -> IngestResult:
     return IngestResult(root=root, files=found, truncated=total > len(found))
 
 
-def commit_of(root: Path, files: list[str]) -> str | None:
-    """The commit `files` are at, or None: not a git checkout, a scanned file git does not track, or
-    uncommitted changes. A receipt names this commit, so a guess is worse than nothing."""
-    def git(*args: str) -> str | None:
-        # the folder may be a stranger's repo: never use a bare repo planted in it or its hooks
-        try:
-            r = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false",
-                                "-C", str(root), *args], capture_output=True, text=True, timeout=30,
-                               env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
-        except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
-            return None
-        return r.stdout if r.returncode == 0 else None
+def _git(root: Path, *args: str, data: bytes | None = None) -> bytes | None:
+    """Run Git against `root` alone. Its checkout is untrusted: no planted bare repo, hooks,
+    fsmonitor, replace objects, or inherited repository location/config variables."""
+    cmd = ["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false",
+           "-C", str(root), *args]
+    try:
+        r = subprocess.run(cmd, input=data, check=False, capture_output=True, timeout=30,
+                           env=_git_env(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1",
+                                        GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
 
-    head = git("rev-parse", "--verify", "HEAD")
-    if not head or not files:
+
+def _scanned_file(root: Path, rel: str) -> Path | None:
+    """The regular file at `rel`, or None if any path component is a symlink or not a regular file."""
+    path = Path(rel)
+    if path.is_absolute() or ".." in path.parts:
         return None
-    tracked = git("ls-files", "-z")
-    if tracked is None or not set(files) <= set(tracked.split("\0")):
+    cur = root
+    for part in path.parts:
+        cur = cur / part
+        try:
+            mode = cur.lstat().st_mode
+        except OSError:
+            return None
+        if stat.S_ISLNK(mode):
+            return None
+    return cur if stat.S_ISREG(mode) else None
+
+
+def _head_blobs(root: Path, entries: dict[str, tuple[str, str, str]]) -> dict[str, bytes] | None:
+    """Read the blobs named by `entries` (path -> mode, kind, oid) in one `git cat-file --batch`."""
+    oids = list(dict.fromkeys(oid for _, _, oid in entries.values()))
+    out = _git(root, "cat-file", "--batch", data="".join(f"{oid}\n" for oid in oids).encode())
+    if out is None:
         return None
-    return head.strip() if git("status", "--porcelain", "--untracked-files=no", "--", ".") == "" else None
+    blobs: dict[str, bytes] = {}
+    pos = 0
+    for oid in oids:
+        nl = out.find(b"\n", pos)
+        if nl < 0:
+            return None
+        header = out[pos:nl].split()
+        pos = nl + 1
+        if len(header) != 3 or header[0] != oid.encode() or header[1] != b"blob":
+            return None
+        try:
+            size = int(header[2])
+        except ValueError:
+            return None
+        if size < 0 or pos + size + 1 > len(out) or out[pos + size:pos + size + 1] != b"\n":
+            return None
+        blobs[oid] = out[pos:pos + size]
+        pos += size + 1
+    return blobs if pos == len(out) else None
+
+
+def commit_of(root: Path, files: list[str]) -> str | None:
+    """The commit `files` are at, or None when that cannot be established exactly: not a git
+    checkout, a scanned file is untracked or a symlink, or its bytes differ from the commit."""
+    if not files:
+        return None
+    paths: dict[str, Path] = {}
+    for rel in files:
+        p = _scanned_file(root, rel)
+        if p is None:
+            return None
+        paths[rel] = p
+    head_raw = _git(root, "rev-parse", "--verify", "HEAD")
+    head = re.fullmatch(rb"([0-9a-f]{40,64})\n?", head_raw or b"")
+    if not head:
+        return None
+    # paths are relative to root, which may be a subfolder of the repository
+    tree = _git(root, "ls-tree", "-r", "-z", "HEAD", "--", ".")
+    if tree is None:
+        return None
+    entries: dict[str, tuple[str, str, str]] = {}
+    for row in tree.split(b"\0"):
+        if not row:
+            continue
+        meta, tab, path = row.partition(b"\t")
+        parts = meta.decode("ascii", "replace").split()
+        if not tab or len(parts) != 3:
+            return None
+        entries[os.fsdecode(path)] = (parts[0], parts[1], parts[2])
+    wanted: dict[str, tuple[str, str, str]] = {}
+    for rel in paths:
+        entry = entries.get(rel)
+        if entry is None:
+            return None
+        mode, kind, oid = entry
+        if kind != "blob" or mode not in {"100644", "100755"} or not re.fullmatch(r"[0-9a-f]{40,64}", oid):
+            return None  # symlinks (120000), submodules and anything else cannot be checked here
+        wanted[rel] = entry
+    blobs = _head_blobs(root, wanted)
+    if blobs is None:
+        return None
+    for rel, path in paths.items():
+        try:
+            if path.read_bytes() != blobs[wanted[rel][2]]:
+                return None
+        except OSError:
+            return None
+    return head.group(1).decode()
 
 
 def ingest(src: str, workdir: Path, max_files: int) -> IngestResult:

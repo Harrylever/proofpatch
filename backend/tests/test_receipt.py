@@ -1,6 +1,7 @@
 """Proof receipts: built from saved runs, checked offline, and refused when anything was changed."""
 import io
 import json
+import os
 import shutil
 import subprocess
 import zipfile
@@ -81,6 +82,16 @@ def test_har_encodes_forms_and_marks_shortened_bodies():
     assert receipt._response({"error": "timed out"})["status"] == 0
 
 
+def test_form_values_serialize_exactly_as_urlsearchparams_does():
+    body = {"q": ["admin", "user"], "o": {"x": 1}, "n": None, "b": True, "f": 1.0, "e": 1e-7,
+            "z": -0.0, "sym": "~*!'()", "nest": [None, ["a", "b"]], "space": "a b", "u": "é"}
+    req = receipt._request({"method": "POST", "path": "/x", "form": True, "body": body}, "http://t")
+    assert req["postData"]["text"] == ("q=admin%2Cuser&o=%5Bobject+Object%5D&n=null&b=true&f=1&e=1e-7&z=0"
+                                       "&sym=%7E*%21%27%28%29&nest=%2Ca%2Cb&space=a+b&u=%C3%A9")
+    assert [receipt._js_number(n) for n in (1e-6, 1e-7, 1e20, 1e21, 1.23e-7, 123456789012345680000, 100.0)] == [
+        "0.000001", "1e-7", "100000000000000000000", "1e+21", "1.23e-7", "123456789012345680000", "100"]
+
+
 @pytest.mark.parametrize("name", ["receipt.json", "exploit.har", "patch.diff"])
 def test_a_changed_file_fails(name):
     f = files_of(receipt.build(RUN, GALLERY / RUN, KEY))
@@ -133,9 +144,17 @@ def test_a_failed_fix_is_not_claimed(tmp_path):
 
 
 # commit -----------------------------------------------------------------------------------------
+def git_env(**extra):
+    """The test's own Git commands must ignore GIT_* left in the environment, like ingest does."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(extra)
+    return env
+
+
 def git(d, *args):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                           "-C", str(d), *args], check=True, capture_output=True, text=True).stdout.strip()
+                           "-C", str(d), *args], check=True, capture_output=True, text=True,
+                          env=git_env()).stdout.strip()
 
 
 def test_commit_is_recorded_only_when_the_files_are_exactly_at_it(tmp_path):
@@ -156,7 +175,7 @@ def test_commit_is_recorded_only_when_the_files_are_exactly_at_it(tmp_path):
 
 def test_a_bare_repo_planted_in_the_scanned_folder_is_not_used(tmp_path):
     d = tmp_path / "evil"
-    subprocess.run(["git", "init", "-q", "--bare", str(d)], check=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(d)], check=True, env=git_env())
     ran = tmp_path / "ran"
     git(d, "config", "core.bare", "false")
     git(d, "config", "core.worktree", ".")
@@ -164,6 +183,47 @@ def test_a_bare_repo_planted_in_the_scanned_folder_is_not_used(tmp_path):
     (d / "a.js").write_text("a")
     assert commit_of(d, ["a.js"]) is None
     assert not ran.exists()
+
+
+def test_inherited_git_location_variables_do_not_redirect_the_commit_check(tmp_path, monkeypatch):
+    app, other = tmp_path / "app", tmp_path / "other"
+    for root, content in ((app, "a"), (other, "b")):
+        root.mkdir()
+        (root / "server.js").write_text(content)
+        git(root, "init", "-q")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "x")
+    head = git(app, "rev-parse", "HEAD")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
+    assert commit_of(app, ["server.js"]) == head
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_modified_file_hidden_from_git_status_is_not_recorded(tmp_path, flag):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "server.js").write_text("a")
+    git(root, "init", "-q")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "x")
+    git(root, "update-index", flag, "server.js")
+    (root / "server.js").write_text("changed")
+    assert git(root, "status", "--porcelain") == ""  # Git itself no longer reports the edit
+    assert commit_of(root, ["server.js"]) is None
+
+
+def test_a_tracked_symlink_is_not_recorded(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "real.js").write_text("a")
+    os.symlink("real.js", root / "link.js")
+    git(root, "init", "-q")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "x")
+    assert commit_of(root, ["link.js"]) is None
+    assert commit_of(root, ["real.js"]) == git(root, "rev-parse", "HEAD")
 
 
 # worker and command line ------------------------------------------------------------------------

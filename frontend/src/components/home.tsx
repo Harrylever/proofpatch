@@ -120,6 +120,9 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
     return parts.join("; ");
   })();
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
+  const receiptFinding = run.primaryProof
+    ? run.findings.find((f) => f.id === run.primaryProof!.findingId)
+    : undefined;
   // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
   const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));
   const demoMode: Mode =
@@ -515,7 +518,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
             </main>
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
-                  <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} signing={!!health?.receipts} />
+                  <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} signing={!!health?.receipts} />
                   {run.proof && run.finished && (
                     <GuardCard source={run.source} proof={run.proof.proof === "marker" ? "marker" : "judged"} />
                   )}

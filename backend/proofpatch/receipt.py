@@ -15,13 +15,15 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import zipfile
 from datetime import datetime, timezone
+from decimal import Decimal
 from http import HTTPStatus
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -104,19 +106,79 @@ def _proven_at(run_id: str, events: list[dict]) -> str:
     return when.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _utf8(text: str) -> bytes:
+    """UTF-8 as Node encodes a string: an unpaired surrogate becomes U+FFFD, not a Python '?'."""
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace").encode("utf-8")
+
+
+def _js_number(v: float) -> str:
+    """JavaScript Number#toString (used by URLSearchParams and String), not Python's repr."""
+    try:
+        x = float(v)
+    except OverflowError:
+        return "-Infinity" if v < 0 else "Infinity"
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        return "-Infinity" if x < 0 else "Infinity"
+    if x == 0:
+        return "0"
+    sign, d = ("-" if x < 0 else ""), Decimal(repr(abs(x)))
+    tup = d.as_tuple()
+    raw = "".join(str(n) for n in tup.digits)
+    digits = raw.rstrip("0") or "0"
+    n = len(raw) + tup.exponent  # where the decimal point falls, in digits
+    k = len(digits)
+    if k <= n <= 21:
+        return sign + digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + "0" * (-n) + digits
+    exp = n - 1
+    mantissa = digits if k == 1 else digits[0] + "." + digits[1:]
+    return sign + mantissa + "e" + ("+" if exp >= 0 else "-") + str(abs(exp))
+
+
+def _js_string(v, in_array: bool = False) -> str:
+    """JavaScript String(v) for values parsed from JSON (null in an array joins as empty)."""
+    if v is None:
+        return "" if in_array else "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (int, float)):
+        return _js_number(v)
+    if isinstance(v, list):
+        return ",".join(_js_string(x, in_array=True) for x in v)
+    if isinstance(v, dict):
+        return "[object Object]"
+    return str(v)
+
+
+def _form_encode(v) -> str:
+    """One URLSearchParams application/x-www-form-urlencoded component, as the probe sends it."""
+    safe = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*-._"
+    return "".join("+" if b == 0x20 else chr(b) if b in safe else f"%{b:02X}" for b in _utf8(_js_string(v)))
+
+
 def _request(step: dict, base: str) -> dict:
     """The request the sandbox probe sends for a plan step (see PROBE_JS)."""
-    headers = {str(k).lower(): str(v) for k, v in (step.get("headers") or {}).items()}
+    headers = {str(k).lower(): _js_string(v) for k, v in (step.get("headers") or {}).items()}
     body, text = step.get("body"), None
     if body is not None:
         if step.get("form") and isinstance(body, dict):
-            text = urlencode({k: _js_str(v) for k, v in body.items()})
+            text = "&".join(f"{_form_encode(k)}={_form_encode(v)}" for k, v in body.items())
             headers["content-type"] = "application/x-www-form-urlencoded"
         elif isinstance(body, (dict, list)):
             text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
             headers["content-type"] = headers.get("content-type") or "application/json"
         else:
-            text = _js_str(body)
+            text = _js_string(body)
     url = base + str(step.get("path", "/"))
     try:
         query = parse_qsl(urlsplit(url).query, keep_blank_values=True)
@@ -125,14 +187,10 @@ def _request(step: dict, base: str) -> dict:
     out = {"method": step.get("method") or "GET", "url": url, "httpVersion": "HTTP/1.1", "cookies": [],
            "headers": [{"name": k, "value": v} for k, v in headers.items()],
            "queryString": [{"name": k, "value": v} for k, v in query],
-           "headersSize": -1, "bodySize": len(text.encode("utf-8", "replace")) if text is not None else 0}
+           "headersSize": -1, "bodySize": len(_utf8(text)) if text is not None else 0}
     if text is not None:
         out["postData"] = {"mimeType": headers.get("content-type", "text/plain"), "text": text}
     return out
-
-
-def _js_str(v) -> str:
-    return v if isinstance(v, str) else json.dumps(v)
 
 
 def _response(r: dict) -> dict:

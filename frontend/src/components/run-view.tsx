@@ -278,7 +278,8 @@ export function RunReceipt({
   /** The worker can sign receipts (health.receipts). */
   signing: boolean;
 }) {
-  const proof = run.proof;
+  // The saved result keeps the first confirmed proof, and that is the one a receipt describes.
+  const proof = run.primaryProof;
   const steps = proof?.plan.steps ?? [];
   const hitIndex = proof ? (proof.markerSteps[0] ?? steps.length) - 1 : -1;
   const before = proof?.responses[hitIndex];
@@ -303,8 +304,9 @@ export function RunReceipt({
     return `HTTP ${before.status}`;
   })();
 
-  // the worker signs finished runs with a deterministic proof, never a model's judgement
-  const download = signing && runId && run.finished && proof?.proof === "marker" ? receiptUrl(runId) : null;
+  // the worker signs successfully finished runs with a deterministic proof, never a model's judgement
+  const download =
+    signing && runId && run.finished && !run.error && proof?.proof === "marker" ? receiptUrl(runId) : null;
 
   const rows: [string, ReactNode, string?][] = [
     ["Target", sourceLabel],
