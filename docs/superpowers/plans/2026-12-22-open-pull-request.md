@@ -53,7 +53,7 @@ def test_github_login_reads_only_the_connected_github_username(): ...
 def test_github_login_returns_none_for_email_only_or_clerk_failure(): ...
 ```
 
-A valid token has `iss=https://clerk.example.test`, `azp=http://localhost:3000`, `sub=user_123`, `exp` in the future. Require `iss`, `sub`, `azp` and `exp`; `azp` must exactly match one of the allowed origins. Mock `GET https://api.clerk.com/v1/users/user_123/external_accounts`, assert Bearer authentication, and select the `oauth_github` account's `username`. Missing username returns None.
+A valid token has `iss=https://clerk.example.test`, `azp=http://localhost:3000`, `sub=user_123`, `exp` in the future. Require `iss`, `sub`, `azp` and `exp`; `azp` must exactly match one of the allowed origins. Mock `GET https://api.clerk.com/v1/users/user_123`, assert Bearer authentication, and select the verified `oauth_github` account's `username` from the User object's `external_accounts`. Missing username or unverified account returns None.
 
 - [ ] **Step 2: Run the tests and confirm they fail**
 
@@ -83,7 +83,7 @@ git commit -m "feat(auth): verify clerk sessions on the worker"
 - Test: `backend/tests/test_pull_request.py`
 
 **Interfaces:**
-- Produces: `class PullRequestError(RuntimeError)` with `.status: int` and a safe message; `parse_source(source: str) -> tuple[str, str | None, str]` returning `(owner/repo, source_branch, folder)`; `apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, str]` returning only changed full-repository paths and new contents; `pull_request_title(result: dict) -> str`; `pull_request_body(result: dict, run_id: str, site_url: str = "") -> str`.
+- Produces: `class PullRequestError(RuntimeError)` with `.status: int` and a safe message; `parse_source(source: str) -> tuple[str, str | None, str]` returning `(owner/repo, source_branch, folder)`; `diff_paths(diff: str, prefix: str = "") -> list[str]` returning validated changed paths from diff headers; `apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, str]` returning only changed full-repository paths and new contents; `pull_request_title(result: dict) -> str`; `pull_request_body(result: dict, run_id: str, site_url: str = "") -> str`.
 
 - [ ] **Step 1: Write failing source and diff tests**
 
@@ -133,7 +133,7 @@ git commit -m "feat(proof): apply run patches to repository paths"
 
 **Interfaces:**
 - Add `GitHubError.status: int | None`; `_call` sets it for HTTP errors.
-- Add to `GitHubApp`: `repository(installation_id: int, repo: str) -> dict`; `collaborator_permission(installation_id: int, repo: str, username: str) -> str`; `git_ref(installation_id: int, repo: str, ref: str) -> dict`; `git_commit(installation_id: int, repo: str, sha: str) -> dict`; `git_blob(installation_id: int, repo: str, sha: str) -> bytes`; `create_blob(installation_id: int, repo: str, content: bytes) -> str`; `create_tree(installation_id: int, repo: str, base_tree: str, entries: list[dict]) -> str`; `create_commit(installation_id: int, repo: str, message: str, tree: str, parent: str) -> str`; `create_ref(installation_id: int, repo: str, ref: str, sha: str) -> None`; `find_open_pr(installation_id: int, repo: str, branch: str, base: str) -> dict | None`; `create_pr(installation_id: int, repo: str, branch: str, base: str, title: str, body: str) -> dict`.
+- Add to `GitHubApp`: `repository(installation_id: int, repo: str) -> dict`; `collaborator_permission(installation_id: int, repo: str, username: str) -> str`; `git_ref(installation_id: int, repo: str, ref: str) -> dict`; `git_commit(installation_id: int, repo: str, sha: str) -> dict`; `git_blob(installation_id: int, repo: str, sha: str) -> bytes`; `create_blob(installation_id: int, repo: str, content: bytes) -> str`; `create_tree(installation_id: int, repo: str, base_tree: str, entries: list[dict]) -> str`; `create_commit(installation_id: int, repo: str, message: str, tree: str, parent: str) -> str`; `create_ref(installation_id: int, repo: str, ref: str, sha: str) -> None`; `find_open_pr(installation_id: int, repo: str, branch: str) -> dict | None`; `create_pr(installation_id: int, repo: str, branch: str, base: str, title: str, body: str) -> dict`.
 - Add `PullRequestService(app: GitHubApp, store, auth: ClerkAuth, site_url: str = "")` and `.open(run_id: str, result: dict, session_token: str, title: str | None = None, base: str | None = None) -> dict` returning `{url, number, branch, base}`.
 
 - [ ] **Step 1: Write failing mocked GitHub publication tests**
@@ -150,7 +150,7 @@ def test_existing_branch_without_pr_is_not_overwritten(): ...
 def test_github_failure_returns_safe_mapped_error(): ...
 ```
 
-The successful fixture serves repository metadata, permission `write`, base ref/commit/tree entries and blobs, then creation endpoints. Assert the PR head is `proofpatch/<run_id>`, base comes from the source branch (or explicit argument), commit parent is the base head and tree entries use the changed full paths. A read-only permission is 403; a missing installation is 404 with the App install URL in the endpoint-facing error, not an auth bypass. A 422 ref-creation response triggers `find_open_pr`; an existing branch with no PR becomes 409 and no update-ref call occurs.
+The successful fixture serves repository metadata, permission `write`, base ref/commit/tree entries and blobs, then creation endpoints. Assert the PR head is `proofpatch/<run_id>`, base comes from the source branch (or explicit argument), commit parent is the base head and tree entries use the changed full paths. A read-only permission is 403; a missing installation is 404 with the App install URL in the endpoint-facing error, not an auth bypass. A 422 ref-creation response triggers `find_open_pr` by head only; an existing matching branch is used to finish PR creation, while a branch with different content becomes 409 and no update-ref call occurs.
 
 - [ ] **Step 2: Run the tests and confirm they fail**
 
@@ -161,7 +161,7 @@ Expected: failures for missing client methods and `PullRequestService`.
 
 Keep all calls on `GitHubApp._call` so timeout, token caching and error handling stay consistent. `git_blob` accepts base64 content only. `create_tree` passes `base_tree` and full entries (`path`, `mode: 100644`, `type: blob`, `sha`).
 
-`PullRequestService.open` order: verify session; resolve GitHub login; parse source; require marker proof/fixed/non-empty diff; load installation; require collaborator permission `write`/`maintain`/`admin`; choose explicit base, source branch or repository default; return an existing open PR if present; fetch base tree and only touched blobs; use `apply_diff`; create blobs/tree/commit/ref/PR. Do not update refs or force-push. Map GitHub 401/403 to permission/configuration failures and 409/422 stale/base failures to safe `PullRequestError`s without response bodies.
+`PullRequestService.open` order: verify session; resolve GitHub login; parse source; require marker proof/fixed/non-empty diff; load installation; require collaborator permission `write`/`maintain`/`admin`; choose explicit base, source branch or repository default; return an existing open PR if present; fetch base tree and only the blobs named by `diff_paths`; use `apply_diff`; create blobs/tree/commit/ref/PR. Do not update refs or force-push. If PR creation previously failed after ref creation, a matching existing branch is reused; different content is refused. Map GitHub 401/403 to permission/configuration failures and 409/422 stale/base failures to safe `PullRequestError`s without response bodies.
 
 - [ ] **Step 4: Run the focused tests**
 
@@ -231,7 +231,7 @@ git commit -m "feat(worker): add authenticated pull request endpoint"
 
 **Interfaces:**
 - API: `openPullRequest(runId: string, token: string, input: {title?: string; base?: string}) -> Promise<{url: string; number: number; branch: string; base: string}>`; `Health.pull_requests?: boolean`.
-- Component: `OpenPullRequest({runId, source, defaultTitle, configured}: {runId: string; source: string; defaultTitle: string; configured: boolean})`.
+- Component: `OpenPullRequest({runId, source, defaultTitle, configured}: {runId: string; source: string; defaultTitle: string; configured: boolean | undefined})`.
 - Render from the run-page aside only when `runId` exists, `run.proof?.proof === "marker"`, `run.fixed === true` and `run.fix?.diff` is non-empty.
 
 - [ ] **Step 1: Add the typed worker helper**

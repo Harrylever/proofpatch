@@ -50,51 +50,27 @@ def parse_source(source: str) -> tuple[str, str | None, str]:
     return f"{match.group(1)}/{match.group(2)}".lower(), branch, _path(folder, allow_empty=True)
 
 
-def _hunk_parts(lines: list[str], start: int, end: int) -> tuple[list[str], list[str], int]:
-    old, new = [], []
-    i = start
-    while i < end and not lines[i].startswith(("@@ ", "--- ", "diff --git ")):
-        line = lines[i]
-        if line.startswith("\\ No newline at end of file"):
-            i += 1
-            continue
-        if not line or line[0] not in " +-":
-            raise PullRequestError(400, "patch contains an unsupported line")
-        text = line[1:]
-        if line[0] in " -":
-            old.append(text)
-        if line[0] in " +":
-            new.append(text)
-        i += 1
-    return old, new, i
-
-
-def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, str]:
-    """Apply a unified diff to in-memory repository files. Only changed paths are returned.
-
-    Every hunk matches its declared old-file position exactly. There is no fuzzy matching: the
-    repository changed since the proof if context differs, so opening a different patch is refused.
-    """
+def _parse_diff(diff: str, prefix: str = ""):
+    """Parse file headers and hunk bodies by their declared counts, never by a body line's prefix."""
     if not diff.strip():
         raise PullRequestError(400, "the run has no patch to publish")
     if not isinstance(prefix, str) or (prefix and _path(prefix) != prefix.strip("/")):
         raise PullRequestError(400, "source folder is not repository-relative")
     prefix = prefix.strip("/")
-    lines = diff.splitlines()
-    changed: dict[str, str] = {}
+    lines = diff.split("\n")  # splitlines() would treat form feed and U+2028 as newlines
+    parsed = []
     i = 0
-    saw_file = False
+    unsupported = ("GIT binary patch", "Binary files ", "deleted file mode", "new file mode", "old mode ",
+                   "new mode ", "similarity index ", "rename from ", "rename to ")
     while i < len(lines):
         line = lines[i]
-        if line.startswith(("GIT binary patch", "Binary files ", "deleted file mode", "new file mode",
-                            "old mode ", "new mode ", "similarity index ", "rename from ", "rename to ")):
+        if line.startswith(unsupported):
             raise PullRequestError(400, "only ordinary source-file edits can be published")
-        if not line.startswith("--- "):
-            if line.strip() and not line.startswith("diff --git "):
-                raise PullRequestError(400, "patch contains unsupported metadata")
+        if not line.strip() or line.startswith("diff --git "):
             i += 1
             continue
-        saw_file = True
+        if not line.startswith("--- "):
+            raise PullRequestError(400, "patch contains unsupported metadata")
         if i + 1 >= len(lines) or not lines[i + 1].startswith("+++ "):
             raise PullRequestError(400, "patch is missing its new-file header")
         old_name, new_name = line[4:], lines[i + 1][4:]
@@ -106,19 +82,9 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
         path = _path(old_path, prefix)
         if posixpath.splitext(path)[1] not in SOURCE_EXTS or posixpath.basename(path) in NOT_EDITABLE:
             raise PullRequestError(400, f"patch may change source files only: {path}")
-        if path not in files:
-            raise PullRequestError(409, f"the base repository no longer contains {path}")
-        original = files[path]
-        original_lines = original.splitlines()
-        output = list(original_lines)
-        offset = 0
-        last_old_end = 0
         i += 2
-        hunks = 0
-        while i < len(lines) and not lines[i].startswith(("--- ", "diff --git ")):
-            if lines[i].startswith(("GIT binary patch", "Binary files ", "deleted file mode", "new file mode",
-                                    "old mode ", "new mode ", "similarity index ", "rename from ", "rename to ")):
-                raise PullRequestError(400, "only ordinary source-file edits can be published")
+        hunks = []
+        while i < len(lines) and lines[i].startswith("@@ "):
             match = HUNK.match(lines[i])
             if not match:
                 raise PullRequestError(400, "patch has an invalid hunk header")
@@ -127,26 +93,84 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
             new_count = int(match.group(4) or "1")
             if old_start < 1:
                 raise PullRequestError(400, "creating files is not supported")
-            old, new, i = _hunk_parts(lines, i + 1, len(lines))
-            if len(old) != old_count or len(new) != new_count:
-                raise PullRequestError(400, "patch hunk lengths do not match its header")
-            if old_start - 1 < last_old_end:
-                raise PullRequestError(400, "patch hunks overlap or are out of order")
-            start = old_start - 1
-            if original_lines[start:start + len(old)] != old:
-                raise PullRequestError(409, f"{path} changed since this run; the patch was not opened")
-            output[start + offset:start + offset + len(old)] = new
-            offset += len(new) - len(old)
-            last_old_end = start + len(old)
-            hunks += 1
+            i += 1
+            ops, old_seen, new_seen = [], 0, 0
+            while old_seen < old_count or new_seen < new_count:
+                if i >= len(lines):
+                    raise PullRequestError(400, "patch hunk is truncated; regenerate it with a current run")
+                line = lines[i]
+                if line.startswith("\\ No newline at end of file"):
+                    i += 1
+                    continue
+                if not line or line[0] not in " +-":
+                    raise PullRequestError(400, "patch hunk lengths do not match its header")
+                op = line[0]
+                old_seen += op in " -"
+                new_seen += op in " +"
+                if old_seen > old_count or new_seen > new_count:
+                    raise PullRequestError(400, "patch hunk lengths do not match its header")
+                ops.append((op, line[1:]))
+                i += 1
+            while i < len(lines) and lines[i].startswith("\\ No newline at end of file"):
+                i += 1
+            hunks.append((old_start, ops))
         if not hunks:
             raise PullRequestError(400, "patch contains no edits")
-        updated = "\n".join(output) + ("\n" if original.endswith("\n") else "")
+        parsed.append((path, hunks))
+    if not parsed:
+        raise PullRequestError(400, "the run has no source edits to publish")
+    return parsed
+
+
+def diff_paths(diff: str, prefix: str = "") -> list[str]:
+    """The exact repository-relative paths named by the diff, including any source-folder prefix."""
+    return [path for path, _ in _parse_diff(diff, prefix)]
+
+
+def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, str]:
+    """Apply exact hunks in memory, preserving context line endings and all non-newline Unicode."""
+    changed: dict[str, str] = {}
+    for path, hunks in _parse_diff(diff, prefix):
+        if path not in files:
+            raise PullRequestError(409, f"the base repository no longer contains {path}")
+        original = files[path]
+        original_lines = original.split("\n")
+        output = list(original_lines)
+        offset = 0
+        last_old_end = 0
+        uses_crlf = "\r\n" in original
+        for old_start, ops in hunks:
+            start = old_start - 1
+            old = [text for op, text in ops if op in " -"]
+            if start < last_old_end:
+                raise PullRequestError(400, "patch hunks overlap or are out of order")
+            actual = [line[:-1] if line.endswith("\r") else line
+                      for line in original_lines[start:start + len(old)]]
+            if actual != old:
+                raise PullRequestError(409, f"{path} changed since this run; the patch was not opened")
+            replacement, old_index, added = [], start, []
+            for op, text in ops:
+                if op == " ":
+                    replacement.append(original_lines[old_index])  # preserve the original context exactly
+                    old_index += 1
+                elif op == "-":
+                    old_index += 1
+                else:
+                    added.append(len(replacement))
+                    replacement.append(text)
+            position = start + offset
+            output = output[:position] + replacement + output[position + len(old):]
+            if uses_crlf:
+                for index in added:
+                    absolute = position + index
+                    if absolute < len(output) - 1 and not output[absolute].endswith("\r"):
+                        output[absolute] += "\r"
+            offset += len(replacement) - len(old)
+            last_old_end = start + len(old)
+        updated = "\n".join(output)
         if updated == original:
             raise PullRequestError(400, "patch does not change the file")
         changed[path] = updated
-    if not saw_file or not changed:
-        raise PullRequestError(400, "the run has no source edits to publish")
     return changed
 
 
@@ -170,7 +194,7 @@ def pull_request_body(result: dict, run_id: str, site_url: str = "") -> str:
     path = finding.get("path") or {}
     patch = (result.get("exploit") or {}).get("patch") or {}
     route = f"{path.get('method', '')} {path.get('route', '')}".strip()
-    files = patch.get("files") or []
+    files = diff_paths(str(patch.get("diff") or ""), parse_source(str(result.get("source") or ""))[2])
     outcome = patch.get("outcome") or ("fixed" if patch.get("fixed") else "not fixed")
     lines = ["## Summary", "", f"- Fix **{finding.get('vuln_type') or 'the proven flaw'}** on `{route}`.",
              "- Proof: confirmed by a **marker** in the isolated sandbox.",
@@ -194,7 +218,8 @@ class PullRequestService:
 
     @staticmethod
     def _result(pr: dict, branch: str, base: str) -> dict:
-        return {"url": pr["html_url"], "number": pr["number"], "branch": branch, "base": base}
+        actual_base = (pr.get("base") or {}).get("ref") or base
+        return {"url": pr["html_url"], "number": pr["number"], "branch": branch, "base": actual_base}
 
     @staticmethod
     def _github_error(error: GitHubError) -> PullRequestError:
@@ -211,7 +236,7 @@ class PullRequestService:
         try:
             user_id = self.auth.verify_session(session_token)
         except AuthError as exc:
-            raise PullRequestError(401, "sign in again to open a pull request") from exc
+            raise PullRequestError(exc.status, str(exc) if exc.status == 503 else "sign in again to open a pull request") from exc
         login = self.auth.github_login(user_id)
         if not login:
             raise PullRequestError(400, "connect a GitHub account to your Clerk account first")
@@ -238,7 +263,7 @@ class PullRequestService:
             if not base or base.startswith(("-", "/", ".")) or base.endswith(("/", ".")) \
                     or any(x in base for x in ("..", "@{", "//")) or re.search(r"[\s~^:?*\\\[\]\x00-\x1f]", base):
                 raise PullRequestError(400, "base branch is not a valid Git branch name")
-            existing = self.app.find_open_pr(installation_id, repo, branch, base)
+            existing = self.app.find_open_pr(installation_id, repo, branch)
             if existing:
                 return self._result(existing, branch, base)
             ref = self.app.git_ref(installation_id, repo, f"heads/{base}")
@@ -248,8 +273,7 @@ class PullRequestService:
             tree = self.app.git_tree(installation_id, repo, base_tree)
             entries = {entry.get("path"): entry for entry in tree.get("tree") or [] if isinstance(entry, dict)}
             files: dict[str, str] = {}
-            for rel in patch.get("files") or []:
-                path = _path(str(rel), folder)
+            for path in diff_paths(patch["diff"], folder):
                 entry = entries.get(path)
                 if not entry:
                     raise PullRequestError(409, f"the base repository no longer contains {path}")
@@ -272,15 +296,26 @@ class PullRequestService:
             except GitHubError as error:
                 if error.status not in (409, 422):
                     raise
-                existing = self.app.find_open_pr(installation_id, repo, branch, base)
+                existing = self.app.find_open_pr(installation_id, repo, branch)
                 if existing:
                     return self._result(existing, branch, base)
-                raise PullRequestError(409, f"branch {branch} already exists without an open pull request") from error
+                # A previous attempt may have created the branch and then failed to create its PR.
+                # Reuse only the exact expected commit (or an identical tree+parent); never update the ref.
+                existing_ref = self.app.git_ref(installation_id, repo, f"heads/{branch}")
+                existing_sha = existing_ref["object"]["sha"]
+                if existing_sha != new_commit:
+                    existing_commit = self.app.git_commit(installation_id, repo, existing_sha)
+                    if existing_commit.get("tree", {}).get("sha") != new_tree \
+                            or [p.get("sha") for p in existing_commit.get("parents") or []] != [base_sha]:
+                        raise PullRequestError(409, f"branch {branch} has different content; delete it or use a new run") from error
+                pr = self.app.create_pr(installation_id, repo, branch, base, pr_title,
+                                        pull_request_body(result, run_id, self.site_url))
+                return self._result(pr, branch, base)
             try:
                 pr = self.app.create_pr(installation_id, repo, branch, base, pr_title,
                                         pull_request_body(result, run_id, self.site_url))
             except GitHubError as error:
-                if error.status == 422 and (existing := self.app.find_open_pr(installation_id, repo, branch, base)):
+                if error.status == 422 and (existing := self.app.find_open_pr(installation_id, repo, branch)):
                     return self._result(existing, branch, base)
                 raise
             return self._result(pr, branch, base)

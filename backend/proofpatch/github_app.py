@@ -157,7 +157,7 @@ class GitHubApp:
         if data.get("encoding") != "base64":
             raise GitHubError("GitHub returned a non-base64 blob")
         try:
-            return base64.b64decode(data["content"], validate=True)
+            return base64.b64decode("".join(data["content"].split()), validate=True)
         except (KeyError, ValueError) as exc:
             raise GitHubError("GitHub returned an invalid blob") from exc
 
@@ -179,10 +179,10 @@ class GitHubApp:
         self._call("POST", f"/repos/{repo}/git/refs", self.installation_token(installation_id),
                    json={"ref": ref, "sha": sha})
 
-    def find_open_pr(self, installation_id: int, repo: str, branch: str, base: str) -> dict | None:
+    def find_open_pr(self, installation_id: int, repo: str, branch: str) -> dict | None:
         owner = repo.split("/")[0]
         pulls = self._call("GET", f"/repos/{repo}/pulls", self.installation_token(installation_id),
-                           params={"state": "open", "head": f"{owner}:{branch}", "base": base}).json()
+                           params={"state": "open", "head": f"{owner}:{branch}"}).json()
         return pulls[0] if isinstance(pulls, list) and pulls else None
 
     def create_pr(self, installation_id: int, repo: str, branch: str, base: str, title: str, body: str) -> dict:

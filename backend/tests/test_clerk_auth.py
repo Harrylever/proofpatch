@@ -82,19 +82,49 @@ def test_jwks_is_cached_and_config_is_required(key, monkeypatch):
 
 def test_github_login_reads_only_the_connected_github_username(key):
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/users/user_123/external_accounts"
+        assert request.url.path == "/v1/users/user_123"
         assert request.headers["authorization"] == "Bearer sk_test_secret"
-        return httpx.Response(200, json=[
+        return httpx.Response(200, json={"id": "user_123", "external_accounts": [
             {"provider": "oauth_google", "username": "not-github"},
-            {"provider": "oauth_github", "username": "octocat"},
-        ])
+            {"provider": "oauth_github", "username": "octocat", "verification": {"status": "verified"}},
+        ]})
 
     assert auth(key, handler).github_login("user_123") == "octocat"
 
 
 def test_github_login_returns_none_for_email_only_or_clerk_failure(key):
     def email_only(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[{"provider": "email", "username": "someone"}])
+        return httpx.Response(200, json={"external_accounts": [
+            {"provider": "oauth_github", "username": "someone", "verification": {"status": "unverified"}}]})
 
     assert auth(key, email_only).github_login("user_123") is None
     assert auth(key, lambda _r: httpx.Response(403, text="private failure")).github_login("user_123") is None
+
+
+def test_jwks_rotation_refreshes_unknown_key_and_outage_is_503(key):
+    rotated = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rotated_pem = rotated.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()).decode()
+    rotated_jwk = jwt.algorithms.RSAAlgorithm.to_jwk(rotated.public_key(), as_dict=True)
+    rotated_jwk.update(kid="rotated", alg="RS256", use="sig")
+    current = {"jwks": key[1]}
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json=current["jwks"])
+
+    verifier = ClerkAuth(ISSUER, "sk_test_secret", [ORIGIN], transport=httpx.MockTransport(handler))
+    assert verifier.verify_session(session(key)) == "user_123"
+    current["jwks"] = {"keys": [rotated_jwk]}
+    rotated_token = jwt.encode({"iss": ISSUER, "azp": ORIGIN, "sub": "user_123",
+                                "exp": int(time.time()) + 300}, rotated_pem, algorithm="RS256",
+                               headers={"kid": "rotated"})
+    assert verifier.verify_session(rotated_token) == "user_123"
+    assert len(calls) == 2
+
+    unavailable = ClerkAuth(ISSUER, "sk_test_secret", [ORIGIN],
+                            transport=httpx.MockTransport(lambda _r: httpx.Response(503)))
+    with pytest.raises(AuthError) as error:
+        unavailable.verify_session(session(key))
+    assert error.value.status == 503

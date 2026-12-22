@@ -13,7 +13,7 @@ export function OpenPullRequest({ runId, source, defaultTitle, configured }: {
   runId: string;
   source: string;
   defaultTitle: string;
-  configured: boolean;
+  configured: boolean | undefined;
 }) {
   const { isLoaded, isSignedIn, getToken } = useAuth();
   const [title, setTitle] = useState(defaultTitle);
@@ -58,6 +58,12 @@ export function OpenPullRequest({ runId, source, defaultTitle, configured }: {
             View pull request on GitHub
           </a>
         </div>
+      ) : configured === undefined ? (
+        <p className="mt-2 text-[15px] text-muted-foreground">Checking whether this worker can open pull requests…</p>
+      ) : !configured ? (
+        <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+          This worker is not configured to open pull requests yet. The patch above is still available as a diff.
+        </p>
       ) : !isLoaded ? (
         <p className="mt-2 text-[15px] text-muted-foreground">Checking your session…</p>
       ) : !isSignedIn ? (
@@ -69,10 +75,6 @@ export function OpenPullRequest({ runId, source, defaultTitle, configured }: {
             Sign in to open a PR
           </Link>
         </>
-      ) : !configured ? (
-        <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
-          This worker is not configured to open pull requests yet. The patch above is still available as a diff.
-        </p>
       ) : (
         <form onSubmit={submit} className="mt-4 space-y-4">
           <p className="text-sm leading-relaxed text-muted-foreground">

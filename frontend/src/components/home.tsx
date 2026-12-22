@@ -525,7 +525,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                       defaultTitle={proven
                         ? `fix(security): ${proven.vuln_type} on ${proven.route}`.slice(0, 72)
                         : "fix(security): apply the proven patch"}
-                      configured={!!health?.pull_requests}
+                      configured={health?.pull_requests}
                     />
                   )}
                   {run.proof && run.finished && (

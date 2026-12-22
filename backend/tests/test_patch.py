@@ -185,3 +185,8 @@ def test_setup_py_is_not_editable_even_though_it_is_python(tmp_path):
     (tmp_path / "setup.py").write_text("from setuptools import setup\nsetup(name='x')\n")
     with pytest.raises(PatchError, match="only change source files"):
         apply_edits(tmp_path, [{"file": "setup.py", "find": "name='x'", "replace": "name='y'"}])
+
+
+def test_unified_diff_marks_missing_final_newlines():
+    diff = unified_diff({"server.js": ("old", "new")})
+    assert "-old\n" + r"\ No newline at end of file" + "\n+new\n" + r"\ No newline at end of file" in diff

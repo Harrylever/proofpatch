@@ -1,19 +1,19 @@
 """Pure helpers and GitHub publication for a saved run."""
 import base64
-import difflib
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 
 from proofpatch.github_app import GitHubApp
-from proofpatch.pull_request import (PullRequestError, PullRequestService, apply_diff, parse_source,
+from proofpatch.patch import unified_diff
+from proofpatch.pull_request import (PullRequestError, PullRequestService, apply_diff, diff_paths, parse_source,
                                      pull_request_body, pull_request_title)
 
 
 def make_diff(path, before, after):
-    return "".join(difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
-                                        fromfile=f"a/{path}", tofile=f"b/{path}"))
+    return unified_diff({path: (before, after)})
 
 
 def test_parse_source_handles_root_git_suffix_branch_and_folder():
@@ -59,6 +59,37 @@ def test_apply_diff_refuses_stale_context():
     assert error.value.status == 409
 
 
+def test_apply_diff_preserves_crlf_and_unicode_line_separator_characters():
+    crlf = "one\r\nold\r\nthree\r\n"
+    patch = make_diff("server.js", "one\nold\nthree\n", "one\nnew\nthree\n")
+    assert apply_diff(patch, {"server.js": crlf}) == {"server.js": "one\r\nnew\r\nthree\r\n"}
+
+    original = 'text = "a\fb\u2028c"\nold\n'
+    expected = 'text = "a\fb\u2028c"\nnew\n'
+    assert apply_diff(make_diff("server.py", original, expected), {"server.py": original}) == {"server.py": expected}
+
+
+def test_apply_diff_handles_no_final_newline_and_deleted_sql_comment():
+    patch = ("--- a/server.js\n+++ b/server.js\n@@ -1 +1 @@\n-old\n"
+             "\\ No newline at end of file\n+new\n\\ No newline at end of file\n")
+    assert apply_diff(patch, {"server.js": "old"}) == {"server.js": "new"}
+
+    before = "SELECT 1;\n-- comment\nSELECT 2;\n"
+    after = "SELECT 1;\nSELECT 2;\n"
+    assert apply_diff(make_diff("query.py", before, after), {"query.py": before}) == {"query.py": after}
+
+
+def test_real_gallery_run_derives_changed_paths_from_its_diff():
+    gallery = Path(__file__).parents[2] / "gallery" / "20261221-160105-1885" / "result.json"
+    result = json.loads(gallery.read_text())
+    patch = result["exploit"]["patch"]
+    assert "files" not in patch
+    paths = diff_paths(patch["diff"], "targets/vuln-fastify")
+    assert paths and all(path.startswith("targets/vuln-fastify/") for path in paths)
+    for path in paths:
+        assert path in pull_request_body(result, "20261221-160105-1885")
+
+
 @pytest.mark.parametrize("path", ["../secrets.py", "/etc/passwd.py", "a/../../secrets.py"])
 def test_apply_diff_rejects_path_escape_and_absolute_paths(path):
     patch = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
@@ -87,8 +118,7 @@ def run_result():
             "exploit": {"proven": {"finding_id": "P1", "proof": "marker",
                                     "plan": {"marker": "pp123", "steps": []}},
                         "patch": {"fixed": True, "diff": make_diff("server.js", "old\n", "new\n"),
-                                  "files": ["server.js"], "outcome": "root_cause_verified",
-                                  "root_cause_verified": True}}}
+                                  "outcome": "root_cause_verified", "root_cause_verified": True}}}
 
 
 def test_pr_title_and_body_describe_the_actual_proof_and_link_the_run():
@@ -145,7 +175,7 @@ def github_route(calls, permission="write", open_prs=None, ref_conflict=False, r
                                                        "mode": "100644", "type": "blob", "sha": "oldblob"}]})
         if path == "/repos/acme/demo/git/blobs/oldblob":
             return httpx.Response(200, json={"encoding": "base64",
-                                              "content": base64.b64encode(b"old\n").decode()})
+                                              "content": base64.encodebytes(b"old\n").decode()})
         if (request.method, path) == ("POST", "/repos/acme/demo/git/blobs"):
             assert base64.b64decode(body["content"]) == b"new\n"
             return httpx.Response(201, json={"sha": "newblob"})
@@ -228,11 +258,11 @@ def test_open_pr_builds_only_the_changed_tree_entries():
 
 
 def test_open_pr_returns_existing_pr_instead_of_duplicating():
-    existing = {"number": 9, "html_url": "https://github.com/acme/demo/pull/9"}
+    existing = {"number": 9, "html_url": "https://github.com/acme/demo/pull/9", "base": {"ref": "main"}}
     calls = []
     out = service(github_route(calls, open_prs=[existing])).open(
-        "20261222-010203-abcd", eligible_folder_result(), "session-token")
-    assert out["number"] == 9 and out["url"] == existing["html_url"]
+        "20261222-010203-abcd", eligible_folder_result(), "session-token", base="dev")
+    assert out["number"] == 9 and out["url"] == existing["html_url"] and out["base"] == "main"
     assert not [call for call in calls if call[0] == "POST"]
 
 
@@ -251,3 +281,42 @@ def test_github_failure_returns_safe_mapped_error():
         service(github_route(calls, repo_status=500)).open("20261222-010203-abcd", run_result(), "session-token")
     assert error.value.status == 502
     assert "secret-response" not in str(error.value)
+
+
+def test_failed_pr_creation_can_be_retried_from_the_existing_matching_branch():
+    calls = []
+    fallback = github_route(calls)
+    state = {"branch": None, "pr": None, "fail_pr": True}
+
+    def route(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/acme/demo/pulls" and request.method == "GET":
+            return httpx.Response(200, json=[state["pr"]] if state["pr"] else [])
+        if path == "/repos/acme/demo/git/refs" and request.method == "POST":
+            calls.append((request.method, path, json.loads(request.content)))
+            if state["branch"]:
+                return httpx.Response(422)
+            state["branch"] = "newcommit"
+            return httpx.Response(201, json={})
+        if path == "/repos/acme/demo/git/ref/heads/proofpatch/20261222-010203-abcd":
+            calls.append((request.method, path, None))
+            return httpx.Response(200, json={"object": {"sha": state["branch"]}})
+        if path == "/repos/acme/demo/git/commits/newcommit":
+            calls.append((request.method, path, None))
+            return httpx.Response(200, json={"tree": {"sha": "newtree"}, "parents": [{"sha": "basecommit"}]})
+        if path == "/repos/acme/demo/pulls" and request.method == "POST" and state["fail_pr"]:
+            calls.append((request.method, path, json.loads(request.content)))
+            state["fail_pr"] = False
+            return httpx.Response(500, text="temporary outage")
+        response = fallback(request)
+        if path == "/repos/acme/demo/pulls" and request.method == "POST" and response.status_code == 201:
+            state["pr"] = response.json()
+        return response
+
+    svc = service(route)
+    with pytest.raises(PullRequestError) as first:
+        svc.open("20261222-010203-abcd", eligible_folder_result(), "session-token")
+    assert first.value.status == 502
+    out = svc.open("20261222-010203-abcd", eligible_folder_result(), "session-token")
+    assert out["number"] == 12
+    assert not [call for call in calls if call[0] == "PATCH"]

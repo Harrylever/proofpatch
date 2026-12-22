@@ -102,7 +102,7 @@ def test_github_git_data_methods_create_a_commit_and_pr(key):
         body = json.loads(req.content) if req.content else None
         calls.append((req.method, req.url.path, body))
         if req.method == "GET" and req.url.path.endswith("/git/blobs/oldblob"):
-            return httpx.Response(200, json={"encoding": "base64", "content": base64.b64encode(b"old\n").decode()})
+            return httpx.Response(200, json={"encoding": "base64", "content": base64.encodebytes(b"old\n").decode()})
         created = {
             ("POST", "/repos/acme/demo/git/blobs"): {"sha": "newblob"},
             ("POST", "/repos/acme/demo/git/trees"): {"sha": "newtree"},
