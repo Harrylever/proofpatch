@@ -122,9 +122,11 @@ def _request_seeds(handler: Node, rel: str) -> dict[str, str]:
     else:  # `event => ...`
         single = handler.child_by_field_name("parameter")
         named = [single] if single is not None else []
-    if fw not in {"sveltekit", "remix", "next"} or not named:
+    if fw not in {None, "sveltekit", "remix", "next"} or not named:
         return {}
     pat = named[0]
+    if fw is None and any(c.type == "decorator" for c in pat.children):
+        return {}  # a NestJS parameter: its decorator says what it holds
     if pat.type in {"required_parameter", "optional_parameter"}:
         pat = pat.child_by_field_name("pattern") or pat
     labels = {"params": "route params", "url": "request URL", "request": "request"}
@@ -153,6 +155,15 @@ def _request_seeds(handler: Node, rel: str) -> dict[str, str]:
                     out[f"{nm}.url"] = labels["url"]
                 else:
                     out[nm] = labels[key]
+    elif pat.type == "object_pattern":  # Express, Fastify, Next.js: `({ body, query: q }, res) => ...`
+        for c in pat.named_children:
+            key, target = _text(c), c
+            if c.type == "pair_pattern":
+                key, target = _js_key(c.child_by_field_name("key")), c.child_by_field_name("value")
+            elif c.type == "object_assignment_pattern":
+                key = _text(c.child_by_field_name("left"))
+            if f"req.{key}" in INPUT_PREFIXES:
+                out |= {nm: f"req.{key}" for nm in _pattern_vars(target)}
     return out
 
 
@@ -1590,6 +1601,10 @@ def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> lis
 
 # ---------- light taint: does request input reach this call? ----------
 
+# a handler that names its request object may read it, by member or by `const { body } = req`
+REQUEST_NAME_RE = re.compile(r"\breq(?:uest)?\b")
+
+
 def _input_prefix(t: str) -> bool:
     return any(t == p or t.startswith(p + ".") for p in INPUT_PREFIXES)
 
@@ -1891,7 +1906,7 @@ class _JsAnalyzer:
         before = before or self.state
         fields: dict[str, Val] = {}
         for prop in [k[1] for k in self.state.fields if k[0] == sym]:
-            vals = [val if n is None or scope is None else self._field_of(n, prop, val, scope, before)
+            vals = [val if n is None or isinstance(n, str) or scope is None else self._field_of(n, prop, val, scope, before)
                     for n in rhs or (None,)]
             fields[prop] = vals[0]
             for v in vals[1:]:
@@ -1952,11 +1967,17 @@ class _JsAnalyzer:
     def _selected(self, rhs: tuple, key: str | int | None) -> tuple:
         """The expressions a destructuring pattern may read at `key` (an index of an array, a property
         of an object) from literal right-hand sides; None stands for one that is not known. A call is
-        returned whole (it may pass its arguments through)."""
-        out: list[Node | None] = []
+        returned whole (it may pass its arguments through). A property of a plain name or member is
+        returned as its path: `body` of `req` is "req.body"."""
+        out: list[Node | str | None] = []
         for n in rhs:
-            n = _unwrap_js(n) if n is not None else None
-            if n is not None and n.type in {"call_expression", "new_expression"}:
+            if n is not None and not isinstance(n, str):
+                n = _unwrap_js(n)
+                if n.type in {"identifier", "member_expression"}:
+                    n = _text(n)
+            if isinstance(n, str):
+                out.append(f"{n}.{key}" if isinstance(key, str) else None)
+            elif n is not None and n.type in {"call_expression", "new_expression"}:
                 out.append(n)
             elif n is not None and n.type == "array" and isinstance(key, int):
                 for i, c in _js_elements(n):
@@ -2029,8 +2050,12 @@ class _JsAnalyzer:
                 key = i if t != "object_pattern" else (
                     _js_key(c.child_by_field_name("key")) if c.type == "pair_pattern" else
                     _text(c.child_by_field_name("left") if c.type in JS_DEFAULT_PATTERNS else c))
-                self._bind(c, val, scope, line, "destructuring", rhs_sym=field_sym,
-                           rhs=self._selected(rhs, key), before=before)
+                sel, cval, csym = self._selected(rhs, key), val, field_sym
+                src = next((s for s in sel if isinstance(s, str) and _input_prefix(s)), None)
+                if src and not val.tainted:  # `const { body } = req` reads req.body
+                    self.sources_seen.append((src, line))
+                    cval, csym = source_val(src, self.file, line), None
+                self._bind(c, cval, scope, line, "destructuring", rhs_sym=csym, rhs=sel, before=before)
             return val
         return val
 
@@ -3730,7 +3755,7 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
     if fr.server_action:
         for name in _param_names(handler):
             hinit.setdefault(name, f"server action argument ({hfile}:{_line(handler)})")
-    if not sources and not hinit and "req." not in _text(handler):
+    if not sources and not hinit and not REQUEST_NAME_RE.search(_text(handler)):
         return out  # no request input can reach this handler; nothing to analyze
     hres = _analyze_full(handler, hinit, where=hfile, ri=ri, rel=hfile)
     _merge_analysis_info(ri.stats, hres.info)

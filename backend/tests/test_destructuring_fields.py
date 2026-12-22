@@ -127,3 +127,43 @@ def test_default_values_do_not_bind_the_names_they_mention():
     tree = Parser(Language(tree_sitter_javascript.language())).parse(b"const { a = other, b: c = more } = x;")
     pat = tree.root_node.named_children[0].named_children[0].child_by_field_name("name")
     assert _bind_names(pat) == _pattern_vars(pat) == ["a", "c"] and _pattern_names(pat) == {"a", "c"}
+
+
+def _shell_of(route: str, file: str = "server.js", head: str = "") -> list:
+    src = ("const express = require('express');\n"
+           "const { execSync } = require('child_process');\n"
+           "const app = express();\n" + head + route)
+    return [p for p in map_sources({file: src.encode()}) if p.sink.kind == "shell"]
+
+
+@pytest.mark.parametrize("handler, source", [
+    ("(req, res) => { const { body } = req; execSync(body.cmd); }", "req.body"),
+    ("(req, res) => { const { body: b, query } = req; execSync(b.cmd); }", "req.body"),
+    ("(req, res) => { const { body: { cmd } } = req; execSync(cmd); }", "req.body"),
+    ("(req, res) => { const { body: { cmd = 'x' } = {} } = req; execSync(cmd); }", "req.body"),
+    ("(request, reply) => { const { query } = request; execSync(query.cmd); }", "request.query"),
+    ("(req, res) => { let params; ({ params } = req); execSync(params.id); }", "req.params"),
+    ("({ body }, res) => { execSync(body.cmd); }", "body"),
+    ("({ query: q = {} }, res) => { execSync(q.cmd); }", "q"),
+    ("async ({ body: { cmd } }, res) => { execSync(cmd); }", "cmd"),
+])
+def test_input_destructured_from_the_request_is_mapped(handler, source):
+    shell = _shell_of(f"app.post('/run', {handler});\n")
+    assert [p.sink.tainted for p in shell] == [True]
+    assert source in {s.expr for s in shell[0].sources}
+
+
+def test_a_helper_that_destructures_the_request_is_followed():
+    shell = _shell_of("app.post('/run', (req, res) => { const { query } = req; run(req); res.json(query); });\n",
+                      head="function run(req) { const { body } = req; execSync(body.cmd); }\n")
+    assert [p.sink.tainted for p in shell] == [True]
+
+
+@pytest.mark.parametrize("handler", [
+    "(req, res) => { const { user } = req; execSync(user.cmd); }",  # set by middleware, not request input
+    "(req, res) => { const { body } = config; execSync(body.cmd); }",
+    "({ app }, res) => { execSync(app.cmd); }",
+    "(req, res) => { const { body } = req; const { cmd } = config; execSync(cmd); }",
+])
+def test_other_destructured_objects_are_not_request_input(handler):
+    assert not any(p.sink.tainted for p in _shell_of(f"app.post('/run', {handler});\n"))
