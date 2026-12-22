@@ -6,6 +6,8 @@ a path outside the repository, or a non-source change must never become a best-e
 import posixpath
 import re
 
+from .clerk_auth import AuthError, ClerkAuth
+from .github_app import GitHubApp, GitHubError
 from .ingest import split_tree_url
 from .patch import NOT_EDITABLE, SOURCE_EXTS
 
@@ -178,3 +180,111 @@ def pull_request_body(result: dict, run_id: str, site_url: str = "") -> str:
         lines += ["", f"[View the proof run]({site_url.rstrip('/')}/?run={run_id})"]
     lines += ["", "---", "Opened by proofpatch from a proven and re-fired patch. Review before merging."]
     return "\n".join(lines)
+
+
+RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}(?:-[0-9a-f]{4})?$")
+WRITERS = {"write", "maintain", "admin"}
+
+
+class PullRequestService:
+    """Authorize a Clerk user, then publish the run's patch through the repository's App install."""
+
+    def __init__(self, app: GitHubApp, store, auth: ClerkAuth, site_url: str = ""):
+        self.app, self.store, self.auth, self.site_url = app, store, auth, site_url
+
+    @staticmethod
+    def _result(pr: dict, branch: str, base: str) -> dict:
+        return {"url": pr["html_url"], "number": pr["number"], "branch": branch, "base": base}
+
+    @staticmethod
+    def _github_error(error: GitHubError) -> PullRequestError:
+        if error.status in (401, 403):
+            return PullRequestError(403, "GitHub refused the App; check repository access and contents: write permission")
+        if error.status in (404, 409, 422):
+            return PullRequestError(409, "the base branch or patch could not be used; refresh the run and try again")
+        return PullRequestError(502, "GitHub could not open the pull request right now")
+
+    def open(self, run_id: str, result: dict, session_token: str, title: str | None = None,
+             base: str | None = None) -> dict:
+        if not RUN_ID.fullmatch(run_id):
+            raise PullRequestError(400, "invalid run id")
+        try:
+            user_id = self.auth.verify_session(session_token)
+        except AuthError as exc:
+            raise PullRequestError(401, "sign in again to open a pull request") from exc
+        login = self.auth.github_login(user_id)
+        if not login:
+            raise PullRequestError(400, "connect a GitHub account to your Clerk account first")
+        repo, source_branch, folder = parse_source(str(result.get("source") or ""))
+        exploit = result.get("exploit") or {}
+        proven = exploit.get("proven") or {}
+        patch = exploit.get("patch") or {}
+        if proven.get("proof") != "marker" or patch.get("fixed") is not True or not str(patch.get("diff") or "").strip():
+            raise PullRequestError(400, "only a marker-proven run with a fixed patch can open a pull request")
+        pr_title = title.strip() if title is not None else pull_request_title(result)
+        if not (1 <= len(pr_title) <= 72):
+            raise PullRequestError(400, "pull request title must be between 1 and 72 characters")
+        installation = self.store.repo(repo)
+        if not installation:
+            raise PullRequestError(404, f"install the proofpatch-guard App on {repo} first: {self.app.install_url}")
+        installation_id = installation["installation_id"]
+        branch = f"proofpatch/{run_id}"
+        try:
+            permission = self.app.collaborator_permission(installation_id, repo, login)
+            if permission not in WRITERS:
+                raise PullRequestError(403, f"GitHub account {login} does not have write access to {repo}")
+            metadata = self.app.repository(installation_id, repo)
+            base = (base or source_branch or metadata.get("default_branch") or "").strip()
+            if not base or base.startswith(("-", "/", ".")) or base.endswith(("/", ".")) \
+                    or any(x in base for x in ("..", "@{", "//")) or re.search(r"[\s~^:?*\\\[\]\x00-\x1f]", base):
+                raise PullRequestError(400, "base branch is not a valid Git branch name")
+            existing = self.app.find_open_pr(installation_id, repo, branch, base)
+            if existing:
+                return self._result(existing, branch, base)
+            ref = self.app.git_ref(installation_id, repo, f"heads/{base}")
+            base_sha = ref["object"]["sha"]
+            base_commit = self.app.git_commit(installation_id, repo, base_sha)
+            base_tree = base_commit["tree"]["sha"]
+            tree = self.app.git_tree(installation_id, repo, base_tree)
+            entries = {entry.get("path"): entry for entry in tree.get("tree") or [] if isinstance(entry, dict)}
+            files: dict[str, str] = {}
+            for rel in patch.get("files") or []:
+                path = _path(str(rel), folder)
+                entry = entries.get(path)
+                if not entry:
+                    raise PullRequestError(409, f"the base repository no longer contains {path}")
+                if entry.get("type") != "blob" or entry.get("mode") != "100644":
+                    raise PullRequestError(400, f"only ordinary source files can be patched: {path}")
+                try:
+                    files[path] = self.app.git_blob(installation_id, repo, entry["sha"]).decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise PullRequestError(400, f"non-UTF-8 files cannot be patched: {path}") from exc
+            if not files:
+                raise PullRequestError(400, "the run has no changed source files")
+            changed = apply_diff(patch["diff"], files, folder)
+            tree_entries = [{"path": path, "mode": "100644", "type": "blob",
+                             "sha": self.app.create_blob(installation_id, repo, content.encode("utf-8"))}
+                            for path, content in changed.items()]
+            new_tree = self.app.create_tree(installation_id, repo, base_tree, tree_entries)
+            new_commit = self.app.create_commit(installation_id, repo, pr_title, new_tree, base_sha)
+            try:
+                self.app.create_ref(installation_id, repo, f"refs/heads/{branch}", new_commit)
+            except GitHubError as error:
+                if error.status not in (409, 422):
+                    raise
+                existing = self.app.find_open_pr(installation_id, repo, branch, base)
+                if existing:
+                    return self._result(existing, branch, base)
+                raise PullRequestError(409, f"branch {branch} already exists without an open pull request") from error
+            try:
+                pr = self.app.create_pr(installation_id, repo, branch, base, pr_title,
+                                        pull_request_body(result, run_id, self.site_url))
+            except GitHubError as error:
+                if error.status == 422 and (existing := self.app.find_open_pr(installation_id, repo, branch, base)):
+                    return self._result(existing, branch, base)
+                raise
+            return self._result(pr, branch, base)
+        except PullRequestError:
+            raise
+        except GitHubError as error:
+            raise self._github_error(error) from error

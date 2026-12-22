@@ -1,9 +1,13 @@
-"""Pure helpers for turning a saved run into a GitHub pull request."""
+"""Pure helpers and GitHub publication for a saved run."""
+import base64
 import difflib
+import json
 
+import httpx
 import pytest
 
-from proofpatch.pull_request import (PullRequestError, apply_diff, parse_source,
+from proofpatch.github_app import GitHubApp
+from proofpatch.pull_request import (PullRequestError, PullRequestService, apply_diff, parse_source,
                                      pull_request_body, pull_request_title)
 
 
@@ -98,3 +102,152 @@ def test_pr_title_and_body_describe_the_actual_proof_and_link_the_run():
                  "https://proofpatch.test/?run=20261222-010203-abcd"):
         assert text in body
     assert "pp123" not in body  # exploit payloads and markers belong in the run, not the public PR body
+
+
+class FakeAuth:
+    def __init__(self, login="octocat"):
+        self.login = login
+
+    def verify_session(self, token):
+        assert token == "session-token"
+        return "user_123"
+
+    def github_login(self, user_id):
+        assert user_id == "user_123"
+        return self.login
+
+
+class FakeStore:
+    def __init__(self, installed=True):
+        self.installed = installed
+
+    def repo(self, name):
+        assert name == "acme/demo"
+        return {"installation_id": 7} if self.installed else None
+
+
+def github_route(calls, permission="write", open_prs=None, ref_conflict=False, repo_status=200):
+    def route(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        calls.append((request.method, request.url.path, body))
+        path = request.url.path
+        if path == "/repos/acme/demo":
+            return httpx.Response(repo_status, json={"default_branch": "main"} if repo_status == 200 else None,
+                                  text="secret-response" if repo_status != 200 else None)
+        if path == "/repos/acme/demo/collaborators/octocat/permission":
+            return httpx.Response(200, json={"permission": permission})
+        if path.startswith("/repos/acme/demo/git/ref/heads/"):
+            return httpx.Response(200, json={"object": {"sha": "basecommit"}})
+        if path == "/repos/acme/demo/git/commits/basecommit":
+            return httpx.Response(200, json={"tree": {"sha": "basetree"}})
+        if path == "/repos/acme/demo/git/trees/basetree":
+            return httpx.Response(200, json={"tree": [{"path": "targets/vuln-express/server.js",
+                                                       "mode": "100644", "type": "blob", "sha": "oldblob"}]})
+        if path == "/repos/acme/demo/git/blobs/oldblob":
+            return httpx.Response(200, json={"encoding": "base64",
+                                              "content": base64.b64encode(b"old\n").decode()})
+        if (request.method, path) == ("POST", "/repos/acme/demo/git/blobs"):
+            assert base64.b64decode(body["content"]) == b"new\n"
+            return httpx.Response(201, json={"sha": "newblob"})
+        if (request.method, path) == ("POST", "/repos/acme/demo/git/trees"):
+            assert body["base_tree"] == "basetree"
+            assert body["tree"] == [{"path": "targets/vuln-express/server.js", "mode": "100644",
+                                      "type": "blob", "sha": "newblob"}]
+            return httpx.Response(201, json={"sha": "newtree"})
+        if (request.method, path) == ("POST", "/repos/acme/demo/git/commits"):
+            assert body["tree"] == "newtree" and body["parents"] == ["basecommit"]
+            return httpx.Response(201, json={"sha": "newcommit"})
+        if (request.method, path) == ("POST", "/repos/acme/demo/git/refs"):
+            if ref_conflict:
+                return httpx.Response(422, text="reference already exists")
+            assert body == {"ref": "refs/heads/proofpatch/20261222-010203-abcd", "sha": "newcommit"}
+            return httpx.Response(201, json={})
+        if (request.method, path) == ("GET", "/repos/acme/demo/pulls"):
+            assert request.url.params["state"] == "open"
+            assert request.url.params["head"] == "acme:proofpatch/20261222-010203-abcd"
+            return httpx.Response(200, json=open_prs or [])
+        if (request.method, path) == ("POST", "/repos/acme/demo/pulls"):
+            assert body["head"] == "proofpatch/20261222-010203-abcd" and body["base"] == "main"
+            return httpx.Response(201, json={"number": 12,
+                                              "html_url": "https://github.com/acme/demo/pull/12"})
+        return httpx.Response(404, text="unexpected")
+    return route
+
+
+def service(route, **kwargs):
+    app = GitHubApp(1, "unused", transport=httpx.MockTransport(route))
+    app._tokens[7] = ("tok", 9e12)  # noqa: SLF001
+    return PullRequestService(app, kwargs.pop("store", FakeStore()), kwargs.pop("auth", FakeAuth()),
+                              site_url="https://proofpatch.test")
+
+
+def eligible_folder_result():
+    result = run_result()
+    result["source"] = "https://github.com/acme/demo/tree/main/targets/vuln-express"
+    return result
+
+
+def test_open_pr_requires_eligible_marker_fixed_run():
+    calls = []
+    svc = service(github_route(calls))
+    for change in ({"proof": "judged"}, {"fixed": False}, {"diff": "   "}):
+        result = run_result()
+        if "proof" in change:
+            result["exploit"]["proven"]["proof"] = change["proof"]
+        else:
+            result["exploit"]["patch"].update(change)
+        with pytest.raises(PullRequestError) as error:
+            svc.open("20261222-010203-abcd", result, "session-token")
+        assert error.value.status == 400
+    assert calls == []
+
+
+def test_open_pr_requires_github_connection_installation_and_write_permission():
+    calls = []
+    with pytest.raises(PullRequestError) as no_github:
+        service(github_route(calls), auth=FakeAuth(None)).open("20261222-010203-abcd", run_result(), "session-token")
+    assert no_github.value.status == 400 and calls == []
+    with pytest.raises(PullRequestError) as missing:
+        service(github_route(calls), store=FakeStore(False)).open("20261222-010203-abcd", run_result(), "session-token")
+    assert missing.value.status == 404 and "github.com/apps/proofpatch-guard" in str(missing.value)
+    with pytest.raises(PullRequestError) as readonly:
+        service(github_route(calls, permission="read")).open("20261222-010203-abcd", run_result(), "session-token")
+    assert readonly.value.status == 403
+    assert not [call for call in calls if call[0] == "POST"]
+
+
+def test_open_pr_builds_only_the_changed_tree_entries():
+    calls = []
+    out = service(github_route(calls)).open("20261222-010203-abcd", eligible_folder_result(), "session-token")
+    assert out == {"url": "https://github.com/acme/demo/pull/12", "number": 12,
+                   "branch": "proofpatch/20261222-010203-abcd", "base": "main"}
+    assert [call[:2] for call in calls if call[0] == "POST"] == [
+        ("POST", "/repos/acme/demo/git/blobs"), ("POST", "/repos/acme/demo/git/trees"),
+        ("POST", "/repos/acme/demo/git/commits"), ("POST", "/repos/acme/demo/git/refs"),
+        ("POST", "/repos/acme/demo/pulls")]
+
+
+def test_open_pr_returns_existing_pr_instead_of_duplicating():
+    existing = {"number": 9, "html_url": "https://github.com/acme/demo/pull/9"}
+    calls = []
+    out = service(github_route(calls, open_prs=[existing])).open(
+        "20261222-010203-abcd", eligible_folder_result(), "session-token")
+    assert out["number"] == 9 and out["url"] == existing["html_url"]
+    assert not [call for call in calls if call[0] == "POST"]
+
+
+def test_existing_branch_without_pr_is_not_overwritten():
+    calls = []
+    with pytest.raises(PullRequestError) as error:
+        service(github_route(calls, ref_conflict=True)).open(
+            "20261222-010203-abcd", eligible_folder_result(), "session-token")
+    assert error.value.status == 409
+    assert not [call for call in calls if call[0] == "PATCH"]
+
+
+def test_github_failure_returns_safe_mapped_error():
+    calls = []
+    with pytest.raises(PullRequestError) as error:
+        service(github_route(calls, repo_status=500)).open("20261222-010203-abcd", run_result(), "session-token")
+    assert error.value.status == 502
+    assert "secret-response" not in str(error.value)

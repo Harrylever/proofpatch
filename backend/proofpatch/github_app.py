@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import os
 import time
+from urllib.parse import quote
 
 import httpx
 import jwt
@@ -24,7 +25,9 @@ def verify_signature(secret: str, body: bytes, header: str | None) -> bool:
 
 
 class GitHubError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class GitHubApp:
@@ -54,7 +57,7 @@ class GitHubApp:
         except httpx.RequestError as e:  # timeouts and connection errors are GitHubError too
             raise GitHubError(f"{method} {path} failed: {type(e).__name__}: {e}") from e
         if r.status_code >= 400:
-            raise GitHubError(f"{method} {path} → {r.status_code}: {r.text[:200]}")
+            raise GitHubError(f"{method} {path} → {r.status_code}: {r.text[:200]}", status=r.status_code)
         return r
 
     def installation_token(self, installation_id: int, now: float | None = None) -> str:
@@ -125,6 +128,66 @@ class GitHubApp:
     def update_comment(self, installation_id: int, repo: str, comment_id: int, body: str) -> dict:
         return self._call("PATCH", f"/repos/{repo}/issues/comments/{comment_id}",
                           self.installation_token(installation_id), json={"body": body}).json()
+
+    # Pull requests from proven runs (P2). All writes are new Git objects or a new ref, never a force-push.
+    def repository(self, installation_id: int, repo: str) -> dict:
+        return self._call("GET", f"/repos/{repo}", self.installation_token(installation_id)).json()
+
+    def collaborator_permission(self, installation_id: int, repo: str, username: str) -> str:
+        r = self._call("GET", f"/repos/{repo}/collaborators/{quote(username, safe='')}/permission",
+                       self.installation_token(installation_id))
+        return str(r.json().get("permission") or "")
+
+    def git_ref(self, installation_id: int, repo: str, ref: str) -> dict:
+        return self._call("GET", f"/repos/{repo}/git/ref/{quote(ref, safe='/')}",
+                          self.installation_token(installation_id)).json()
+
+    def git_commit(self, installation_id: int, repo: str, sha: str) -> dict:
+        return self._call("GET", f"/repos/{repo}/git/commits/{quote(sha, safe='')}",
+                          self.installation_token(installation_id)).json()
+
+    def git_tree(self, installation_id: int, repo: str, sha: str) -> dict:
+        return self._call("GET", f"/repos/{repo}/git/trees/{quote(sha, safe='')}",
+                          self.installation_token(installation_id), params={"recursive": "1"}).json()
+
+    def git_blob(self, installation_id: int, repo: str, sha: str) -> bytes:
+        import base64
+        data = self._call("GET", f"/repos/{repo}/git/blobs/{quote(sha, safe='')}",
+                          self.installation_token(installation_id)).json()
+        if data.get("encoding") != "base64":
+            raise GitHubError("GitHub returned a non-base64 blob")
+        try:
+            return base64.b64decode(data["content"], validate=True)
+        except (KeyError, ValueError) as exc:
+            raise GitHubError("GitHub returned an invalid blob") from exc
+
+    def create_blob(self, installation_id: int, repo: str, content: bytes) -> str:
+        import base64
+        data = self._call("POST", f"/repos/{repo}/git/blobs", self.installation_token(installation_id),
+                          json={"content": base64.b64encode(content).decode(), "encoding": "base64"}).json()
+        return data["sha"]
+
+    def create_tree(self, installation_id: int, repo: str, base_tree: str, entries: list[dict]) -> str:
+        return self._call("POST", f"/repos/{repo}/git/trees", self.installation_token(installation_id),
+                          json={"base_tree": base_tree, "tree": entries}).json()["sha"]
+
+    def create_commit(self, installation_id: int, repo: str, message: str, tree: str, parent: str) -> str:
+        return self._call("POST", f"/repos/{repo}/git/commits", self.installation_token(installation_id),
+                          json={"message": message, "tree": tree, "parents": [parent]}).json()["sha"]
+
+    def create_ref(self, installation_id: int, repo: str, ref: str, sha: str) -> None:
+        self._call("POST", f"/repos/{repo}/git/refs", self.installation_token(installation_id),
+                   json={"ref": ref, "sha": sha})
+
+    def find_open_pr(self, installation_id: int, repo: str, branch: str, base: str) -> dict | None:
+        owner = repo.split("/")[0]
+        pulls = self._call("GET", f"/repos/{repo}/pulls", self.installation_token(installation_id),
+                           params={"state": "open", "head": f"{owner}:{branch}", "base": base}).json()
+        return pulls[0] if isinstance(pulls, list) and pulls else None
+
+    def create_pr(self, installation_id: int, repo: str, branch: str, base: str, title: str, body: str) -> dict:
+        return self._call("POST", f"/repos/{repo}/pulls", self.installation_token(installation_id),
+                          json={"title": title, "head": branch, "base": base, "body": body}).json()
 
 
 def from_env() -> GitHubApp | None:
