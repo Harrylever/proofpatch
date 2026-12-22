@@ -119,7 +119,8 @@ def family_hits(kind: str, responses: list[dict], marker: str, canary_log: str =
 
 # attack chains: an open redirect and an SSRF compose into one critical result -------------------
 CHAIN_PAIR = ("open_redirect", "ssrf")
-ORIGIN_RE = re.compile(r"(?i)^[a-z][a-z0-9+.-]*:[/\\]+[^/\s?#\\]+")  # scheme://authority prefix
+# the target app's own origin only (never the canary's): the prefix stripped before the nested match
+TARGET_ORIGIN_RE = re.compile(r"(?i)^[a-z][a-z0-9+.-]*:[/\\]+target(?::\d+)?(?=[/\\?#]|$)")
 
 
 def _kind_of(finding: dict) -> str:
@@ -197,6 +198,11 @@ def other_destination(text: str, allowed: set[str]) -> str | None:
     for m in re.finditer(r"(?<![\w/.\\])(?:/|\\){2}([^/\s\\\"'?#]+)", text):
         if not _authority_ok(m.group(1), allowed):
             return m.group(0)
+    # an authority the loops above cannot read whole (a quote inside it, e.g.
+    # `http://target'@evil.example/`) still hides a userinfo: reject it
+    m = re.search(r"(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+[^/\s\\\"'?#]*['\"]?@", text)
+    if m:
+        return m.group(0)
     return None
 
 
@@ -270,10 +276,11 @@ def check_chain_plan(steps: list[dict], redirect_finding: dict, ssrf_finding: di
         # or a body field, never a header); every such value carrying the canary URL must be the
         # nested redirect, so a direct canary next to a decoy value is rejected
         with_canary = [val for val in _input_values(s) if any(f in val for f in forms)]
-        # a value may name the target origin explicitly (`http://target:3000/go?url=...`): strip that
-        # allowed prefix before the anchored match; other_destination already rejected any other host
+        # a value may name the target app's own origin explicitly (`http://target:3000/go?url=...`):
+        # strip only that prefix before the anchored match — the canary's origin must not be stripped,
+        # or fetching /go on the canary host would masquerade as the redirect route
         nested = bool(nested_rx and with_canary and all(
-            nested_rx.match(ORIGIN_RE.sub("", val, count=1)) for val in with_canary))
+            nested_rx.match(TARGET_ORIGIN_RE.sub("", val, count=1)) for val in with_canary))
         has_canary = any(v in t or any(f in t for f in forms) for t in forms_s)
         if on_ssrf and has_canary and not nested:
             return (f"the plan sends the canary URL to the SSRF route {ssrf_route} directly; it must be "

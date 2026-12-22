@@ -801,3 +801,19 @@ def test_check_chain_plan_rejects_a_nested_redirect_behind_an_evil_origin():
     steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
               "body": None, "form": False}]
     assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+
+
+# fourth CodeRabbit round ----------------------------------------------------------------------
+def test_check_chain_plan_rejects_a_canary_origin_before_the_redirect_route():
+    inner = f"http://canary:8080/go?url={CANARY}"
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
+              "body": None, "form": False}]
+    problem = check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+    assert "directly" in problem  # fetching /go on the canary host is not the redirect route
+
+
+def test_check_chain_plan_rejects_a_quoted_userinfo_authority():
+    inner = f"http://target'@evil.example/go?url={CANARY}"
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
+              "body": None, "form": False}]
+    assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
