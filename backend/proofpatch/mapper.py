@@ -1603,6 +1603,10 @@ def _base_ident(n: Node) -> str | None:
     return _text(n) if n.type == "identifier" else None
 
 
+# a binding with a default value: `x = 1` in parameters, arrays and `{ a: x = 1 }`; `{ x = 1 }`
+JS_DEFAULT_PATTERNS = {"assignment_pattern", "object_assignment_pattern"}
+
+
 def _pattern_vars(pat: Node | None) -> list[str]:
     """Names bound by a pattern: `{ a, b: c }`, `[x, ...rest]`, or a plain identifier."""
     if pat is None:
@@ -1613,7 +1617,7 @@ def _pattern_vars(pat: Node | None) -> list[str]:
                [_text(x) for x in pat.named_children if x.type == "identifier"]
     if pat.type == "pair_pattern":
         return _pattern_vars(pat.child_by_field_name("value"))
-    if pat.type == "assignment_pattern":
+    if pat.type in JS_DEFAULT_PATTERNS:
         return _pattern_vars(pat.child_by_field_name("left"))
     out: list[str] = []
     for c in pat.named_children:
@@ -1765,7 +1769,7 @@ def _bind_names(pat: Node | None, out: list[str] | None = None) -> list[str]:
         out.append(_text(pat))
     elif t == "pair_pattern":
         _bind_names(pat.child_by_field_name("value"), out)
-    elif t == "assignment_pattern":
+    elif t in JS_DEFAULT_PATTERNS:
         _bind_names(pat.child_by_field_name("left"), out)
     elif t == "rest_pattern":
         for c in pat.named_children:
@@ -2004,10 +2008,14 @@ class _JsAnalyzer:
             if fv is None:
                 fv = val
             return self._bind(value, fv, scope, line, "destructuring", rhs=rhs, before=before)
-        if t == "assignment_pattern":
+        if t in JS_DEFAULT_PATTERNS:
             left, right = pat.child_by_field_name("left"), pat.child_by_field_name("right")
-            if not (val.tainted or val.unknown) and right is not None:
-                val = self.eval(right, scope)
+            if t == "object_assignment_pattern" and left is not None and rhs_sym is not None:
+                fv = self.state.get_field(rhs_sym, _text(left))
+                val = fv if fv is not None else val
+            if right is not None:  # either the selected value or the default is bound
+                val = join(val, self.eval(right, scope))
+                rhs = (*(rhs or (None,)), right)
             return self._bind(left, val, scope, line, kind, rhs=rhs, before=before)
         if t == "rest_pattern":
             for c in pat.named_children:
@@ -2019,7 +2027,8 @@ class _JsAnalyzer:
             before = before or self.state.copy()  # `[a, b] = [b, a]` reads both before writing either
             for i, c in _js_elements(pat):
                 key = i if t != "object_pattern" else (
-                    _js_key(c.child_by_field_name("key")) if c.type == "pair_pattern" else _text(c))
+                    _js_key(c.child_by_field_name("key")) if c.type == "pair_pattern" else
+                    _text(c.child_by_field_name("left") if c.type in JS_DEFAULT_PATTERNS else c))
                 self._bind(c, val, scope, line, "destructuring", rhs_sym=field_sym,
                            rhs=self._selected(rhs, key), before=before)
             return val
@@ -2994,8 +3003,10 @@ def _bind_pat_into(vals: dict[str, Val], fields: dict[str, dict[str, Val]], pat:
         sub = fmap.get(fname, val) if fmap else val
         _bind_pat_into(vals, fields, value, sub, None, call_file, call_line)
         return
-    if t == "assignment_pattern":
+    if t in JS_DEFAULT_PATTERNS:
         left = pat.child_by_field_name("left")
+        if t == "object_assignment_pattern" and fmap and left is not None:  # `{ cmd = 'x' }`: that field
+            val, fmap = fmap.get(_text(left), val), None
         _bind_pat_into(vals, fields, left, val, fmap, call_file, call_line)
         return
     if t == "rest_pattern":
@@ -3004,7 +3015,7 @@ def _bind_pat_into(vals: dict[str, Val], fields: dict[str, dict[str, Val]], pat:
         return
     if t == "object_pattern":
         for c in pat.named_children:
-            if c.type in {"pair_pattern", "shorthand_property_identifier_pattern"}:
+            if c.type in {"pair_pattern", "shorthand_property_identifier_pattern", "object_assignment_pattern"}:
                 _bind_pat_into(vals, fields, c, val, fmap, call_file, call_line)
             else:
                 _bind_pat_into(vals, fields, c, val, None, call_file, call_line)

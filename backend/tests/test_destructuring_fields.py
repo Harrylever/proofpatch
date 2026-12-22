@@ -84,3 +84,46 @@ def test_map_sources_records_go_stats():
     stats: dict = {}
     assert map_sources({"main.go": src}, stats=stats)
     assert stats["routes"] == 1 and stats["analysis_nodes"] > 0
+
+
+@pytest.mark.parametrize("body", [
+    "const { cmd = 'x' } = req.body; execSync(cmd);",
+    "const { a: cmd = 'x' } = req.body; execSync(cmd);",
+    "let cmd; ({ cmd = 'x' } = req.body); execSync(cmd);",
+    "const { opts: { cmd = 'x' } = {} } = req.body; execSync(cmd);",
+    "const input = {}; input.cmd = req.body.cmd; const { cmd = 'x' } = input; execSync(cmd);",
+    "const o = {}; const { cmd = req.query.c } = o; execSync(cmd);",  # the default itself is input
+    "const run = ({ cmd = 'x' }) => execSync(cmd); run(req.body);",
+])
+def test_a_default_value_keeps_request_taint(body):
+    assert _tainted(body)
+
+
+def test_a_default_value_over_a_safe_field_stays_safe():
+    assert not _tainted("const input = req.body; input.cmd = 'safe'; const { cmd = 'x' } = input; execSync(cmd);")
+
+
+@pytest.mark.parametrize("call, want", [
+    ("run(req.body)", True),
+    ("run({ cmd: req.body.cmd })", True),
+    ("run({ cmd: 'safe', other: req.body.cmd })", False),
+])
+def test_a_helper_parameter_with_a_default_follows_its_own_field(call, want):
+    src = ("const express = require('express');\n"
+           "const { execSync } = require('child_process');\n"
+           "const app = express();\n"
+           "function run({ cmd = 'x' } = {}) { execSync(cmd); }\n"
+           "app.post('/run', (req, res) => { " + call + "; res.send('ok'); });\n")
+    shell = [p for p in map_sources({"server.js": src.encode()}) if p.sink.kind == "shell"]
+    assert [p.sink.tainted for p in shell] == [want]
+
+
+def test_default_values_do_not_bind_the_names_they_mention():
+    import tree_sitter_javascript
+    from tree_sitter import Language, Parser
+
+    from proofpatch.mapper import _bind_names, _pattern_vars
+    from proofpatch.routes import _pattern_names
+    tree = Parser(Language(tree_sitter_javascript.language())).parse(b"const { a = other, b: c = more } = x;")
+    pat = tree.root_node.named_children[0].named_children[0].child_by_field_name("name")
+    assert _bind_names(pat) == _pattern_vars(pat) == ["a", "c"] and _pattern_names(pat) == {"a", "c"}

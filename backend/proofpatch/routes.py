@@ -262,7 +262,9 @@ def _pattern_names(pat: Node | None) -> set[str]:
         out.add(_text(pat))
     elif pat.type == "pair_pattern":  # `{ cmd: command }` binds `command`
         out |= _pattern_names(pat.child_by_field_name("value"))
-    elif pat.type in {"assignment_pattern", "object_pattern", "array_pattern", "rest_pattern"}:
+    elif pat.type in {"assignment_pattern", "object_assignment_pattern"}:  # `x = 1`, `{ x = 1 }`
+        out |= _pattern_names(pat.child_by_field_name("left"))
+    elif pat.type in {"object_pattern", "array_pattern", "rest_pattern"}:
         for c in pat.named_children:
             out |= _pattern_names(c)
     return out
