@@ -4,7 +4,7 @@ from urllib.parse import quote, quote_plus
 
 from proofpatch.families import chain_candidate, chain_hits, check_chain_plan
 
-TOKEN = "ppabc123"
+TOKEN = "ppa1b2c3d4e5f6"
 CANARY = f"http://canary:8080/{TOKEN}"
 MARKER = f"pp-canary-{TOKEN}"
 
@@ -219,3 +219,170 @@ def test_prove_chain_unusable_replies_are_no_attempt_executed(tmp_path):
                       ["server.js"], attempts=1)
     assert rec["confirmed"] is False and rec["failure_kind"] == "no_attempt_executed"
     assert sb.fired == []
+
+
+# patching a chain ----------------------------------------------------------------------------
+import shutil  # noqa: E402
+
+import pytest  # noqa: E402
+
+from proofpatch import chain as chain_mod  # noqa: E402
+from proofpatch.chain import chain_record, patch_chain  # noqa: E402
+from proofpatch.sandbox import SandboxError  # noqa: E402
+
+SERVER = """const express = require('express');
+const app = express();
+app.get('/go', (req, res) => {
+  res.redirect(req.query.url);
+});
+app.get('/preview', async (req, res) => {
+  const url = String(req.query.url || '');
+  if (!url.startsWith('/')) return res.status(400).json({ error: 'only site paths' });
+  const r = await fetch(`http://127.0.0.1:3000${url}`);
+  res.type('text/plain').send(await r.text());
+});
+"""
+FIND = "  res.redirect(req.query.url);"
+REPLACE = "  const target = String(req.query.url || '');\n  if (!target.startsWith('/') || target.startsWith('//')) return res.status(400).end();\n  res.redirect(target);"
+CHECK = {"steps": [{"method": "GET", "path": "/go?url=/welcome", "headers": {}, "body": None, "form": False},
+                   {"method": "GET", "path": "/preview?url=/health", "headers": {}, "body": None, "form": False}],
+         "marker": '{"ok":true}'}
+GOOD_FIX = {"edits": [{"file": "server.js", "find": FIND, "replace": REPLACE}],
+            "explanation": "allow only relative redirect targets", "check": CHECK}
+
+
+@pytest.fixture
+def chain_src(tmp_path):
+    d = tmp_path / "src"
+    d.mkdir()
+    (d / "server.js").write_text(SERVER)
+    return d
+
+
+class ChainApp:
+    """Answers like vuln-chain: `chain_works` reaches the canary, `works` serves normal use."""
+    spec = TargetSpec(label="chain", port=3000)
+
+    def __init__(self, chain_works=True, works=True, fail=None):
+        self.chain_works, self.works, self.fail = chain_works, works, fail
+        self.tokens = []
+
+    def __enter__(self):
+        if self.fail:
+            raise self.fail
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def running(self):
+        return True
+
+    def restart(self):
+        pass
+
+    def logs(self, tail=60):
+        return ""
+
+    def fire(self, steps):
+        out = []
+        for s in steps:
+            path = s["path"]
+            if path.startswith("/go"):
+                out.append({"method": s["method"], "path": path, "status": 302,
+                            "location": path.split("url=", 1)[1], "body": ""})
+            elif path.startswith("/preview"):
+                token = _token_in(path)
+                if token and self.chain_works:
+                    self.tokens.append(token)
+                    out.append({"status": 200, "body": f"preview: pp-canary-{token}"})
+                elif path.endswith("/health"):
+                    out.append({"status": 200, "body": '{"ok":true}' if self.works else '{"error":"down"}'})
+                else:
+                    out.append({"status": 400, "body": "only site paths"})
+            else:
+                out.append({"status": 404, "body": "not found"})
+        return out
+
+    def canary_log(self, tail=200):
+        return "\n".join(f"CANARY GET /{t}" for t in self.tokens)
+
+
+def proven_chain():
+    rec = chain_record(REDIRECT, SSRF)
+    rec.update(confirmed=True, proven=True, proof="chain_canary",
+               plan={"steps": chain_steps(), "marker": MARKER})
+    return rec
+
+
+def use_chain_app(monkeypatch, **kw):
+    built = []
+
+    def factory(path, spec):
+        built.append(Path(path))
+        return ChainApp(**kw)
+    monkeypatch.setattr(chain_mod, "Sandbox", factory)
+    return built
+
+
+def chain_nexus2(tmp_path, replies):
+    replies = list(replies)
+
+    def handler(req):
+        return httpx.Response(200, json={"model": "fake-model",
+                                         "choices": [{"message": {"content": replies.pop(0)}}]})
+    return Nexus(Settings("k", "https://x.test/v1", "auto", 200, tmp_path),
+                 log_path=tmp_path / "routing.jsonl", transport=httpx.MockTransport(handler))
+
+
+def test_patch_chain_fixes_one_link_and_blocks_the_chain(tmp_path, chain_src, monkeypatch):
+    built = use_chain_app(monkeypatch, chain_works=False)
+    nx = chain_nexus2(tmp_path, [json.dumps(GOOD_FIX)])
+    rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(), nx, chain_src, ["server.js"], tmp_path / "work")
+    assert rec["fixed"] is True and rec["exploit_blocked"] is True
+    assert rec["outcome"] == "blocked_original_payload"  # no chain variants: never root_cause_verified
+    assert rec["root_cause_verified"] is False
+    assert "payload variants for the chain" in rec["not_tested"]
+    assert "allow only relative" in rec["explanation"] and "+" in rec["diff"]
+    assert built == [tmp_path / "work" / "patched"]
+    assert REPLACE not in (chain_src / "server.js").read_text()  # original copy untouched
+
+
+def test_patch_chain_requires_the_check_to_touch_both_routes(tmp_path, chain_src, monkeypatch):
+    built = use_chain_app(monkeypatch, chain_works=False)
+    one_route = {**GOOD_FIX, "check": {"steps": [CHECK["steps"][1]], "marker": CHECK["marker"]}}
+    rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(), chain_nexus2(tmp_path, [json.dumps(one_route)]),
+                      chain_src, ["server.js"], tmp_path / "work", attempts=1)
+    assert rec["fixed"] is False and built == []
+    assert "both routes" in rec["attempts"][0]["problem"]
+
+
+def test_patch_chain_not_fixed_when_the_chain_still_reaches_the_canary(tmp_path, chain_src, monkeypatch):
+    use_chain_app(monkeypatch, chain_works=True)
+    rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(), chain_nexus2(tmp_path, [json.dumps(GOOD_FIX)]),
+                      chain_src, ["server.js"], tmp_path / "work", attempts=1)
+    assert rec["fixed"] is False and rec["exploit_blocked"] is False
+    assert rec["outcome"] == "exploit_still_reproduces"
+
+
+def test_patch_chain_not_fixed_when_normal_use_breaks(tmp_path, chain_src, monkeypatch):
+    use_chain_app(monkeypatch, chain_works=False, works=False)
+    rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(), chain_nexus2(tmp_path, [json.dumps(GOOD_FIX)]),
+                      chain_src, ["server.js"], tmp_path / "work", attempts=1)
+    assert rec["fixed"] is False and rec["attempts"][0]["still_works"] is False
+    assert rec["outcome"] == "functional_regression_failed"
+
+
+def test_patch_chain_rejects_a_check_that_fails_on_the_original_app(tmp_path, chain_src, monkeypatch):
+    built = use_chain_app(monkeypatch, chain_works=False)
+    rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(works=False), chain_nexus2(tmp_path, [json.dumps(GOOD_FIX)]),
+                      chain_src, ["server.js"], tmp_path / "work", attempts=1)
+    assert rec["fixed"] is False and built == []
+    assert "original app" in rec["attempts"][0]["problem"]
+
+
+def test_patch_chain_build_failure_is_classified(tmp_path, chain_src, monkeypatch):
+    use_chain_app(monkeypatch, fail=SandboxError("image build failed"))
+    rec = patch_chain(proven_chain(), REDIRECT, SSRF, ChainApp(), chain_nexus2(tmp_path, [json.dumps(GOOD_FIX)]),
+                      chain_src, ["server.js"], tmp_path / "work", attempts=1)
+    assert rec["fixed"] is False and rec["outcome"] == "patch_build_failed"

@@ -10,7 +10,7 @@ import json
 from . import families
 from .exploit import (_json_obj, _summary, build_context, parse_plan, trim)
 from .nexus import Nexus
-from .sandbox import Sandbox
+from .sandbox import Sandbox, SandboxError
 from .standards import tags_for
 
 CHAIN_TITLE = " → "
@@ -158,4 +158,174 @@ def prove_chain(redirect_finding: dict, ssrf_finding: dict, sb: Sandbox, nexus: 
             record["failure_kind"] = "sandbox"
         else:
             record["failure_kind"] = "chain_not_proven"
+    return record
+
+
+# patching the chain --------------------------------------------------------------------------
+import shutil  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from . import patch as patch_mod  # noqa: E402
+from .exploit import marker_hits  # noqa: E402
+from .refire import probe_complete  # noqa: E402
+from .verification import classify_outcome  # noqa: E402
+
+CHAIN_PATCH_NOTE = (
+    " Two flaws chain: an open redirect and an SSRF. Fix the root cause of ONE link with the smallest "
+    "safe change (for example allowlist redirect destinations to relative paths, or stop the "
+    "server-side fetch following a redirect off-site / re-validate the final URL). Do not block only "
+    "the canary host or one payload; keep both routes working for normal use. The normal-use check "
+    "must request BOTH routes: the open redirect route and the SSRF route."
+)
+
+
+def _patch_prompt(chain: dict, context: str, feedback: str) -> str:
+    plan = chain.get("plan") or {}
+    steps = "\n".join(f"{i + 1}. {s['method']} {s['path']} body={s.get('body')!r}"
+                      for i, s in enumerate(plan.get("steps") or []))
+    return (f"Proven attack chain: {chain.get('title', 'attack chain')}\n"
+            f"Plan that reached the internal canary:\n{steps}\n"
+            f"Why it works: {chain.get('explanation', '')}\n\n{context[:9000]}"
+            + (f"\n\nYour previous fix did not hold:\n{feedback}" if feedback else ""))
+
+
+def patch_chain(chain: dict, redirect_finding: dict, ssrf_finding: dict, original: Sandbox, nexus: Nexus,
+                src: Path, files: list[str], work: Path, attempts: int = 2, emit=_quiet) -> dict:
+    """Fix one link of a proven chain. `original` must still be up (the normal-use check is
+    validated against it). Each attempt patches a fresh copy of `src` in `work/patched`, rebuilds
+    it, fires the same chain plan and the normal-use check, and accepts only a chain that no
+    longer reaches the canary while both routes still work for normal use."""
+    record: dict = {"chain_id": chain["id"], "finding_ids": chain.get("finding_ids", []), "fixed": False,
+                    "attempts": [], "outcome": None, "root_cause_verified": False,
+                    "exploit_blocked": None, "payload_variants_blocked": False, "regression": None,
+                    "diff_review": None,
+                    "not_tested": ["payload variants for the chain",
+                                   "related routes/handlers sharing the root cause"]}
+    plan = chain["plan"]
+    context = _context(redirect_finding, ssrf_finding, src, files)
+    lang = redirect_finding["path"].get("lang", "js")
+    sys_prompt = patch_mod.system(lang) + CHAIN_PATCH_NOTE
+    feedback = ""
+
+    def fail(att: dict, problem: str, stage: str = "chain_patch_problem") -> None:
+        att["problem"] = problem
+        att["outcome"] = classify_outcome(att)
+        record["outcome"] = att["outcome"]
+        record["root_cause_verified"] = False
+        emit("attempt", stage=stage, chain_id=chain["id"], n=att["n"], problem=problem)
+
+    if not original.running():
+        original.restart()
+
+    for n in range(attempts):
+        prompt = _patch_prompt(chain, context, feedback)
+        raw = nexus.chat("chain_patch", sys_prompt, prompt, max_tokens=patch_mod.PATCH_TOKENS,
+                         reasoning_effort="medium")
+        fix, problem = patch_mod.parse_patch(raw)
+        if fix is None:
+            raw = nexus.chat("chain_patch_retry", sys_prompt + patch_mod.STRICT,
+                             prompt + f"\n\nProblem with your last reply: {problem}",
+                             max_tokens=patch_mod.PATCH_TOKENS, reasoning_effort="medium")
+            fix, problem = patch_mod.parse_patch(raw)
+        att: dict = {"n": n + 1, "explanation": fix and fix["explanation"], "problem": problem or None}
+        record["attempts"].append(att)
+        emit("attempt", stage="chain_patch", chain_id=chain["id"], n=n + 1,
+             explanation=att["explanation"], problem=att["problem"])
+        if fix is None:
+            fail(att, f"reply unusable: {problem}")
+            feedback = f"Your reply was unusable: {problem}"
+            continue
+        att["check"] = fix["check"]
+        att["edits"] = fix["edits"]
+        check = fix["check"]
+        on_redirect = patch_mod._affected_route_steps(redirect_finding["path"], check["steps"])
+        on_ssrf = patch_mod._affected_route_steps(ssrf_finding["path"], check["steps"])
+        if not on_redirect or not on_ssrf:
+            missing = "open redirect" if not on_redirect else "SSRF"
+            fail(att, "normal-use check must request both routes (it does not request the "
+                      f"{missing} route)")
+            feedback = (f"Your normal-use check must request both routes: the open redirect route "
+                        f"({redirect_finding['path']['route']}) and the SSRF route "
+                        f"({ssrf_finding['path']['route']}).")
+            continue
+        if not original.running():
+            original.restart()
+        before = original.fire(check["steps"])
+        att["check_before"] = trim(before, check["marker"])
+        if not patch_mod._passes(before, check["marker"]):
+            fail(att, "normal-use check fails on the original app")
+            feedback = (f"Your normal-use check failed on the ORIGINAL app (marker {check['marker']!r} "
+                        f"not found), so it proves nothing. Responses:\n{_summary(before)}")
+            continue
+        patched = work / "patched"
+        if patched.exists():
+            shutil.rmtree(patched)
+        shutil.copytree(src, patched)
+        try:
+            texts = patch_mod.apply_edits(patched, fix["edits"])
+        except patch_mod.PatchError as e:
+            fail(att, f"edits could not be applied: {e}")
+            feedback = f"Your edits could not be applied: {e}"
+            continue
+        att["diff"] = patch_mod.unified_diff(texts)
+        try:
+            with Sandbox(patched, original.spec) as sb:
+                responses = sb.fire(plan["steps"])
+                check_after = sb.fire(check["steps"])
+                canary_log = sb.canary_log() if hasattr(sb, "canary_log") else ""
+                att["logs_after"] = sb.logs()
+        except SandboxError as e:  # e.g. the patch broke the build or the app no longer starts
+            fail(att, f"patched app did not run: {e}")
+            feedback = f"The patched app did not build or start: {e}"
+            continue
+        complete = probe_complete(responses, plan["steps"])
+        hit = families.chain_hits(responses, plan["marker"], canary_log)
+        exploit_blocked = complete and hit is None
+        if not complete and hit is None:
+            att["exploit_blocked"] = None
+            fail(att, "chain replay on the patched app did not complete (probe failure); inconclusive")
+            feedback = "The chain replay on your patched app did not complete; the result is inconclusive."
+            continue
+        att["exploit_after"] = trim(responses, plan["marker"])
+        att["exploit_blocked"] = exploit_blocked
+        record["exploit_blocked"] = exploit_blocked
+        att["canary_log_after"] = canary_log[-2000:]
+        att["check_after"] = trim(check_after, check["marker"])
+        att["still_works"] = patch_mod._passes(check_after, check["marker"])
+        on_route = sorted(set(on_redirect) | set(on_ssrf))
+        route_hits = [i for i in marker_hits(check_after, check["marker"]) if i in on_route]
+        route_ok = bool(route_hits) and all(patch_mod._answer_ok(check_after[i])
+                                            for i in route_hits if i < len(check_after))
+        att["diff_review"] = {
+            "files": sorted(texts.keys()), "diff_nonempty": bool(att["diff"].strip()),
+            "route_usable": bool(att["still_works"] and route_ok),
+            "notes": ("source-only edits; normal-use requests to both chain routes succeed"
+                      if att["still_works"] and route_ok else
+                      "the normal-use check did not show both chain routes working after the patch"),
+        }
+        att["regression"] = {
+            "normal_use_passed": bool(att["still_works"]),
+            "vulnerable_operation_retested": bool(att["exploit_blocked"]),
+            "payload_variants_total": 0,
+            "payload_variants_blocked": 0,
+            "payload_variants_unsupported": 0,
+            "related_routes_tested": False,
+            "related_routes": [],
+        }
+        att["outcome"] = classify_outcome(att)
+        att["root_cause_verified"] = False  # no chain payload variants in v1
+        emit("attempt", stage="chain_reprove", chain_id=chain["id"], n=n + 1, diff=att["diff"],
+             exploit_blocked=att["exploit_blocked"], still_works=att["still_works"],
+             exploit_after=att["exploit_after"], check_after=att["check_after"],
+             outcome=att["outcome"], root_cause_verified=False)
+        record["outcome"] = att["outcome"]
+        if att["exploit_blocked"] and att["still_works"]:
+            record.update(fixed=True, diff=att["diff"], explanation=fix["explanation"],
+                          outcome=att["outcome"], root_cause_verified=False, exploit_blocked=True,
+                          regression=att["regression"], diff_review=att["diff_review"])
+            break
+        feedback = ("The chain still reached the canary after your fix.\n" if not att["exploit_blocked"] else "") + \
+                   ("Normal use broke after your fix (check marker missing).\n" if not att["still_works"] else "") + \
+                   f"Chain responses after the fix:\n{_summary(responses)}\n" \
+                   f"Check responses after the fix:\n{_summary(check_after)}"
     return record
