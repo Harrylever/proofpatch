@@ -110,6 +110,7 @@ pub struct RunResponse {
 pub struct Worker {
     base: String,
     client: reqwest::Client,
+    stream_client: reqwest::Client,
 }
 
 impl Worker {
@@ -119,7 +120,21 @@ impl Worker {
             .timeout(Duration::from_secs(30))
             .build()
             .expect("building the http client cannot fail with fixed options");
-        Self { base, client }
+        // No total timeout: a run can stream for many minutes; callers enforce their own deadline.
+        let stream_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .expect("building the http client cannot fail with fixed options");
+        Self {
+            base,
+            client,
+            stream_client,
+        }
+    }
+
+    /// The client for long-lived SSE streams (no total timeout).
+    pub fn stream_client(&self) -> &reqwest::Client {
+        &self.stream_client
     }
 
     pub fn base(&self) -> &str {
