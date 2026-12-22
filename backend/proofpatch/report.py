@@ -134,7 +134,7 @@ def build_facts(result: dict) -> dict:
             continue
         entry["status"] = ("proven (chain)" if p["id"] in chain_ids
                            else "found, not yet proven" if f["exploitable"] else "judged unlikely")
-        if not f["exploitable"]:
+        if not f["exploitable"] and p["id"] not in chain_ids:
             entry["tags"] = None  # a class tag on a path judged unlikely would read as a flaw
         facts["others"].append(entry)
     if proven:

@@ -15,6 +15,7 @@ const EXAMPLES = [
   { label: "Next.js app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-next" },
   { label: "Django app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-django" },
   { label: "Laravel app", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-laravel" },
+  { label: "Attack chain", url: "https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-chain" },
   { label: "OWASP NodeGoat", url: "https://github.com/OWASP/NodeGoat" },
 ];
 

@@ -448,7 +448,8 @@ const PLATFORM: { title: string; body: string; snippet: string; live?: boolean }
   {
     title: "Attack chains",
     body: "Two medium flaws can make one critical. proofpatch proves the chain end to end.",
-    snippet: "CWE-601 → CWE-918 · internal metadata read",
+    snippet: "CWE-601 → CWE-918 · internal service reached",
+    live: true,
   },
   {
     title: "Agent mode",
