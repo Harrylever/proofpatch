@@ -224,3 +224,37 @@ def test_spreads_keep_only_the_state_they_read(monkeypatch):
     body = "".join(f"const v{i} = {{ ...req.body }}; const w{i} = {{ v{i} }};" for i in range(200))
     assert _tainted(body + " execSync(w199.v199);")
     assert sum(len(s.values) + len(s.fields) for a in kept for s in a.spread_states.values()) <= 200 * len(kept)
+
+
+@pytest.mark.parametrize("body, want", [
+    # the literal has no `value`: the default always runs
+    ("let c = req.body.cmd; const { value: v = (c = 'safe') } = {}; execSync(c);", False),
+    ("let c = req.body.cmd; const { value: v = (c = 'safe') } = { value: undefined }; execSync(c);", False),
+    ("let c = req.body.cmd; const [v = (c = 'safe')] = []; execSync(c);", False),
+    ("const { cmd = 'safe' } = { other: req.body.cmd }; execSync(cmd);", False),
+    ("const { cmd = req.body.cmd } = {}; execSync(cmd);", True),
+    # ... or it may have one
+    ("let c = req.body.cmd; const { value: v = (c = 'safe') } = { ...req.body }; execSync(c);", True),
+    ("let c = req.body.cmd; const { value: v = (c = 'safe') } = { [req.query.k]: 1 }; execSync(c);", True),
+    ("let c = req.body.cmd; const { value: v = (c = 'safe') } = { value() {} }; execSync(c);", True),
+    ("let c = req.body.cmd; const { value: v = (c = 'safe') } = { __proto__: base }; execSync(c);", True),
+    ("let c = req.body.cmd; const { toString: v = (c = 'safe') } = {}; execSync(c);", True),
+    ("let c = req.body.cmd; const [v = (c = 'safe')] = [...req.body.list]; execSync(c);", True),
+])
+def test_a_default_runs_when_the_property_is_known_to_be_missing(body, want):
+    assert _tainted(body) is want
+
+
+@pytest.mark.parametrize("arg, want", [
+    ("{ cmd, ...{ cmd: 'safe' } }", False),  # always overridden
+    ("{ cmd, ...{ other: 'safe' } }", True),
+    ("{ cmd, ...{ ['cm' + 'd']: 'safe' } }", True),
+    ("{ cmd, ...config }", True),
+    ("{ cmd: 'safe', ...{ cmd } }", True),
+])
+def test_a_spread_replaces_only_what_it_always_supplies(arg, want):
+    shell = _shell_of("app.post('/run', (req, res) => { const cmd = req.body.cmd; run(" + arg + "); });\n",
+                      head="function run({ cmd = 'x' } = {}) { execSync(cmd); }\n")
+    assert [p.sink.tainted for p in shell] == [want]
+    assert _tainted("const cmd = req.body.cmd; let input = {}; input.cmd = 'x'; input = " + arg
+                    + "; execSync(input.cmd);") is want

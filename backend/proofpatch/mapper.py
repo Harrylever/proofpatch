@@ -1762,6 +1762,15 @@ def _is_defined(n: "Node | str | None") -> bool:
         *JS_CALLBACK_TYPES}
 
 
+UNDEFINED = "undefined"  # what `_selected` answers for a property its literal does not have
+OBJECT_PROTOTYPE = {"constructor", "toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf",
+                    "propertyIsEnumerable", "__proto__"}
+
+
+def _is_undefined(n: "Node | str | None") -> bool:
+    return n == UNDEFINED if isinstance(n, str) else n is not None and _text(_unwrap_js(n)) == UNDEFINED
+
+
 def _is_plain_object(n: Node | None) -> bool:
     """An object literal that holds only what it spells out (no spread)."""
     n = _unwrap_js(n) if n is not None else None
@@ -1964,7 +1973,8 @@ class _JsAnalyzer:
                     out = self.pair_vals.get(c.id, val)
                 elif c.type == "spread_element" and c.named_children:
                     at = self.spread_states.get(c.id, st)  # a copy: later writes do not reach it
-                    out = join(out, self._field_of(c.named_children[0], prop, val, scope, at))
+                    fv = self._field_of(c.named_children[0], prop, val, scope, at)
+                    out = fv if self._supplies(c.named_children[0], prop) else join(out, fv)
             return out
         if t == "binary_expression" and _text(n.child_by_field_name("operator")) in {"||", "??", "&&"}:
             return join(self._field_of(n.child_by_field_name("left"), prop, val, scope, st),
@@ -1987,11 +1997,16 @@ class _JsAnalyzer:
                     val = join(val, fv)
         return val
 
+    def _supplies(self, n: Node, prop: str) -> bool:
+        """True when spreading `n` always sets `prop`: a literal that spells it out."""
+        return all(s is not None and not isinstance(s, str) for s in self._selected((_unwrap_js(n),), prop)) \
+            and _unwrap_js(n).type == "object"
+
     def _selected(self, rhs: tuple, key: str | int | None) -> tuple:
         """The expressions a destructuring pattern may read at `key` (an index of an array, a property
         of an object) from literal right-hand sides; None stands for one that is not known. A call is
         returned whole (it may pass its arguments through). A property of a plain name or member is
-        returned as its path: `body` of `req` is "req.body"."""
+        returned as its path: `body` of `req` is "req.body". UNDEFINED: the literal has no such property."""
         out: list[Node | str | None] = []
         for n in rhs:
             if n is not None and not isinstance(n, str):
@@ -2011,10 +2026,14 @@ class _JsAnalyzer:
                         out.append(c)
                         break
                 else:
-                    out.append(None)
+                    out.append(UNDEFINED)
             elif n is not None and n.type == "object" and isinstance(key, str):
+                missing = None if key in OBJECT_PROTOTYPE else UNDEFINED
                 for c in reversed(n.named_children):  # the last match wins
-                    name = _js_key(c.child_by_field_name("key")) if c.type == "pair" else _text(c)
+                    name = _js_key(c.child_by_field_name("key")) if c.type == "pair" else \
+                        _js_key(c.child_by_field_name("name")) if c.type == "method_definition" else _text(c)
+                    if name in {None, "__proto__"}:  # it may add the property
+                        missing = None
                     if c.type == "pair" and name in {key, None}:
                         out.append(c.child_by_field_name("value"))
                         if name == key:
@@ -2022,10 +2041,10 @@ class _JsAnalyzer:
                     elif c.type == "shorthand_property_identifier" and name == key:
                         out.append(c)
                         break
-                    elif c.type == "spread_element":  # it may override an earlier property
+                    elif c.type == "spread_element" or name == key:  # it may override an earlier property
                         out.append(None)
                 else:
-                    out.append(None)
+                    out.append(missing)
             else:
                 out.append(None)
         return tuple(out)
@@ -2060,11 +2079,13 @@ class _JsAnalyzer:
                 fv = self.state.get_field(rhs_sym, _text(left))
                 val = fv if fv is not None else val
             if right is not None and not (rhs and all(_is_defined(n) for n in rhs)):
-                # either the selected value or the default is bound, and only then is the default run
-                skipped = self.state.copy()
-                val = join(val, self.eval(right, scope))
-                self.state = self.state.join_with(skipped)
-                rhs = (*(rhs or (None,)), right)
+                if rhs and all(_is_undefined(n) for n in rhs):  # the default always runs
+                    val, rhs = self.eval(right, scope), (right,)
+                else:  # either the selected value or the default is bound, and only then does it run
+                    skipped = self.state.copy()
+                    val = join(val, self.eval(right, scope))
+                    self.state = self.state.join_with(skipped)
+                    rhs = (*(rhs or (None,)), right)
             return self._bind(left, val, scope, line, kind, rhs=rhs, before=before)
         if t == "rest_pattern":
             for c in pat.named_children:
@@ -2581,8 +2602,9 @@ class _JsAnalyzer:
                     vals.append(v)
                     self.spread_states[c.id] = self._state_of_names(c, scope)
                     if c.named_children:  # it may override the properties before it
-                        members = {k: join(m, self._field_of(c.named_children[0], k, v, scope, self.state))
-                                   for k, m in members.items()}
+                        for k, m in members.items():
+                            fv = self._field_of(c.named_children[0], k, v, scope, self.state)
+                            members[k] = fv if self._supplies(c.named_children[0], k) else join(m, fv)
                 elif c.type == "method_definition":
                     continue
                 else:

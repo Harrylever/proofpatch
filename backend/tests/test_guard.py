@@ -1237,3 +1237,42 @@ def test_a_malformed_dockerfile_is_unresolved(tmp_path, step):
     from proofpatch.gobuild import go_packages
     _write_tree(tmp_path / "a", {"go.mod": "module x\n", "Dockerfile": f"FROM golang\nCOPY . /src\n{step}\n"})
     assert go_packages(tmp_path / "a")[0] == "unresolved"
+
+
+@pytest.mark.parametrize("copies", [
+    "COPY cmd/web/main.go ./\nCOPY cmd/admin/main.go ./",
+    "COPY cmd/web/main.go /app/main.go\nCOPY cmd/admin/ ./",
+    "COPY cmd/web/ ./\nCOPY cmd/admin/ ./",
+    "COPY . .\nCOPY cmd/admin/main.go ./",
+    "COPY cmd/web/main.go ./\nCOPY --from=other /out ./",
+    "COPY cmd/web/main.go ./\nADD https://example.com/main.go ./",
+])
+def test_a_go_source_overwritten_by_a_later_copy_is_unresolved(tmp_path, copies):
+    from proofpatch.gobuild import go_packages
+    _write_tree(tmp_path / "a", {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN, "cmd/admin/main.go": GO_MAIN,
+                                 "main.go": GO_MAIN,
+                                 "Dockerfile": f"FROM golang\nWORKDIR /app\n{copies}\nRUN go build -o /s ./main.go\n"})
+    assert go_packages(tmp_path / "a")[0] == "unresolved"
+
+
+@pytest.mark.parametrize("copies", [
+    "COPY go.mod ./\nCOPY cmd ./cmd\nCOPY internal ./internal\nCOPY *.go ./",
+    "COPY cmd ./cmd\nCOPY . .",
+    "COPY . .\nCOPY cmd ./cmd\nCOPY --from=css /out ./static",
+])
+def test_copies_that_agree_are_still_resolved(tmp_path, copies):
+    from proofpatch.gobuild import go_packages
+    _write_tree(tmp_path / "a", {"go.mod": "module x\n", "doc.go": "package x\n", "cmd/web/main.go": GO_MAIN,
+                                 "internal/a.go": "package internal\n",
+                                 "Dockerfile": f"FROM golang\nWORKDIR /app\n{copies}\nRUN go build ./cmd/web\n"})
+    assert go_packages(tmp_path / "a") == ("cmd/web",)
+
+
+@pytest.mark.parametrize("tail", ["", " # compile web", " # go build ./cmd/admin", " 2>&1", " 2> build.log", " > log 2>&1",
+                                  " -ldflags='-X a=b#c'", " && echo '# done' && ls"])
+def test_comments_and_redirections_are_not_go_packages(tmp_path, tail):
+    from proofpatch.gobuild import go_packages
+    cmd = f"go build ./cmd/web{tail}" if "ldflags" not in tail else f"go build{tail} ./cmd/web"
+    _write_tree(tmp_path / "a", {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN,
+                                 "Dockerfile": f"FROM golang\nCOPY . .\nRUN {cmd}\n"})
+    assert go_packages(tmp_path / "a") == ("cmd/web",)
