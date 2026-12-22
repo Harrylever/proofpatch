@@ -199,8 +199,12 @@ def other_destination(text: str, allowed: set[str]) -> str | None:
         if not _authority_ok(m.group(1), allowed):
             return m.group(0)
     # an authority the loops above cannot read whole (quotes inside it, e.g. `http://canary'x@evil.example/`)
-    # still hides a userinfo: reject it, allowing quotes anywhere in the authority run
-    m = re.search(r"(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+[^/\s\\?#]*@", text)
+    # still hides a userinfo: reject it, allowing quotes (raw or JSON-escaped `\"`) anywhere in the
+    # authority run, and do the same for scheme-relative values (`//canary'x@evil.example/`)
+    m = re.search(r'(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+(?:[^/\s\\?#]|\\")*@', text)
+    if m:
+        return m.group(0)
+    m = re.search(r'(?<![\w/.\\])(?:/|\\){2}(?:[^/\s\\?#]|\\")*@', text)
     if m:
         return m.group(0)
     return None

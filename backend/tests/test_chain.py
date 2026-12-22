@@ -827,3 +827,24 @@ def test_check_chain_plan_rejects_userinfo_separated_from_a_quote():
     steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
               "body": None, "form": False}]
     assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+
+
+# sixth CodeRabbit round -----------------------------------------------------------------------
+def test_check_chain_plan_rejects_scheme_relative_userinfo_with_quotes():
+    from proofpatch.families import other_destination
+    assert other_destination("//canary'x@evil.example/", {"canary", "target"})
+    inner = f"/go?url={CANARY}&next=//canary'x@evil.example/"
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
+              "body": None, "form": False}]
+    assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+
+
+def test_plan_validators_reject_json_escaped_quotes_in_userinfo():
+    from proofpatch.families import check_plan
+    inner = f'/go?url={CANARY}&next=http://canary"x@evil.example/'
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
+              "body": None, "form": False}]
+    assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+    ssrf_steps = [{"method": "GET", "path": f'/preview?url={CANARY}&next=http://canary"x@evil.example/',
+                   "headers": {}, "body": None, "form": False}]
+    assert "another destination" in check_plan("ssrf", ssrf_steps, TOKEN)
