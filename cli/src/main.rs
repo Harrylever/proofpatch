@@ -2,8 +2,12 @@ use std::io::Write;
 
 use clap::{Parser, Subcommand};
 
+use std::path::PathBuf;
+
 use proofpatch_cli::prove::{ProveOptions, run as run_prove};
-use proofpatch_cli::worker::{resolve_site, resolve_worker};
+use proofpatch_cli::receipt_cmd::run_receipt;
+use proofpatch_cli::verify::run_verify;
+use proofpatch_cli::worker::{Worker, resolve_site, resolve_worker};
 
 #[derive(Parser)]
 #[command(
@@ -44,6 +48,22 @@ enum Cmd {
         #[arg(long)]
         verbose: bool,
     },
+    /// Check a proof receipt zip offline (signature and file hashes)
+    Verify {
+        /// The downloaded receipt .zip
+        bundle: PathBuf,
+        /// Public key PEM to check against (default: the key the worker publishes)
+        #[arg(long)]
+        key: Option<PathBuf>,
+    },
+    /// Download a run's signed receipt zip
+    Receipt {
+        /// The run id
+        run_id: String,
+        /// Where to write the zip (default: receipt-<run_id>.zip)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -79,6 +99,14 @@ async fn main() {
                 &mut err,
             )
             .await
+        }
+        Cmd::Verify { bundle, key } => {
+            let w = Worker::new(&worker);
+            run_verify(&bundle, key.as_deref(), &w, &mut out, &mut err).await
+        }
+        Cmd::Receipt { run_id, output } => {
+            let w = Worker::new(&worker);
+            run_receipt(&w, &run_id, output.as_deref(), &mut out, &mut err).await
         }
     };
     let _ = out.flush();
