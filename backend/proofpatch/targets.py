@@ -124,6 +124,11 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         user="65534", chown="65534:65534",
     ),
     AllowedTarget(
+        key="vuln-chain", label="Chain app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-chain",),
+        path=REPO_ROOT / "targets" / "vuln-chain", workdir="/app",
+    ),
+    AllowedTarget(
         key="nodegoat", label="OWASP NodeGoat",
         urls=("https://github.com/OWASP/NodeGoat",),
         path=REPO_ROOT / "workdir" / "nodegoat", workdir="/home/node/app",
