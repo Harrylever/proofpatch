@@ -70,8 +70,16 @@ test("shim forwards SIGTERM to the native child", async () => {
     nativePid = Number(readFileSync(pidfile, "utf8").trim());
     shimChild.kill("SIGTERM");
     // Well under the fixture's 30 s lifetime: a no-op forward would leave sleep running and the shim waiting.
-    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("shim did not exit within 5 s")), 5000));
-    const { code, signal } = await Promise.race([exited, timeout]);
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("shim did not exit within 5 s")), 5000);
+    });
+    let code, signal;
+    try {
+      ({ code, signal } = await Promise.race([exited, timeout]));
+    } finally {
+      clearTimeout(timer);
+    }
     assert.equal(code, null, "the shim should die by the forwarded signal, not exit normally");
     assert.equal(signal, "SIGTERM");
     let alive = true;

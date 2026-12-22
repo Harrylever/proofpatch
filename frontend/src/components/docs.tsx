@@ -705,7 +705,7 @@ npx proofpatch verify receipt.zip --key proofpatch.pem   # offline: checks the s
             <Table
               head={["Flag", "Does"]}
               rows={[
-                [<C key="f">--mode full | reason</C>, "full runs the exploit in the sandbox; reason only maps, triages and proposes a proof (default full; the worker switches to reason when it has no eligible sandbox for the repo — if a sandbox build fails instead, the run reports the error and you can retry with --mode reason)"],
+                [<C key="f">--mode full | reason</C>, "full runs the exploit in the sandbox; reason only maps, triages and proposes a proof (default full; a public worker switches to reason when it has no eligible sandbox for the repo; a local worker without Docker refuses a full run instead; and a sandbox build that fails reports an error — in both of those cases, retry with --mode reason)"],
                 [<C key="f">--json</C>, "Print only the verdict as JSON"],
                 [<C key="f">--timeout N</C>, "Seconds to wait for the run (default 1200)"],
                 [<C key="f">--worker URL</C>, "Another worker (default: PROOFPATCH_WORKER, then the public worker)"],
