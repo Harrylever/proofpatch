@@ -226,7 +226,7 @@ jobs:
           import json, os, sys
           h = json.load(open("/tmp/health.json"))
           urls = [t["url"] for t in (h.get("full_sources") or [])]
-          missing = [name for name in ("vuln-express", "vuln-nest", "vuln-fastify", "vuln-hono",
+          missing = [name for name in ("vuln-express", "vuln-chain", "vuln-nest", "vuln-fastify", "vuln-hono",
                                        "vuln-go-nethttp", "vuln-go-gin", "vuln-fastapi", "vuln-flask",
                                        "vuln-next", "vuln-remix",
                                        "vuln-sveltekit", "vuln-nuxt", "vuln-django", "vuln-laravel",

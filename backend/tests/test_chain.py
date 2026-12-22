@@ -596,3 +596,14 @@ def test_summarize_reports_the_chain():
     assert s["chain"] == {"title": "Open redirect → Server-side request forgery (SSRF)",
                           "proven": True, "fixed": True, "outcome": "blocked_original_payload"}
     assert s["fixed"] is True and s["outcome"] == "blocked_original_payload"
+
+
+# prepared target -----------------------------------------------------------------------------
+def test_vuln_chain_is_a_prepared_target():
+    from proofpatch import targets
+    t = targets.match("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-chain")
+    assert t is not None and t.key == "vuln-chain" and t.label == "Chain app"
+    assert t.prebuilt() == {"image": "proofpatch/cache:vuln-chain", "workdir": "/app", "user": "node"}
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "public_prepare.sh").read_text()
+    assert "proofpatch/cache:vuln-chain targets/vuln-chain" in script
+    assert "check vuln-chain targets/vuln-chain /app node:node" in script
