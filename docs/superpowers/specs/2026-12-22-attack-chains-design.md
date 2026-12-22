@@ -9,7 +9,8 @@ with an open redirect and an SSRF is reported as "redirect (low) found, not prov
 not proven" — or proves only the redirect — and misses that together they reach an internal
 service. G6 makes the pipeline attempt and prove a two-flaw chain in the sandbox, fix one link,
 and re-fire the chain to show it is broken. The landing card "Attack chains" (currently "Not live
-yet") turns "Live today" once this passes.
+yet") turns "Live today" in a separately approved follow-up, once the target is prepared on the
+worker and a public run reproduces it.
 
 The issue's done-when: **the pipeline can attempt and prove a two-flaw chain in the sandbox.**
 
@@ -25,8 +26,8 @@ The issue's done-when: **the pipeline can attempt and prove a two-flaw chain in 
 - The chain appears in `result.json`, the Markdown report, the run page and the agent fix prompt
   as its own result: "Open redirect → SSRF, proven end to end".
 - A new deliberately vulnerable demo target `targets/vuln-chain` demonstrates it: neither flaw
-  alone reaches the canary, the chain does. It is prepared for the public worker like the other
-  demo apps, so visitors can run it.
+  alone reaches the canary, the chain does. Its prepared-target entry lands here; preparing it on
+  the worker happens in the follow-up.
 
 ## Non-goals / anti-goals
 
@@ -92,19 +93,23 @@ link is provable.
 
 ### Chain candidates and stage order
 
-- After triage, `run_exploits()` computes the sandbox language as today and collects the
-  exploitable findings for that language (`parsed`, `exploitable`, `provable`). If `all_findings`
-  (benchmark counting) or the run is not full mode, no chain stage runs.
+- After triage, `run_exploits()` computes the sandbox language as today and collects **all**
+  exploitable findings for that language (`parsed`, `exploitable`, `provable`) — the whole list,
+  not the `top`-sliced `targets` list. If `all_findings` (benchmark counting) or the run is not
+  full mode, no chain stage runs.
 - A chain candidate is a pair (one `open_redirect` finding, one `ssrf` finding) in that set. If
   no such pair exists, the chain stage is skipped silently with zero model calls. If several
   exist, try the highest-ranked pair first (triage order already sorts by exploitability and
   score); v1 attempts at most one pair.
-- The chain stage runs **before** single-finding proofs, inside the same sandbox that is already
-  up (the canary service is added because the SSRF finding is present, as today).
+- A chain outranks single findings. The chain stage runs **before** single-finding proofs,
+  inside the same sandbox that is already up; the canary service is added whenever a chain pair
+  exists (not only when the SSRF finding is inside the `top` slice), and the exploit step's
+  `trying` payload lists the chain pair first.
 - If the chain is proven, the pipeline does not try single-finding proofs and patches the chain
-  instead (the more severe result). If the chain is not proven, its attempt record is kept under
-  `exploit.chain` (`proven: false`, attempts, failure kind) and the pipeline continues with the
-  existing single-finding flow unchanged.
+  instead — the run headlines the chain even when a higher-scoring single finding exists. If the
+  chain is not proven, its attempt record is kept under `exploit.chain` (`proven: false`,
+  attempts, failure kind) and the pipeline continues with the existing single-finding flow
+  unchanged (top-`top` slice, canary as today).
 
 ### Chain proof oracle (`families.py`)
 
@@ -224,13 +229,14 @@ A new module `backend/proofpatch/chain.py`:
   "Not fixed"). The two findings' finding rows show a "proven (chain)" tag from
   `execution_status`/`proof_binding`. Reuse existing typography and card classes; no new
   component library.
-- `landing.tsx`: the "Attack chains" platform card becomes `live: true` once the demo target is
-  prepared and the chain run is saved; its body/snippet stay as written. Add the chain demo to
-  `run-form.tsx` quick targets (`Chain app` → `targets/vuln-chain`). `useRun.ts` handles the new
-  attempt stages by ignoring or logging them (they are not required for the live step state).
-- Docs: `docs/PARITY.md` G6 row → `have` with the done-when note, progress log entry; append a
-  `BUILD_LOG.md` line; close issue #59 with the evidence; if `docs.tsx` lists proof families,
-  add one sentence about chains.
+- `landing.tsx`: the "Attack chains" platform card stays "Not live yet" in this PR; the follow-up
+  flips it to `live: true` once the demo target is prepared and a public chain run is saved. Its
+  body/snippet stay as written. The chain demo entry in `run-form.tsx` quick targets also lands
+  in the follow-up. `useRun.ts` handles the new attempt stages by ignoring or logging them (they
+  are not required for the live step state).
+- Docs: `docs/PARITY.md` G6 row → `partial` with the done-when note (pipeline + local run done,
+  public run pending), progress log entry; append a `BUILD_LOG.md` line; the follow-up sets G6 to
+  `have` and closes issue #59. If `docs.tsx` lists proof families, add one sentence about chains.
 
 ### Demo target `targets/vuln-chain`
 
@@ -248,13 +254,26 @@ Express app, `node:22-slim`, same Dockerfile shape as `vuln-express` (copy `pack
 - README states it is deliberately vulnerable and what the two flaws are. Add the prepared target
   entry to `targets.py` (`key="vuln-chain"`, label "Chain app", path `targets/vuln-chain`,
   workdir `/app`, owner `node:node`) and to `scripts/public_prepare.sh` (build cache image +
-  offline check), so the public worker runs it like the other demo apps.
+  offline check), so the public worker can run it like the other demo apps.
+- **If the real mapper does not flag `targets/vuln-chain` as written, reshape the demo target
+  only.** Never widen mapper or triage detection rules for a demo; the mapper's existing
+  open-redirect and SSRF rules must stay as they are for every repo.
 
 ### Configuration, docs and tracking
 
 - No new environment variables or keys. `CLERK_*`, sandbox limits and public caps are unchanged.
-- Offline tests are the gate for merging; the live local run on `targets/vuln-chain` (prove + fix,
-  saved in `gallery/`) and the public-worker preparation are the done-when evidence.
+- **This PR stops at offline evidence + a local full run.** The merge gate is the offline test
+  suite, frontend lint/build, and a local full run on `targets/vuln-chain` through the CLI or
+  local worker that proves the chain, fixes one link and re-fires it blocked, saved under
+  `gallery/` (not committed if `gallery/` runs are local artifacts — follow existing practice for
+  gallery saves). In this PR: `docs/PARITY.md` G6 moves to `partial` (pipeline and local run
+  done; public run pending), a `BUILD_LOG.md` line is added, and the landing "Attack chains" card
+  stays "Not live yet".
+- **Follow-up after merge, approved separately by the human:** prepare `vuln-chain` on the
+  Railway worker (`public_prepare.sh` / deploy), run it publicly and save that run, flip the
+  landing "Attack chains" card to `live: true`, add the chain demo to `run-form.tsx` quick
+  targets, set `docs/PARITY.md` G6 to `have`, and close issue #59. These touch `main` / the live
+  worker, so they are not part of this branch's work.
 
 ## Verification
 
@@ -280,9 +299,10 @@ Express app, `node:22-slim`, same Dockerfile shape as `vuln-express` (copy `pack
     findings untouched.
 - Existing suites: `(cd backend && uv run pytest)` stays green (801+ tests);
   `(cd frontend && bun run lint && bun run build)` passes.
-- Live: a local full run on `targets/vuln-chain` through the worker/CLI proves the chain, fixes
-  one link, and re-fires the chain blocked; saved as a gallery run. Then `public_prepare.sh`
-  prepares the target on the worker and a public run reproduces it.
+- Live: a local full run on `targets/vuln-chain` through the CLI or local worker proves the
+  chain, fixes one link, and re-fires the chain blocked; saved as a gallery run. This is this
+  PR's done-when evidence. The follow-up (separate human approval) runs `public_prepare.sh` on
+  the worker and reproduces it publicly.
 
 ## Builder decisions
 
