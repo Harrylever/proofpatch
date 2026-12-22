@@ -8,6 +8,7 @@ import { StackIcon, stackIconLabel } from "@/components/stack-badge";
 import { cn } from "@/lib/utils";
 
 function outcome(r: RunSummary): { text: string; variant: "yes" | "no" | "secondary" } {
+  if (r.chain?.proven) return { text: r.chain.fixed ? "Chain proven and fixed" : "Chain proven", variant: r.chain.fixed ? "yes" : "no" };
   if (r.proven && r.fixed) return { text: "Proven and fixed", variant: "yes" };
   if (r.proven) return { text: r.proof === "judged" ? "Proven (judged)" : "Proven", variant: "no" };
   if (r.mode === "reason") return { text: `${r.leads} found, not yet proven`, variant: "secondary" };
@@ -155,7 +156,11 @@ function RunList({
                 </span>
                 <span className="min-w-0 text-[15px]">
                   <span className="block truncate">
-                    {r.proven ? `${r.proven.tags?.title ?? r.proven.vuln_type} on ${r.proven.route}` : r.summary ?? `${r.findings} path${r.findings === 1 ? "" : "s"} scored`}
+                    {r.proven
+                      ? `${r.proven.tags?.title ?? r.proven.vuln_type} on ${r.proven.route}`
+                      : r.chain?.proven
+                        ? r.chain.title
+                        : r.summary ?? `${r.findings} path${r.findings === 1 ? "" : "s"} scored`}
                   </span>
                   {r.benchmark && <span className="block truncate text-sm text-muted-foreground">{r.benchmark.split(";")[0]}</span>}
                 </span>
@@ -175,7 +180,11 @@ function RunList({
 function RunCard({ run: r, onOpen }: { run: RunSummary; onOpen: (runId: string) => void }) {
   const o = outcome(r);
   const app = r.stack?.apps[0];
-  const title = r.proven ? r.proven.tags?.title ?? r.proven.vuln_type : r.summary ?? `${r.findings} paths scored`;
+  const title = r.proven
+    ? r.proven.tags?.title ?? r.proven.vuln_type
+    : r.chain?.proven
+      ? r.chain.title
+      : r.summary ?? `${r.findings} paths scored`;
   // Only the stages the run recorded: judged proof is labelled as such, and "Patched" /
   // "Re-attacked" appear only when the run reports a verified fix.
   const chain = r.proven

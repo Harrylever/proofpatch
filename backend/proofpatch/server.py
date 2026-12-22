@@ -194,6 +194,9 @@ def summarize(result: dict) -> dict:
         result = migrate_result(result)
     ex = result.get("exploit") or {}
     pr, pt = ex.get("proven"), ex.get("patch") or {}
+    chain = ex.get("chain") or {}
+    if chain.get("confirmed") and not pr:
+        pt = chain.get("patch") or {}  # the chain's fix is the run's fix outcome
     proven_card = None
     if pr:
         f = next((f for f in result["findings"] if f["path"]["id"] == pr["finding_id"]), None)
@@ -212,7 +215,11 @@ def summarize(result: dict) -> dict:
             "benchmark": (result.get("benchmark") or {}).get("summary"),
             "unsupported": result.get("unsupported"), "stack": result.get("stack"),
             "suite_findings": {"total": len(sf), "by_family": by_family},
-            "suite_findings_cards": [suites.card(f) for f in sf]}
+            "suite_findings_cards": [suites.card(f) for f in sf],
+            "chain": ({"title": chain.get("title"), "proven": bool(chain.get("confirmed")),
+                       "fixed": bool((chain.get("patch") or {}).get("fixed")),
+                       "outcome": (chain.get("patch") or {}).get("outcome")}
+                      if chain else None)}
 
 
 def _guard_from_env(runs_dir: Path):

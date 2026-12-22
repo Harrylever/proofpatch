@@ -452,6 +452,14 @@ make nexus            # one prompt to model="auto", prints which model answered`
               Each is reported only when the argument is dynamic, tainted or unknown; a fixed URL, a local redirect, a
               literal template with request data or <C>JSON.parse</C> is not a finding.
             </P>
+            <P>
+              <span className="font-medium text-ink">Attack chains.</span> When a repo has both an open redirect and an
+              SSRF, proofpatch tries the chain first: one request plan uses the redirect to reach the SSRF, and the chain
+              counts as proven only when the sandbox canary service logs the request and a response shows the chain&apos;s
+              end effect. It then fixes one link and re-fires the same chain, which must no longer reach the canary while
+              both routes still work for normal use. Only the canary may be a destination; any other host is rejected
+              before the plan runs.
+            </P>
             <H3>Detected, not scanned yet</H3>
             <P>
               Koa, Hapi, AdonisJS, Sails, LoopBack, Starlette, Tornado, aiohttp, Sanic, Bottle, Pyramid and plain PHP

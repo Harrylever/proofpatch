@@ -4,6 +4,8 @@ import { useEffect, useReducer } from "react";
 import { shortStepError } from "./format";
 import {
   type Attempt,
+  type ChainEvidence,
+  type ChainHop,
   eventsUrl,
   type FindingCard,
   type ModelCall,
@@ -41,6 +43,19 @@ export interface Proof {
   judge?: string;
 }
 
+export interface ChainState {
+  id: string;
+  title: string;
+  hops: ChainHop[];
+  plan: Plan | null;
+  confirmed: boolean;
+  proof: "chain_canary" | null;
+  evidence: ChainEvidence | null;
+  explanation: string | null;
+  diff: string | null;
+  fixed: boolean | null;
+}
+
 export interface Fix {
   diff: string;
   explanation: string | null;
@@ -72,6 +87,8 @@ export interface RunState {
   primaryProof: Proof | null;
   fix: Fix | null;
   fixed: boolean | null;
+  /** An attack chain (open redirect + SSRF) proven end to end in this run, when there is one. */
+  chain: ChainState | null;
   proposed: { findingId: string; plan: Plan } | null;
   report: { markdown: string; prose: Record<string, string> | null; proseBy: string | null; agentPrompt: string | null } | null;
   finished: boolean;
@@ -98,6 +115,7 @@ const initial = (): RunState => ({
   primaryProof: null,
   fix: null,
   fixed: null,
+  chain: null,
   proposed: null,
   report: null,
   finished: false,
@@ -195,6 +213,43 @@ function reduce(s: RunState, a: Action): RunState {
           checkAfter: att.check_after,
           stillWorks: att.still_works,
           blocked: att.exploit_blocked,
+        };
+      }
+      if (att.stage === "chain") {
+        const base: ChainState = s.chain ?? {
+          id: att.chain_id,
+          title: att.title,
+          hops: att.hops,
+          plan: null,
+          confirmed: false,
+          proof: null,
+          evidence: null,
+          explanation: null,
+          diff: null,
+          fixed: null,
+        };
+        next.chain = { ...base, title: att.title, hops: att.hops, plan: att.plan ?? base.plan };
+      }
+      if (att.stage === "chain_verify" && s.chain) {
+        next.chain = att.confirmed
+          ? { ...s.chain, confirmed: true, proof: att.proof, evidence: att.evidence }
+          : s.chain;
+      }
+      if (att.stage === "chain_patch" && s.chain) {
+        next.chain = { ...s.chain, explanation: att.explanation ?? s.chain.explanation };
+      }
+      if (att.stage === "chain_reprove" && s.chain) {
+        const ok = att.exploit_blocked && att.still_works;
+        const patch = [...s.attempts]
+          .reverse()
+          .find((x) => x.stage === "chain_patch" && x.n === att.n) as
+          | Extract<Attempt, { stage: "chain_patch" }>
+          | undefined;
+        next.chain = {
+          ...s.chain,
+          explanation: patch?.explanation ?? s.chain.explanation,
+          diff: ok ? att.diff : s.chain.diff,
+          fixed: ok,
         };
       }
       if (att.stage === "plan_only" && att.plan) next.proposed = { findingId: att.finding_id, plan: att.plan };

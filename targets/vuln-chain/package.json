@@ -1,0 +1,9 @@
+{
+  "name": "vuln-chain-target",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Deliberately vulnerable demo target for proofpatch attack chains. Never deploy.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "express": "^4.21.0" }
+}

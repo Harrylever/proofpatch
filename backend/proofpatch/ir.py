@@ -121,6 +121,8 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
     proven_proof = ((exploit or {}).get("proven") or {}).get("proof")
     tried = {t.get("finding_id"): t for t in (exploit or {}).get("tried") or []}
     patch = (exploit or {}).get("patch") if isinstance(exploit, dict) else None
+    chain = (exploit or {}).get("chain") if isinstance(exploit, dict) else None
+    chain_ids = set((chain or {}).get("finding_ids") or []) if (chain or {}).get("confirmed") else set()
     for p in pdicts:
         method, route, file = p.get("method", ""), p.get("route", ""), p.get("file", "")
         sink = p.get("sink") or {}
@@ -213,11 +215,14 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
             }
             routes[route_id]["control_ids"].append(cid)
         f = by_path_id.get(p.get("id"))
-        # only a marker proof is `proven`; a judged confirmation stays inconclusive
-        is_proven = proven_id == p.get("id") and bool(f) and proven_proof == "marker"
+        # only a marker proof is `proven`; a judged confirmation stays inconclusive. A finding
+        # proven as part of a confirmed chain is `proven` too, with the chain record as its attempt;
+        # the chain patch never makes either finding fix_verified.
+        in_chain = p.get("id") in chain_ids
+        is_proven = (proven_id == p.get("id") and bool(f) and proven_proof == "marker") or in_chain
         annotated = (f or {}).get("path") or {}  # triage's copy, which _annotate_evidence updates
-        tr = tried.get(p.get("id"))
-        state = finding_state(p, tr, proven=is_proven, patch=patch if is_proven else None)
+        tr = tried.get(p.get("id")) or (chain if in_chain else None)
+        state = finding_state(p, tr, proven=is_proven, patch=patch if (is_proven and not in_chain) else None)
         candidates.append({
             "candidate_id": stable_id("finding", fp, sink_id),
             "fingerprint": fp,
@@ -235,7 +240,7 @@ def build_ir(paths, *, source_label: str = "", files: int = 0, truncated: bool =
             "execution_status": annotated.get("execution_status") or p.get("execution_status") or "not_attempted",
             "fix_status": annotated.get("fix_status") or p.get("fix_status") or "not_attempted",
             "proof": ((tr or {}).get("proof") if (tr or {}).get("confirmed") else None),
-            "verification": verification_summary(patch if is_proven else None),
+            "verification": verification_summary(patch if (is_proven and not in_chain) else None),
             "adapter": adapter,
             "location": {"file": sink_file, "line": sink.get("line")},
         })
