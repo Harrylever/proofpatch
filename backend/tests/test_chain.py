@@ -713,3 +713,46 @@ def test_run_exploits_continues_single_proofs_after_a_chain_model_error(tmp_path
     assert calls["prove"] == ["RED"]
     assert out["proven"]["finding_id"] == "RED"
     assert out["chain"]["failure_kind"] == "model"
+
+
+# CodeRabbit review fixes ----------------------------------------------------------------------
+def test_check_chain_plan_rejects_userinfo_hosts():
+    for extra in ("http://target&@evil.example/x", "http://target@evil.example/x",
+                  "//target&@evil.example/x", "\\\\target&@evil.example/x"):
+        url = CANARY + "&next=" + extra
+        steps = [{"method": "GET", "path": f"/preview?url={quote('/go?url=' + url, safe='')}",
+                  "headers": {}, "body": None, "form": False}]
+        problem = check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+        assert "another destination" in problem, extra
+
+
+def test_check_chain_plan_nested_redirect_must_be_in_the_path_not_a_header():
+    steps = [{"method": "GET", "path": f"/preview?url={CANARY}",
+              "headers": {"x-note": f"/go?url={CANARY}"}, "body": None, "form": False}]
+    problem = check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+    assert "/preview" in problem and "directly" in problem
+
+
+def test_annotate_evidence_marks_a_strong_candidate_chain_finding_proven_in_result_and_ir():
+    from proofpatch.ir import build_ir
+
+    strong = path("open_redirect", "/go", pid="RED")
+    strong.update({"discovery_confidence": "high", "flow_confidence": "high", "sink_confidence": "high"})
+    strong["sink"].update({"tainted": True, "taint_certainty": "tainted"})
+    red = {"vuln_type": "open_redirect", "exploitable": True, "parsed": True, "score": 8, "reason": "tainted",
+           "path": strong}
+    assert pipeline.finding_state(strong, None) == "strong_candidate"  # the early-return path
+    ssrf = triaged("ssrf", "/preview", pid="SSRF")
+    chain = chain_record(red, ssrf)
+    chain.update(confirmed=True, proven=True, proof="chain_canary")
+    exploit = {"chain": chain, "proven": None, "tried": []}
+    result = {"findings": [red, ssrf]}
+    pipeline._annotate_evidence(result, exploit)
+    assert strong["evidence_state"] == "proven" and strong["execution_status"] == "proven"
+    ir = build_ir([strong, ssrf["path"]], source_label="t", files=2, truncated=False, stack=None,
+                  findings=result["findings"], exploit=exploit, metrics=None)
+    cand = next(c for c in ir["finding_candidates"] if c["route_id"] == next(
+        r["route_id"] for r in ir["routes"] if r["path"] == "/go"))
+    assert cand["evidence_state"] == "proven"
+    assert cand["execution_status"] == "proven" and cand["fix_status"] == "not_attempted"
+    assert cand["verification"]["root_cause_verified"] is False

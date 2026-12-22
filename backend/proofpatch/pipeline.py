@@ -151,7 +151,8 @@ def _annotate_evidence(result: dict, exploit_out: dict) -> None:
             p["proof_binding"] = "chain"
             p["chain"] = chain.get("id")
             p.setdefault("fix_status", "not_attempted")
-            p["evidence_state"] = finding_state(p, tr, proven=True, patch=None)
+            # the chain record is the attempt: with tr=None a strong candidate would stay strong_candidate
+            p["evidence_state"] = finding_state(p, chain, proven=True, patch=None)
             f["evidence_state"] = p["evidence_state"]
             continue
         marker_proven = fid == proven_id and proven_proof == "marker"

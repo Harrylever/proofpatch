@@ -173,19 +173,26 @@ def _decoded_forms(text: str) -> list[str]:
     return list(dict.fromkeys([text, once, unquote_plus(text), unquote(once), unquote_plus(once)]))
 
 
-def _host_of(raw: str) -> str:
-    return raw.split("@")[-1].split(":")[0].strip("[]").lower()
+def _authority_ok(authority: str, allowed: set[str]) -> bool:
+    """A URL authority (everything before the path/query) is allowed only when it has no userinfo
+    (`@`) and its host is in `allowed`: `target&@evil.example` is read by URL parsers as host
+    `evil.example`, so any `@` fails the allowlist."""
+    if "@" in authority:
+        return False
+    host = authority.split(":")[0].strip("[]").lower()
+    return host in allowed
 
 
 def other_destination(text: str, allowed: set[str]) -> str | None:
-    """The first URL-like destination in `text` whose host is not in `allowed`. Covers absolute
+    """The first URL-like destination in `text` whose authority is not allowed. Covers absolute
     URLs with any number of slashes or backslashes after the scheme (`http://`, `http:/`,
-    `http:\\`), and scheme-relative `//host` or `\\\\host` values."""
-    for m in re.finditer(r"(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+([^/\s\\\"'?#&]+)", text):
-        if _host_of(m.group(1)) not in allowed:
+    `http:\\`), and scheme-relative `//authority` or `\\\\authority` values; the whole authority
+    (userinfo included) is checked."""
+    for m in re.finditer(r"(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+([^/\s\\\"'?#]+)", text):
+        if not _authority_ok(m.group(1), allowed):
             return m.group(0)
-    for m in re.finditer(r"(?<![\w:/.\\])(?:/|\\){2}([A-Za-z0-9][A-Za-z0-9.\-]*(?::\d+)?)", text):
-        if _host_of(m.group(1)) not in allowed:
+    for m in re.finditer(r"(?<![\w:/.\\])(?:/|\\){2}([^/\s\\\"'?#]+)", text):
+        if not _authority_ok(m.group(1), allowed):
             return m.group(0)
     return None
 
@@ -224,10 +231,12 @@ def check_chain_plan(steps: list[dict], redirect_finding: dict, ssrf_finding: di
     nested_ok = False
     for s in steps:
         forms_s = _decoded_forms(json.dumps(s, ensure_ascii=False))
+        forms_path = _decoded_forms(str(s.get("path", "")))
         decoded_path = unquote_plus(unquote(str(s.get("path", ""))))
         path_only = decoded_path.split("?", 1)[0]
         on_ssrf = bool(ssrf_rx.search(path_only))
-        nested = bool(nested_rx and any(nested_rx.search(t) for t in forms_s))
+        # the nested redirect must be in the request path itself, never a header or body decoy
+        nested = bool(nested_rx and any(nested_rx.search(t) for t in forms_path))
         has_canary = any(v in t or any(f in t for f in forms) for t in forms_s)
         if on_ssrf and has_canary and not nested:
             return (f"the plan sends the canary URL to the SSRF route {ssrf_route} directly; it must be "
