@@ -37,6 +37,7 @@ docker build -q -t proofpatch/cache:vuln-sveltekit targets/vuln-sveltekit >/dev/
 docker build -q -t proofpatch/cache:vuln-nuxt targets/vuln-nuxt >/dev/null
 docker build -q -t proofpatch/cache:vuln-django targets/vuln-django >/dev/null
 docker build -q -t proofpatch/cache:vuln-laravel targets/vuln-laravel >/dev/null
+docker build -q -t proofpatch/cache:vuln-chain targets/vuln-chain >/dev/null
 
 check() {  # key, source dir, work dir, owner: build exactly like the public worker does
   local df; df=$(mktemp)
@@ -62,5 +63,6 @@ check vuln-sveltekit targets/vuln-sveltekit /app node:node
 check vuln-nuxt targets/vuln-nuxt /app node:node
 check vuln-django targets/vuln-django /app 65534:65534
 check vuln-laravel targets/vuln-laravel /app 65534:65534
+check vuln-chain targets/vuln-chain /app node:node
 
 echo "Ready."
