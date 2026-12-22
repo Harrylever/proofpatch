@@ -817,3 +817,13 @@ def test_check_chain_plan_rejects_a_quoted_userinfo_authority():
     steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
               "body": None, "form": False}]
     assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+
+
+# fifth CodeRabbit round -----------------------------------------------------------------------
+def test_check_chain_plan_rejects_userinfo_separated_from_a_quote():
+    from proofpatch.families import other_destination
+    assert other_destination("http://canary'x@evil.example/", {"canary", "target"})
+    inner = f"/go?url={CANARY}&next=http://canary'x@evil.example/"
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {},
+              "body": None, "form": False}]
+    assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)

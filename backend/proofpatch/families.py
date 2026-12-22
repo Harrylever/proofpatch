@@ -198,9 +198,9 @@ def other_destination(text: str, allowed: set[str]) -> str | None:
     for m in re.finditer(r"(?<![\w/.\\])(?:/|\\){2}([^/\s\\\"'?#]+)", text):
         if not _authority_ok(m.group(1), allowed):
             return m.group(0)
-    # an authority the loops above cannot read whole (a quote inside it, e.g.
-    # `http://target'@evil.example/`) still hides a userinfo: reject it
-    m = re.search(r"(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+[^/\s\\\"'?#]*['\"]?@", text)
+    # an authority the loops above cannot read whole (quotes inside it, e.g. `http://canary'x@evil.example/`)
+    # still hides a userinfo: reject it, allowing quotes anywhere in the authority run
+    m = re.search(r"(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+[^/\s\\?#]*@", text)
     if m:
         return m.group(0)
     return None
