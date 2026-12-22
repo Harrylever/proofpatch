@@ -1755,6 +1755,19 @@ def _js_key(key: Node | None) -> str | None:
     return _string_value(key) if key.type in {"string", "template_string"} else _text(key)
 
 
+def _is_defined(n: "Node | str | None") -> bool:
+    """A literal that is never undefined, so a destructuring default does not apply to it."""
+    return n is not None and not isinstance(n, str) and _unwrap_js(n).type in {
+        "string", "template_string", "number", "true", "false", "null", "regex", "object", "array",
+        *JS_CALLBACK_TYPES}
+
+
+def _is_plain_object(n: Node | None) -> bool:
+    """An object literal that holds only what it spells out (no spread)."""
+    n = _unwrap_js(n) if n is not None else None
+    return n is not None and n.type == "object" and not any(c.type == "spread_element" for c in n.named_children)
+
+
 def _js_elements(n: Node) -> list[tuple[int, Node]]:
     """(index, element) of an array literal or a pattern; holes (`[, x]`) count."""
     out, i = [], 0
@@ -1826,9 +1839,10 @@ class _JsAnalyzer:
         self.call_sites: dict[int, list[tuple[str | None, Val]]] = {}
         self.call_fields: dict[int, dict[int, dict[str, Val]]] = {}
         self.object_fields: dict[int, dict[str, Val]] = {}
-        self.pair_vals: dict[int, Val] = {}  # object literal pair node id -> its value
-        # spread / shorthand node id -> the state when it was evaluated: both copy at that moment
-        self.literal_states: dict[int, ProgramState] = {}
+        self.pair_vals: dict[int, Val] = {}  # object literal pair / shorthand node id -> its value
+        # spread node id -> what its operand's names held when it was evaluated: it copies at that moment
+        self.spread_states: dict[int, ProgramState] = {}
+        self.local_objects: set[tuple] = set()  # symbols that only ever held their own object literal
         self.return_val: Val = SAFE
         self.state = ProgramState()
         self.sinks: list[Sink] = []
@@ -1904,6 +1918,7 @@ class _JsAnalyzer:
         itself. Fields are overwritten rather than dropped, so a join with an untouched branch
         stays conservative."""
         before = before or self.state
+        self.local_objects.discard(sym)
         fields: dict[str, Val] = {}
         for prop in [k[1] for k in self.state.fields if k[0] == sym]:
             vals = [val if n is None or isinstance(n, str) or scope is None else self._field_of(n, prop, val, scope, before)
@@ -1914,6 +1929,15 @@ class _JsAnalyzer:
         self.state.set(sym, val, name)
         for prop, v in fields.items():
             self.state.set_field(sym, prop, v)
+
+    def _state_of_names(self, n: Node, scope: _JsScope) -> ProgramState:
+        """The part of the current state that describes the names used in `n`."""
+        syms = {scope.resolve(_text(c)) for c in _walk(n)
+                if c.type in {"identifier", "shorthand_property_identifier"}} - {None}
+        out = ProgramState({s: self.state.values[s] for s in syms if s in self.state.values})
+        if syms:
+            out.fields = {k: v for k, v in self.state.fields.items() if k[0] in syms}
+        return out
 
     def _field_of(self, n: Node, prop: str, val: Val, scope: _JsScope, st: ProgramState) -> Val:
         """The value of property `prop` on the object that the already evaluated expression `n`
@@ -1930,7 +1954,6 @@ class _JsAnalyzer:
         if t == "object":
             out = SAFE
             for c in n.named_children:  # a later property wins over an earlier one
-                at = self.literal_states.get(c.id, st)  # a copy: later writes do not reach it
                 if c.type == "pair":
                     key = _js_key(c.child_by_field_name("key"))
                     if key == prop:
@@ -1938,9 +1961,9 @@ class _JsAnalyzer:
                     elif key is None:  # a computed key may be this property
                         out = join(out, self.pair_vals.get(c.id, val))
                 elif c.type == "shorthand_property_identifier" and _text(c) == prop:
-                    sym = scope.resolve(prop)
-                    out = at.get(sym) if sym is not None else SAFE
+                    out = self.pair_vals.get(c.id, val)
                 elif c.type == "spread_element" and c.named_children:
+                    at = self.spread_states.get(c.id, st)  # a copy: later writes do not reach it
                     out = join(out, self._field_of(c.named_children[0], prop, val, scope, at))
             return out
         if t == "binary_expression" and _text(n.child_by_field_name("operator")) in {"||", "??", "&&"}:
@@ -2024,18 +2047,23 @@ class _JsAnalyzer:
             return v
         if t == "pair_pattern":
             key, value = pat.child_by_field_name("key"), pat.child_by_field_name("value")
-            fname = _js_key(key) or ""
-            fv = self.state.get_field(rhs_sym, fname) if rhs_sym is not None else None
+            fname = _js_key(key)
+            fv = self.state.get_field(rhs_sym, fname) if rhs_sym is not None and fname is not None else None
             if fv is None:
                 fv = val
+            if fname is None and rhs_sym is not None:  # a run-time key may read any tracked field
+                fv = join(fv, next((v for k, v in self.state.fields.items() if k[0] == rhs_sym and v.tainted), None))
             return self._bind(value, fv, scope, line, "destructuring", rhs=rhs, before=before)
         if t in JS_DEFAULT_PATTERNS:
             left, right = pat.child_by_field_name("left"), pat.child_by_field_name("right")
             if t == "object_assignment_pattern" and left is not None and rhs_sym is not None:
                 fv = self.state.get_field(rhs_sym, _text(left))
                 val = fv if fv is not None else val
-            if right is not None:  # either the selected value or the default is bound
+            if right is not None and not (rhs and all(_is_defined(n) for n in rhs)):
+                # either the selected value or the default is bound, and only then is the default run
+                skipped = self.state.copy()
                 val = join(val, self.eval(right, scope))
+                self.state = self.state.join_with(skipped)
                 rhs = (*(rhs or (None,)), right)
             return self._bind(left, val, scope, line, kind, rhs=rhs, before=before)
         if t == "rest_pattern":
@@ -2051,7 +2079,8 @@ class _JsAnalyzer:
                     _js_key(c.child_by_field_name("key")) if c.type == "pair_pattern" else
                     _text(c.child_by_field_name("left") if c.type in JS_DEFAULT_PATTERNS else c))
                 sel, cval, csym = self._selected(rhs, key), val, field_sym
-                src = next((s for s in sel if isinstance(s, str) and _input_prefix(s)), None)
+                src = next((s for s in sel if isinstance(s, str) and _input_prefix(s)
+                            and scope.resolve(s.split(".")[0]) not in self.local_objects), None)
                 if src and not val.tainted:  # `const { body } = req` reads req.body
                     self.sources_seen.append((src, line))
                     cval, csym = source_val(src, self.file, line), None
@@ -2394,10 +2423,14 @@ class _JsAnalyzer:
         is_var = n.parent is not None and n.parent.type == "variable_declaration"
         target = scope.function_scope() if is_var else scope
         if name.type == "identifier":
+            known = target.resolve(_text(name))
+            local = not is_var and (known is None or known in self.local_objects) and _is_plain_object(value)
             sym = self._declare_in(_text(name), target)
             v = assign_step(val, _text(name), self.file, _line(n), "assignment")
             if value is not None:
                 self._replace(sym, v, _text(name), (value,), scope)
+                if local:
+                    self.local_objects.add(sym)
             else:
                 self.state.set(sym, v, _text(name))
             if value is not None and value.type in JS_CALLBACK_TYPES:
@@ -2425,7 +2458,7 @@ class _JsAnalyzer:
             return Val(unknown=True)
         self.nodes += 1
         t = n.type
-        if t == "identifier":
+        if t in {"identifier", "shorthand_property_identifier"}:
             sym = scope.resolve(_text(n))
             v = self.state.get(sym) if sym is not None else SAFE
             self.arg_vals[n.id] = v
@@ -2491,6 +2524,7 @@ class _JsAnalyzer:
                     if t == "assignment_expression":
                         self._replace(sym, v, name, (right,), scope)
                     else:  # `x ||= {}` / `x += y` keep the object they started from
+                        self.local_objects.discard(sym)
                         self.state.set(sym, v, name)
                     return v
                 if left.type == "member_expression":
@@ -2543,13 +2577,20 @@ class _JsAnalyzer:
                     if key is not None and _string_value(key) == "$where" and value is not None:
                         self._record_where(c, v)
                 elif c.type == "spread_element":
-                    vals.append(self.eval(c.named_children[0] if c.named_children else None, scope))
-                    self.literal_states[c.id] = self.state.copy()
+                    v = self.eval(c.named_children[0] if c.named_children else None, scope)
+                    vals.append(v)
+                    self.spread_states[c.id] = self._state_of_names(c, scope)
+                    if c.named_children:  # it may override the properties before it
+                        members = {k: join(m, self._field_of(c.named_children[0], k, v, scope, self.state))
+                                   for k, m in members.items()}
                 elif c.type == "method_definition":
                     continue
                 else:
-                    vals.append(self.eval(c, scope))
-                    self.literal_states[c.id] = self.state.copy()
+                    v = self.eval(c, scope)
+                    self.pair_vals[c.id] = v
+                    vals.append(v)
+                    if c.type == "shorthand_property_identifier":
+                        members[_text(c)] = v
             if members:
                 self.object_fields[n.id] = members
             return combine(vals, self.file, _line(n))

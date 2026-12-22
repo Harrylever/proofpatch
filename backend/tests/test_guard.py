@@ -1153,7 +1153,8 @@ def test_a_pr_that_changes_the_go_main_package_is_inconclusive(tmp_path):
 
 
 def test_an_unrelated_go_main_does_not_move_a_dockerfile_entry(tmp_path):
-    from proofpatch.guard import _go_entry, _go_entry_moved
+    from proofpatch.gobuild import go_packages
+    from proofpatch.guard import _go_entry_moved
     df = ("FROM golang:1.22\nCOPY . .\n# go build ./cmd/old\n"
           "RUN go mod download && CGO_ENABLED=0 go build -ldflags=-s \\\n  -o /app/web ./cmd/web\nCMD [\"/app/web\"]\n")
     base = {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN, "Dockerfile": df}
@@ -1161,7 +1162,7 @@ def test_an_unrelated_go_main_does_not_move_a_dockerfile_entry(tmp_path):
     _write_tree(tmp_path / "b", base | {"cmd/admin/main.go": GO_MAIN})
     _write_tree(tmp_path / "c", base | {"Dockerfile": df.replace("./cmd/web", "./cmd/admin"),
                                         "cmd/admin/main.go": GO_MAIN})
-    assert _go_entry(tmp_path / "a") == ("cmd/web",)
+    assert go_packages(tmp_path / "a") == ("cmd/web",)
     assert not _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "b")
     assert _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "c")
 
@@ -1173,3 +1174,66 @@ def test_the_replay_stack_is_part_of_the_cache_generation():
     assert legacy == Store.plan_hash(plan | {"lang": ""}, [])  # stored generations stay valid
     js, go = Store.plan_hash(plan | {"lang": "js"}, []), Store.plan_hash(plan | {"lang": "go"}, [])
     assert len({legacy, js, go}) == 3 and js == Store.plan_hash(plan | {"lang": "js"}, [])
+
+
+@pytest.mark.parametrize("dockerfile, want", [
+    ("FROM golang\nWORKDIR /app\nCOPY . .\nRUN cd cmd/web && go build -o /app/server .", ("cmd/web",)),
+    ("FROM golang\nWORKDIR /app\nCOPY . .\nWORKDIR cmd/web\nRUN go build -o /server", ("cmd/web",)),
+    ("FROM golang\nWORKDIR /app\nCOPY . .\nRUN (cd cmd/admin && go vet .) && go build ./cmd/web", ("cmd/web",)),
+    ("FROM golang\nWORKDIR /app\nCOPY cmd/web .\nRUN go build -C /app -o /server .", ("cmd/web",)),
+    ("FROM golang\nCOPY *.go go.mod ./\nRUN go build -o /server main.go", ("main.go",)),
+    ("FROM golang AS src\nWORKDIR /app\nCOPY . .\nFROM src AS b\nRUN go build ./cmd/web\n"
+     "FROM alpine\nCOPY --from=b /app/web /web", ("cmd/web",)),
+    # values of other flags are not packages
+    ("FROM golang\nCOPY . .\nRUN go build -modfile ./old.mod -overlay ./o.json -ldflags '-s -w -X a=./b' "
+     "-o ./bin/x ./cmd/web > ./build.log", ("cmd/web",)),
+    ("FROM golang\nCOPY . .\nRUN go install example.com/tool@v1 && GOOS=$(go env GOOS) go build ./cmd/web", ("cmd/web",)),
+    ("FROM golang\nCOPY . .\nCMD [\"go\", \"run\", \"./cmd/web\", \"./config.yml\"]", ("cmd/web",)),
+    ("FROM golang\nCOPY . .\nRUN [\"sh\", \"-c\", \"cd cmd/web && go build .\"]", ("cmd/web",)),
+])
+def test_go_packages_are_resolved_to_repository_paths(tmp_path, dockerfile, want):
+    from proofpatch.gobuild import go_packages
+    _write_tree(tmp_path / "a", {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN, "Dockerfile": dockerfile + "\n"})
+    assert go_packages(tmp_path / "a") == want
+
+
+@pytest.mark.parametrize("step", [
+    "ARG SVC=web\nRUN go build ./cmd/$SVC",
+    "ARG SVC=web\nRUN cd cmd/$SVC && go build .",
+    "RUN sh -c 'cd cmd/web && go build .'",
+    "RUN if true; then cd cmd/web; fi; go build .",
+    "RUN go build -o $(pwd)/web ./cmd/web",
+    "RUN cd /elsewhere && go build .",
+    "RUN make web",
+    "RUN echo 'unbalanced && go build ./cmd/web",
+])
+def test_an_unresolved_go_build_is_the_same_only_while_the_dockerfile_is(tmp_path, step):
+    from proofpatch.guard import _go_entry_moved
+    df = f"FROM golang\nWORKDIR /app\nCOPY . .\n{step}\n"
+    base = {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN, "Dockerfile": df}
+    _write_tree(tmp_path / "a", base)
+    _write_tree(tmp_path / "b", base | {"cmd/admin/main.go": GO_MAIN, "Dockerfile": "# a comment\n" + df})
+    _write_tree(tmp_path / "c", base | {"Dockerfile": df.replace("web", "admin").replace("/elsewhere", "/other")})
+    assert not _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "b")
+    assert _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "c")
+
+
+@pytest.mark.parametrize("before, after, moved", [
+    ("cd cmd/web && go build .", "cd cmd/admin && go build .", True),
+    ("go build -modfile ./old.mod ./cmd/web", "go build -modfile ./new.mod ./cmd/web", False),
+    ("cd cmd/web && go build .", "go build ./cmd/web", False),
+])
+def test_a_go_entry_moves_with_its_directory_not_its_flags(tmp_path, before, after, moved):
+    from proofpatch.guard import _go_entry_moved
+    for side, cmd in (("a", before), ("b", after)):
+        _write_tree(tmp_path / side, {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN, "cmd/admin/main.go": GO_MAIN,
+                                      "Dockerfile": f"FROM golang\nCOPY . .\nRUN {cmd}\n"})
+    assert _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "b") is moved
+
+
+@pytest.mark.parametrize("step", ["RUN go build //x", "CMD [1, 2]\nRUN go build .", "COPY\nRUN go build .", "FROM",
+                                  "COPY [\nRUN go build .", "WORKDIR //a\nRUN go build .", "RUN --mount=x"])
+def test_a_malformed_dockerfile_is_unresolved(tmp_path, step):
+    from proofpatch.gobuild import go_packages
+    _write_tree(tmp_path / "a", {"go.mod": "module x\n", "Dockerfile": f"FROM golang\nCOPY . /src\n{step}\n"})
+    assert go_packages(tmp_path / "a")[0] == "unresolved"

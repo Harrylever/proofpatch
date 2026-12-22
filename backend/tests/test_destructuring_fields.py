@@ -107,6 +107,10 @@ def test_a_default_value_over_a_safe_field_stays_safe():
     ("run(req.body)", True),
     ("run({ cmd: req.body.cmd })", True),
     ("run({ cmd: 'safe', other: req.body.cmd })", False),
+    ("const cmd = req.body.cmd; run({ cmd })", True),
+    ("const cmd = 'safe', other = req.body.cmd; run({ cmd, other })", False),
+    ("run({ cmd: 'safe', ...req.body })", True),  # a spread overrides what comes before it
+    ("run({ ...req.body, cmd: 'safe' })", False),
 ])
 def test_a_helper_parameter_with_a_default_follows_its_own_field(call, want):
     src = ("const express = require('express');\n"
@@ -167,3 +171,56 @@ def test_a_helper_that_destructures_the_request_is_followed():
 ])
 def test_other_destructured_objects_are_not_request_input(handler):
     assert not any(p.sink.tainted for p in _shell_of(f"app.post('/run', {handler});\n"))
+
+
+@pytest.mark.parametrize("body", [
+    # a shorthand property holds the variable's value
+    "const cmd = req.body.cmd; const o = { cmd }; execSync(o.cmd);",
+    "const cmd = req.body.cmd; const run = (o) => execSync(o.cmd); run({ cmd });",
+    "let cmd = req.body.cmd; let input = {}; input.cmd = 'safe'; "
+    "input = { cmd, after: (cmd = 'safe') }; execSync(input.cmd);",
+    # a default that may not run does not clear what it assigns
+    "let command = req.body.cmd; const { value: v = (command = 'safe') } = req.body; execSync(command);",
+    "let command = 'safe'; const { value: v = (command = req.body.cmd) } = config; execSync(command);",
+    # a key only known at run time may read any field
+    "const o = {}; o.cmd = req.body.cmd; const { [req.query.k]: c } = o; execSync(c);",
+])
+def test_literals_defaults_and_unknown_keys_keep_request_taint(body):
+    assert _tainted(body)
+
+
+@pytest.mark.parametrize("body", [
+    "const { cmd = req.body.cmd } = { cmd: 'safe' }; execSync(cmd);",  # this default never runs
+    "const o = req.body; o[''] = 'x'; const { ['cmd']: c } = { cmd: 'safe' }; execSync(c);",
+])
+def test_literals_and_defaults_that_are_safe_stay_safe(body):
+    assert not _tainted(body)
+
+
+@pytest.mark.parametrize("key, want", [("[key]", True), ("['']", False)])
+def test_an_unknown_key_is_not_the_empty_key(key, want):
+    shell = _shell_of("app.post('/run', (req, res) => run({ '': 'safe', cmd: req.body.cmd }, 'cmd'));\n",
+                      head=f"function run(input, key) {{ const {{ {key}: cmd }} = input; execSync(cmd); }}\n")
+    assert [p.sink.tainted for p in shell] == [want]
+
+
+@pytest.mark.parametrize("setup, want", [
+    ("const req = { body: { cmd: 'safe' } };", False),
+    ("const req = { body: r.payload, ...r };", True),  # may hold the real request
+    ("let req = { body: {} }; req = r;", True),
+    ("let req = { body: {} }; if (r.ok) { req = r; }", True),
+    ("const req = r;", True),
+])
+def test_a_local_object_named_req_is_not_the_request(setup, want):
+    shell = _shell_of("app.post('/run', (r, res) => { " + setup + " const { body } = req; execSync(body.cmd); });\n")
+    assert any(p.sink.tainted for p in shell) is want
+
+
+def test_spreads_keep_only_the_state_they_read(monkeypatch):
+    from proofpatch import mapper
+    kept = []
+    init = mapper._JsAnalyzer.__init__
+    monkeypatch.setattr(mapper._JsAnalyzer, "__init__", lambda self, *a, **k: (init(self, *a, **k), kept.append(self))[0])
+    body = "".join(f"const v{i} = {{ ...req.body }}; const w{i} = {{ v{i} }};" for i in range(200))
+    assert _tainted(body + " execSync(w199.v199);")
+    assert sum(len(s.values) + len(s.fields) for a in kept for s in a.spread_states.values()) <= 200 * len(kept)
