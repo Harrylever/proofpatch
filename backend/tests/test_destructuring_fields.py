@@ -263,6 +263,9 @@ def test_a_spread_replaces_only_what_it_always_supplies(arg, want):
                     + "; execSync(input.cmd);") is want
 
 
-def test_a_spread_does_not_copy_a_prototype():
-    assert _tainted("let input = {}; input.__proto__ = req.body; "
-                    "input = { ['__proto__']: req.body, ...{ __proto__: null } }; execSync(input.__proto__.cmd);")
+@pytest.mark.parametrize("spread, want", [
+    ("{ __proto__: null }", True), ("{ '__proto__': null }", True), ("{ ['__proto__']: { cmd: 'safe' } }", False)])
+def test_a_spread_copies_a_proto_property_but_not_a_prototype(spread, want):
+    body = ("let input = {}; input.__proto__ = req.body; "
+            "input = { ['__proto__']: req.body, ..." + spread + " }; execSync(input.__proto__.cmd);")
+    assert _tainted(body) is want

@@ -2002,9 +2002,13 @@ class _JsAnalyzer:
 
     def _supplies(self, n: Node, prop: str) -> bool:
         """True when spreading `n` always sets `prop`: a literal that spells it out. `__proto__: x`
-        sets the literal's prototype, which a spread does not copy."""
-        return prop != "__proto__" and all(s is not None and not isinstance(s, str) for s in self._selected((_unwrap_js(n),), prop)) \
-            and _unwrap_js(n).type == "object"
+        sets the literal's prototype, which a spread does not copy; `['__proto__']: x` is a property."""
+        n = _unwrap_js(n)
+        if n.type != "object" or prop == "__proto__" and any(
+                c.type == "pair" and c.child_by_field_name("key").type != "computed_property_name"
+                and _js_key(c.child_by_field_name("key")) == prop for c in n.named_children):
+            return False
+        return all(s is not None and not isinstance(s, str) for s in self._selected((n,), prop))
 
     def _selected(self, rhs: tuple, key: str | int | None) -> tuple:
         """The expressions a destructuring pattern may read at `key` (an index of an array, a property
