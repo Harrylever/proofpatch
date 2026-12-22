@@ -1,0 +1,100 @@
+"""Clerk session verification and connected GitHub identity lookup, entirely offline."""
+import time
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from proofpatch.clerk_auth import AuthError, ClerkAuth, from_env
+
+ISSUER = "https://clerk.example.test"
+ORIGIN = "http://localhost:3000"
+
+
+@pytest.fixture(scope="module")
+def key():
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption()).decode()
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key(), as_dict=True)
+    jwk.update(kid="test-key", alg="RS256", use="sig")
+    return pem, {"keys": [jwk]}
+
+
+def session(key, **changes):
+    pem, _ = key
+    claims = {"iss": ISSUER, "azp": ORIGIN, "sub": "user_123", "exp": int(time.time()) + 300}
+    claims.update(changes)
+    return jwt.encode(claims, pem, algorithm="RS256", headers={"kid": "test-key"})
+
+
+def auth(key, handler=None):
+    _, jwks = key
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/jwks.json":
+            return httpx.Response(200, json=jwks)
+        return handler(request) if handler else httpx.Response(404)
+
+    return ClerkAuth(ISSUER, "sk_test_secret", [ORIGIN], transport=httpx.MockTransport(route))
+
+
+def test_session_verification_accepts_valid_token_and_returns_subject(key):
+    assert auth(key).verify_session(session(key)) == "user_123"
+
+
+def test_session_verification_rejects_wrong_issuer_azp_expiry_and_kid(key):
+    verifier = auth(key)
+    for token in (session(key, iss="https://attacker.test"),
+                  session(key, azp="https://attacker.test"),
+                  session(key, exp=int(time.time()) - 300),
+                  jwt.encode({"iss": ISSUER, "azp": ORIGIN, "sub": "user_123",
+                              "exp": int(time.time()) + 300}, key[0], algorithm="RS256",
+                             headers={"kid": "unknown"}),
+                  jwt.encode({"iss": ISSUER, "azp": ORIGIN,
+                              "exp": int(time.time()) + 300}, key[0], algorithm="RS256",
+                             headers={"kid": "test-key"})):
+        with pytest.raises(AuthError):
+            verifier.verify_session(token)
+
+
+def test_jwks_is_cached_and_config_is_required(key, monkeypatch):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json=key[1])
+
+    verifier = ClerkAuth(ISSUER, "sk_test_secret", [ORIGIN], transport=httpx.MockTransport(handler))
+    verifier.verify_session(session(key))
+    verifier.verify_session(session(key))
+    assert calls == ["/.well-known/jwks.json"]
+    monkeypatch.delenv("CLERK_ISSUER", raising=False)
+    monkeypatch.delenv("CLERK_SECRET_KEY", raising=False)
+    assert from_env([ORIGIN]) is None
+    monkeypatch.setenv("CLERK_ISSUER", ISSUER + "/")
+    monkeypatch.setenv("CLERK_SECRET_KEY", "sk_test_secret")
+    configured = from_env([ORIGIN])
+    assert configured is not None and configured.issuer == ISSUER
+
+
+def test_github_login_reads_only_the_connected_github_username(key):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/users/user_123/external_accounts"
+        assert request.headers["authorization"] == "Bearer sk_test_secret"
+        return httpx.Response(200, json=[
+            {"provider": "oauth_google", "username": "not-github"},
+            {"provider": "oauth_github", "username": "octocat"},
+        ])
+
+    assert auth(key, handler).github_login("user_123") == "octocat"
+
+
+def test_github_login_returns_none_for_email_only_or_clerk_failure(key):
+    def email_only(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[{"provider": "email", "username": "someone"}])
+
+    assert auth(key, email_only).github_login("user_123") is None
+    assert auth(key, lambda _r: httpx.Response(403, text="private failure")).github_login("user_123") is None
