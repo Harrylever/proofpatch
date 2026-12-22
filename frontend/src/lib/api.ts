@@ -140,6 +140,8 @@ export interface Health {
   full_sources: { label: string; url: string }[] | null;
   /** Public worker only: any other public repo is proven on a throwaway sandbox, destroyed after the run. */
   remote_sandbox?: boolean;
+  /** The worker can verify Clerk sessions and open PRs through the GitHub App. */
+  pull_requests?: boolean;
   busy: string | null;
 }
 
@@ -182,6 +184,26 @@ export async function getGuardStatus(repo: string): Promise<GuardStatus> {
 
 export async function getHealth(): Promise<Health> {
   return json(await fetch(`${WORKER_URL}/health`, { cache: "no-store" }));
+}
+
+export interface PullRequestResult {
+  url: string;
+  number: number;
+  branch: string;
+  base: string;
+}
+
+export async function openPullRequest(
+  runId: string,
+  token: string,
+  input: { title?: string; base?: string },
+): Promise<PullRequestResult> {
+  const res = await fetch(`${WORKER_URL}/runs/${encodeURIComponent(runId)}/pull-request`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+  });
+  return json<PullRequestResult>(res);
 }
 
 export async function startRun(input: { source: string } | { code: string }, mode: Mode) {

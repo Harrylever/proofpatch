@@ -11,6 +11,7 @@ import { Mark } from "@/components/logo";
 import { Reveal } from "@/components/motion/reveal";
 import { PathFunnel } from "@/components/path-funnel";
 import { GuardCard } from "@/components/guard-card";
+import { OpenPullRequest } from "@/components/open-pull-request";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
@@ -516,6 +517,17 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
                   <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} />
+                  {runId && run.proof?.proof === "marker" && run.fixed === true && !!run.fix?.diff.trim() && (
+                    <OpenPullRequest
+                      key={runId}
+                      runId={runId}
+                      source={run.source ?? ""}
+                      defaultTitle={proven
+                        ? `fix(security): ${proven.vuln_type} on ${proven.route}`.slice(0, 72)
+                        : "fix(security): apply the proven patch"}
+                      configured={!!health?.pull_requests}
+                    />
+                  )}
                   {run.proof && run.finished && (
                     <GuardCard source={run.source} proof={run.proof.proof === "marker" ? "marker" : "judged"} />
                   )}
