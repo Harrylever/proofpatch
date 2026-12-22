@@ -1079,3 +1079,74 @@ def test_supersession_skips_an_attempt_a_rerequest_replaced():
     g.run_check(dict(new, check_run_id=502))
     assert not any(u["id"] == 777 for u in app.updated)
     assert store.checks[old["id"]]["status"] == "queued"
+
+
+def _fire(monkeypatch, tmp_path, exploits):
+    """Run the real _fire_side with a fake sandbox; returns (results, the languages replayed)."""
+    from proofpatch import guard as G
+    from proofpatch import sandbox as sbx
+    langs = []
+
+    class FakeSandbox:
+        def __init__(self, src, spec):
+            langs.append(spec.lang)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(sbx, "Sandbox", FakeSandbox)
+    monkeypatch.setattr(G, "refire", lambda sb, plan, kind, variants: dict(BLOCKED))
+    out: dict = {}
+    G.SandboxRunner(FakeApp(), tmp_path)._fire_side(tmp_path / "tree", exploits, {}, out, tmp_path / "work")
+    return out, langs
+
+
+def _ex(id_, folder="", lang=None):
+    plan = {"steps": [], "marker": "m"} | ({"lang": lang} if lang else {})
+    return {"id": id_, "plan": plan, "variants": [], "sink_kind": "sql", "app_folder": folder}
+
+
+def _write_tree(root, files):
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+
+
+GO_MAIN = "package main\nfunc main() {}\n"
+
+
+def test_one_folder_without_a_profile_does_not_lose_the_others(monkeypatch, tmp_path):
+    # `svc` only has a Go module below it, so no Go profile can be made for `svc` itself
+    _write_tree(tmp_path / "tree", {"svc/inner/go.mod": "module x\n", "svc/inner/main.go": GO_MAIN,
+                              "web/package.json": '{"dependencies": {"express": "4"}}'})
+    out, langs = _fire(monkeypatch, tmp_path, [_ex(1, "svc"), _ex(2, "web")])
+    assert out[1]["works"] is None and "go.mod" in out[1]["error"]
+    assert out[2] == BLOCKED and langs == ["js"]
+
+
+def test_an_exploit_is_replayed_on_the_stack_it_was_proven_on(monkeypatch, tmp_path):
+    _write_tree(tmp_path / "tree", {"go.mod": "module x\n", "main.go": GO_MAIN,
+                              "package.json": '{"dependencies": {"express": "4"}}'})
+    # 3 was guarded before the stack was recorded
+    out, langs = _fire(monkeypatch, tmp_path, [_ex(1, lang="js"), _ex(2, lang="go"), _ex(3)])
+    assert langs == ["js", "go", "js"] and all(r == BLOCKED for r in out.values())
+
+
+def test_a_replaced_app_is_inconclusive_not_fixed(monkeypatch, tmp_path):
+    _write_tree(tmp_path / "tree", {"go.mod": "module x\n", "main.go": GO_MAIN})
+    out, langs = _fire(monkeypatch, tmp_path, [_ex(1, lang="js")])
+    assert langs == [] and out[1]["works"] is None
+    from proofpatch import guard as G
+    assert G.verdict(WORKS, out[1]) == INCONCLUSIVE
+
+
+def test_a_pr_that_changes_the_go_main_package_is_inconclusive(tmp_path):
+    from proofpatch.guard import _go_entry_moved
+    _write_tree(tmp_path / "a", {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN})
+    _write_tree(tmp_path / "b", {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN, "cmd/admin/main.go": GO_MAIN})
+    assert _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "b")
+    assert not _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "a")
+    assert not _go_entry_moved(_ex(1, lang="js"), tmp_path / "a", tmp_path / "b")

@@ -724,7 +724,8 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
             <P>
               <span className="font-medium text-ink">PR Guard.</span> Uninstall the proofpatch-guard GitHub App from the
               repository&apos;s settings. Existing check runs and comments stay on your pull requests as ordinary
-              GitHub history; nothing was ever written to your code.
+              GitHub history; nothing was ever written to your code. The worker marks the install as removed and stops
+              checking, but keeps its records of guarded exploits and past results.
             </P>
             <P>
               <span className="font-medium text-ink">Self-hosted copy.</span> Delete the clone and the images built for

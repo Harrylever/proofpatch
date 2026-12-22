@@ -1710,6 +1710,38 @@ class _JsScope:
         return s
 
 
+JS_WRAPPERS = {"await_expression", "parenthesized_expression", "non_null_expression", "type_assertion",
+               "as_expression", "satisfies_expression"}
+
+
+def _unwrap_js(n: Node) -> Node:
+    while n.type in JS_WRAPPERS:
+        inner = next((c for c in n.named_children if c.type not in {
+            "type_annotation", "type_identifier", "generic_type", "union_type", "predefined_type",
+            "type_arguments", "comment"}), None)
+        if inner is None:
+            break
+        n = inner
+    return n
+
+
+def _js_key(key: Node | None) -> str:
+    if key is None:
+        return ""
+    return (_string_value(key) or "") if key.type == "string" else _text(key)
+
+
+def _js_elements(n: Node) -> list[tuple[int, Node]]:
+    """(index, element) of an array literal or a pattern; holes (`[, x]`) count."""
+    out, i = [], 0
+    for c in n.children:
+        if c.type == ",":
+            i += 1
+        elif c.is_named and c.type != "comment":
+            out.append((i, c))
+    return out
+
+
 def _param_pattern(c: Node) -> Node | None:
     if c.type in {"required_parameter", "optional_parameter"}:
         return c.child_by_field_name("pattern")
@@ -1838,33 +1870,90 @@ class _JsAnalyzer:
 
     # --- binding ------------------------------------------------------------------------
     def _replace(self, sym: tuple, val: Val, name: str, rhs: Node | None = None,
-                 scope: _JsScope | None = None) -> None:
+                 scope: _JsScope | None = None, before: ProgramState | None = None) -> None:
         """Bind `sym` to a whole new value. Fields tracked on the old object no longer describe it,
-        so each takes the new value, joined with the same field of any object the right-hand side
-        names. An assignment built from the object itself (`x = x || {}`) keeps its fields. Fields
-        are overwritten rather than dropped, so a join with an untouched branch stays conservative."""
+        so each is recomputed from the expression that produced the new value (`rhs`, read against
+        the state `before` the assignment); without one it takes the new value itself. Fields are
+        overwritten rather than dropped, so a join with an untouched branch stays conservative."""
+        before = before or self.state
+        fields = {k[1]: val if rhs is None or scope is None else self._field_of(rhs, k[1], val, scope, before)
+                  for k in self.state.fields if k[0] == sym}
         self.state.set(sym, val, name)
-        props = [k[1] for k in self.state.fields if k[0] == sym]
-        if not props:
-            return
-        refs, stack = set(), [rhs] if rhs is not None and scope is not None else []
-        while stack:
-            n = stack.pop()
-            if n.type in {"identifier", "shorthand_property_identifier"}:
-                refs.add(scope.resolve(_text(n)))
-            stack.extend(n.named_children)
-        if sym in refs:
-            return
-        for prop in props:
-            new = val
-            for ref in refs:
-                fv = self.state.get_field(ref, prop) if ref is not None else None
+        for prop, v in fields.items():
+            self.state.set_field(sym, prop, v)
+
+    def _field_of(self, n: Node, prop: str, val: Val, scope: _JsScope, st: ProgramState) -> Val:
+        """The value of property `prop` on the object that the already evaluated expression `n`
+        produces. `val` is the aggregate value, used when the property itself is not known."""
+        n = _unwrap_js(n)
+        t = n.type
+        if t in {"identifier", "shorthand_property_identifier"}:
+            sym = scope.resolve(_text(n))
+            fv = st.get_field(sym, prop) if sym is not None else None
+            if fv is not None:
+                return fv
+            tainted = next((v for k, v in st.fields.items() if k[0] == sym and v.tainted), None)
+            return join(st.get(sym), tainted) if sym is not None else val
+        if t == "object":
+            members, out = self.object_fields.get(n.id, {}), SAFE
+            for c in n.named_children:  # a later property wins over an earlier one
+                if c.type == "pair":
+                    key = c.child_by_field_name("key")
+                    if key is not None and key.type == "computed_property_name":
+                        out = join(out, val)
+                    elif _js_key(key) == prop:
+                        out = members.get(prop, val)
+                elif c.type == "shorthand_property_identifier" and _text(c) == prop:
+                    sym = scope.resolve(prop)
+                    out = st.get(sym) if sym is not None else SAFE
+                elif c.type == "spread_element" and c.named_children:
+                    out = join(out, self._field_of(c.named_children[0], prop, val, scope, st))
+            return out
+        if t == "binary_expression" and _text(n.child_by_field_name("operator")) in {"||", "??", "&&"}:
+            return join(self._field_of(n.child_by_field_name("left"), prop, val, scope, st),
+                        self._field_of(n.child_by_field_name("right"), prop, val, scope, st))
+        if t == "ternary_expression" or t == "conditional_expression":
+            return join(self._field_of(n.child_by_field_name("consequence"), prop, val, scope, st),
+                        self._field_of(n.child_by_field_name("alternative"), prop, val, scope, st))
+        if t == "assignment_expression":
+            return self._field_of(n.child_by_field_name("right"), prop, val, scope, st)
+        if t in {"call_expression", "new_expression"}:  # may return an argument, or an object built from it
+            args = n.child_by_field_name("arguments")
+            for a in (args.named_children if args is not None else []):
+                a = _unwrap_js(a)
+                sym = scope.resolve(_text(a)) if a.type == "identifier" else None
+                fv = st.get_field(sym, prop) if sym is not None else None
                 if fv is not None:
-                    new = join(new, fv)
-            self.state.set_field(sym, prop, new)
+                    val = join(val, fv)
+        return val
+
+    def _selected(self, rhs: Node | None, key: str | int) -> Node | None:
+        """The part of a literal right-hand side that a destructuring pattern reads: an index of an
+        array, a property of an object. A call is returned whole (it may pass its arguments through)."""
+        if rhs is None:
+            return None
+        rhs = _unwrap_js(rhs)
+        if rhs.type in {"call_expression", "new_expression"}:
+            return rhs
+        if rhs.type == "array" and isinstance(key, int):
+            for i, c in _js_elements(rhs):
+                if c.type == "spread_element":
+                    return None  # indexes after a spread are unknown
+                if i == key:
+                    return c
+        if rhs.type == "object" and isinstance(key, str):
+            for c in reversed(rhs.named_children):
+                if c.type == "pair" and _js_key(c.child_by_field_name("key")) == key:
+                    return c.child_by_field_name("value")
+                if c.type == "shorthand_property_identifier" and _text(c) == key:
+                    return c
+                if c.type == "spread_element":
+                    return None  # it may override the property
+        return None
 
     def _bind(self, pat: Node | None, val: Val, scope: _JsScope, line: int,
-              kind: str = "assignment", rhs_sym: tuple | None = None) -> Val:
+              kind: str = "assignment", rhs_sym: tuple | None = None, rhs: Node | None = None,
+              before: ProgramState | None = None) -> Val:
         if pat is None:
             return val
         t = pat.type
@@ -1875,21 +1964,20 @@ class _JsAnalyzer:
             if fv is not None:
                 val = fv  # `const { url } = event`: the field carries the taint, not `event` itself
             v = assign_step(val, name, self.file, line, kind)
-            self._replace(sym, v, name)
+            self._replace(sym, v, name, rhs, scope, before)
             return v
         if t == "pair_pattern":
             key, value = pat.child_by_field_name("key"), pat.child_by_field_name("value")
-            fname = _string_value(key) if key is not None and key.type == "string" else (
-                _text(key) if key is not None else "")
+            fname = _js_key(key)
             fv = self.state.get_field(rhs_sym, fname) if rhs_sym is not None else None
             if fv is None:
                 fv = val
-            return self._bind(value, fv, scope, line, "destructuring")
+            return self._bind(value, fv, scope, line, "destructuring", rhs=rhs, before=before)
         if t == "assignment_pattern":
             left, right = pat.child_by_field_name("left"), pat.child_by_field_name("right")
             if not (val.tainted or val.unknown) and right is not None:
                 val = self.eval(right, scope)
-            return self._bind(left, val, scope, line, kind)
+            return self._bind(left, val, scope, line, kind, rhs=rhs, before=before)
         if t == "rest_pattern":
             for c in pat.named_children:
                 return self._bind(c, val, scope, line, "destructuring")
@@ -1897,8 +1985,12 @@ class _JsAnalyzer:
         if t in {"object_pattern", "array_pattern", "pattern_list"}:
             # named fields belong to object properties: `[command]` reads index 0, not `.command`
             field_sym = rhs_sym if t == "object_pattern" else None
-            for c in pat.named_children:
-                self._bind(c, val, scope, line, "destructuring", rhs_sym=field_sym)
+            before = before or self.state.copy()  # `[a, b] = [b, a]` reads both before writing either
+            for i, c in _js_elements(pat):
+                key = i if t != "object_pattern" else (
+                    _js_key(c.child_by_field_name("key")) if c.type == "pair_pattern" else _text(c))
+                self._bind(c, val, scope, line, "destructuring", rhs_sym=field_sym,
+                           rhs=self._selected(rhs, key), before=before)
             return val
         return val
 
@@ -2255,7 +2347,7 @@ class _JsAnalyzer:
                 vsym = scope.resolve(_text(value))
                 if vsym is not None and any(k[0] == vsym for k in self.state.fields):
                     rhs_sym = vsym
-            self._bind(name, val, target, _line(n), "destructuring", rhs_sym=rhs_sym)
+            self._bind(name, val, target, _line(n), "destructuring", rhs_sym=rhs_sym, rhs=value)
 
     # --- expressions --------------------------------------------------------------------
     def eval(self, n: Node | None, scope: _JsScope) -> Val:
@@ -2349,7 +2441,7 @@ class _JsAnalyzer:
                 if left.type in {"object_pattern", "array_pattern"}:
                     for b in _bind_names(left):
                         self._declare_in(b, scope)
-                    self._bind(left, rv, scope, _line(n), "destructuring")
+                    self._bind(left, rv, scope, _line(n), "destructuring", rhs=right)
             return rv
         if t == "update_expression":
             return self.eval(next((c for c in n.named_children), None), scope)
@@ -3672,7 +3764,7 @@ def map_sources(sources: dict[str, bytes], stats: dict | None = None) -> list[Pa
     go = {f: b for f, b in sources.items() if f.endswith(".go")}
     if go:
         from .gomapper import map_go
-        out += map_go(go)
+        out += map_go(go, stats=stats)
     return out
 
 

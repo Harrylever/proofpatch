@@ -239,6 +239,34 @@ def _lang_of(stack: dict) -> str:
     return {"Python": "python", "PHP": "php", "Go": "go"}.get(lang, "js")
 
 
+ROOT_MANIFEST = {"js": ("package.json",), "go": ("go.mod",), "php": ("composer.json",),
+                 "python": ("requirements.txt", "pyproject.toml", "Pipfile", "setup.py")}
+
+
+def _replay_lang(app_root: Path, stack: dict, enrolled: str) -> str | None:
+    """The stack to replay an exploit on: the one it was proven on, or None when the app folder no
+    longer holds it (another service answering there proves nothing about this exploit). Exploits
+    guarded before the stack was recorded are detected; those predate Go, so Node wins a tie."""
+    if not enrolled:
+        lang = _lang_of(stack)
+        return "js" if lang == "go" and (app_root / "package.json").is_file() else lang
+    if any((app_root / name).is_file() for name in ROOT_MANIFEST.get(enrolled, ())):
+        return enrolled
+    langs = {_lang_of({"apps": [a]}) for a in stack.get("apps") or []}
+    return enrolled if enrolled in langs or not langs else None
+
+
+def _go_entry_moved(e: dict, base_root: Path, merged_root: Path) -> bool:
+    """True when a PR changes which Go main package would be built for this exploit's app folder."""
+    from .sandbox import _go_main_package
+
+    folder = db.normalize_app_folder(e.get("app_folder") or "")
+    if (e.get("plan") or {}).get("lang") != "go" or folder is None:
+        return False
+    before, after = base_root / folder, merged_root / folder
+    return before.is_dir() and after.is_dir() and _go_main_package(before) != _go_main_package(after)
+
+
 class SandboxRunner:
     """Builds a repo at one commit in a throwaway Railway sandbox and fires the guarded exploits."""
 
@@ -280,11 +308,17 @@ class SandboxRunner:
                                       for e in exploits}
             else:
                 base_root = self._tree(repo, install, base_sha, work / "base")
+            head_exploits = exploits
+            if need_head:
+                moved = [e for e in exploits if _go_entry_moved(e, base_root, merged_root)]
+                for e in moved:
+                    head_out[e["id"]] = {"works": None, "error": "this PR changes which Go main package is built"}
+                head_exploits = [e for e in exploits if e not in moved]
             with remote.RemoteDocker(ledger, self.emit) as docker_env:
                 if base_missing and not (cancel and cancel.is_set()):
                     self._fire_side(base_root, base_missing, docker_env, base_out, work / "base", cancel)
-                if need_head and not (cancel and cancel.is_set()):
-                    self._fire_side(merged_root, exploits, docker_env, head_out, work / "merge", cancel)
+                if head_exploits and need_head and not (cancel and cancel.is_set()):
+                    self._fire_side(merged_root, head_exploits, docker_env, head_out, work / "merge", cancel)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return base_out, head_out
@@ -298,16 +332,16 @@ class SandboxRunner:
                    cancel: threading.Event | None = None) -> None:
         from . import detect, sandbox as sbx
 
-        # every guarded exploit of one repo normally shares one app folder; group by it (the folder
-        # is a normalized repository-relative path, resolved against THIS side's own tree)
-        groups: dict[str, list[dict]] = {}
+        # every guarded exploit of one repo normally shares one app folder and stack; group by them
+        # (the folder is a normalized repository-relative path, resolved against THIS side's own tree)
+        groups: dict[tuple[str, str], list[dict]] = {}
         for e in exploits:
             folder = db.normalize_app_folder(e.get("app_folder") or "")
             if folder is None:  # cannot happen for stored rows (normalized on write); fail closed
                 out[e["id"]] = {"works": None, "error": "app folder escapes the repository"}
                 continue
-            groups.setdefault(folder, []).append(e)
-        for folder, items in groups.items():
+            groups.setdefault((folder, (e.get("plan") or {}).get("lang") or ""), []).append(e)
+        for (folder, enrolled), items in groups.items():
             if cancel and cancel.is_set():
                 return
             app_root = (root / folder).resolve()
@@ -315,14 +349,15 @@ class SandboxRunner:
                 for e in items:
                     out[e["id"]] = {"works": None, "error": f"app folder {folder!r} not found at this commit"}
                 continue
-            stack = detect.detect(app_root)
-            lang = _lang_of(stack)
-            spec = sbx.detect_spec(app_root, lang=lang)
-            spec.docker_env = docker_env
-            if any((e.get("sink_kind") == "ssrf") for e in items):
-                spec.services = [*spec.services, sbx.CANARY]
-            src = sbx.copy_source(app_root, work / "src")
             try:
+                lang = _replay_lang(app_root, detect.detect(app_root), enrolled)
+                if lang is None:
+                    raise sbx.SandboxError(f"the {enrolled} app this exploit was proven on is not in this folder")
+                spec = sbx.detect_spec(app_root, lang=lang)
+                spec.docker_env = docker_env
+                if any((e.get("sink_kind") == "ssrf") for e in items):
+                    spec.services = [*spec.services, sbx.CANARY]
+                src = sbx.copy_source(app_root, work / "src")
                 with sbx.Sandbox(src, spec) as sb:
                     for e in items:
                         if cancel and cancel.is_set():
@@ -331,7 +366,7 @@ class SandboxRunner:
                             out[e["id"]] = refire(sb, e["plan"], e.get("sink_kind", ""), e.get("variants") or [])
                         except Exception as ex:  # one exploit's probe failure does not lose the rest
                             out[e["id"]] = {"works": None, "error": f"{type(ex).__name__}: {ex}"}
-            except Exception as ex:  # build or startup failure: every exploit in this folder is inconclusive
+            except Exception as ex:  # profile, build or startup failure: only this folder is inconclusive
                 why = f"{type(ex).__name__}: {ex}"
                 for e in items:
                     out.setdefault(e["id"], {"works": None, "error": why})
@@ -746,7 +781,8 @@ def exploit_from_result(result: dict) -> dict | None:
     finding = next((f for f in result.get("findings") or [] if (f.get("path") or {}).get("id") == fid), None)
     path = (finding or {}).get("path") or {}
     sink_kind = (path.get("sink") or {}).get("kind") or ""
-    plan = {"steps": proven["plan"]["steps"], "marker": proven["plan"]["marker"]}
+    # `lang`: the stack it was proven on, so a check never replays it against another service
+    plan = {"steps": proven["plan"]["steps"], "marker": proven["plan"]["marker"], "lang": path.get("lang") or "js"}
     variants: list[dict] = []
     patch = ex.get("patch") or {}
     if patch and not patch.get("skipped"):
