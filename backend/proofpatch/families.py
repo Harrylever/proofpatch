@@ -21,7 +21,7 @@ import copy
 import json
 import re
 import secrets
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 CANARY_HOST = "canary"
 CANARY_PORT = 8080
@@ -117,6 +117,111 @@ def family_hits(kind: str, responses: list[dict], marker: str, canary_log: str =
         if f"/{token}" in canary_log.lower():
             hits = [max(len(responses) - 1, 0)]  # blind SSRF: the canary saw the request
     return hits
+
+
+# attack chains: an open redirect and an SSRF compose into one critical result -------------------
+CHAIN_PAIR = ("open_redirect", "ssrf")
+
+
+def _kind_of(finding: dict) -> str:
+    """Sink kind of a triage finding ({path: ...}) or a bare path dict."""
+    p = finding.get("path") if isinstance(finding.get("path"), dict) else finding
+    return str(((p or {}).get("sink") or {}).get("kind") or "")
+
+
+def _route_of(finding: dict) -> str:
+    p = finding.get("path") if isinstance(finding.get("path"), dict) else finding
+    return str((p or {}).get("route") or "")
+
+
+def chain_candidate(findings: list[dict]) -> tuple[dict, dict] | None:
+    """The first (open_redirect, ssrf) pair among findings, in their given (ranked) order."""
+    redirects = [f for f in findings if _kind_of(f) == "open_redirect"]
+    ssrfs = [f for f in findings if _kind_of(f) == "ssrf"]
+    if not redirects or not ssrfs:
+        return None
+    return redirects[0], ssrfs[0]
+
+
+def _route_rx(route: str) -> re.Pattern:
+    """A route template as a regex: a parameter segment (:id, {id}, <id>) matches one segment."""
+    parts = []
+    for seg in route.strip("/").split("/"):
+        if seg.startswith(":") or (seg.startswith("{") and seg.endswith("}")) \
+                or (seg.startswith("<") and seg.endswith(">")):
+            parts.append(r"[^/?#&\"'\s]+")
+        else:
+            parts.append(re.escape(seg))
+    return re.compile(r"(?<![\w-])/" + "/".join(parts) + r"(?=$|[/?#&\"'\s])")
+
+
+def _plan_text(steps: list[dict]) -> str:
+    """The plan as the target sees it after transport decoding (raw JSON plus percent/plus
+    decoding), so an encoded query value still reveals the route it names."""
+    raw = json.dumps(steps, ensure_ascii=False)
+    once = unquote(raw)
+    return "\n".join({raw, once, unquote_plus(raw), unquote(once), unquote_plus(once)})
+
+
+def check_chain_plan(steps: list[dict], redirect_finding: dict, ssrf_finding: dict, token: str) -> str:
+    """'' when the plan follows the chain rule, else the problem (the plan is never fired).
+    The plan must send the canary URL exactly, name no other host, and touch both routes."""
+    if not isinstance(steps, list) or not steps:
+        return "the plan has no steps"
+    for s in steps:
+        if not isinstance(s, dict) or not str(s.get("path", "")).startswith("/"):
+            return "every step needs a path starting with /"
+    blob = json.dumps(steps, ensure_ascii=False)
+    v = attack_value("ssrf", token)
+    forms = {v, quote(v, safe=""), quote_plus(v), quote(v)}
+    if not any(f in blob for f in forms):
+        return f"the plan must send {v!r} exactly (the harness-generated canary URL)"
+    decoded = blob
+    for f in forms:
+        decoded = decoded.replace(f, " ")
+    decoded = unquote(unquote_plus(decoded)).replace("%3A%2F%2F", "://").replace("%3a%2f%2f", "://")
+    for m in ABS_URL_RE.finditer(decoded):
+        host = m.group(1).split("@")[-1].split(":")[0].strip("[]").lower()
+        if host not in {CANARY_HOST, "target"}:
+            return f"the plan names another destination ({m.group(0)!r}); only the canary {v} may be requested"
+    text = _plan_text(steps)
+    for finding in (redirect_finding, ssrf_finding):
+        route = _route_of(finding)
+        if route and not _route_rx(route).search(text):
+            return f"the plan does not use the {_kind_of(finding)} route {route}: both flaws must be in the chain"
+    return ""
+
+
+def chain_hits(responses: list[dict], marker: str, canary_log: str = "") -> dict | None:
+    """The chain is proven only when the canary log shows this run's token path AND a response
+    shows the chain's end effect (a 3xx Location to the canary or the canary body marker).
+    Returns the evidence dict, or None when either condition is missing."""
+    m = marker.lower()
+    if not m.startswith(CANARY_PREFIX):
+        return None
+    token = m[len(CANARY_PREFIX):]
+    if not token or f"/{token}" not in (canary_log or "").lower():
+        return None
+    redirect_status = location = None
+    body_marker = False
+    excerpt = ""
+    canary_url_part = f"{CANARY_HOST}:{CANARY_PORT}/{token}".lower()
+    for r in responses:
+        status = r.get("status")
+        loc = str(r.get("location") or "")
+        if isinstance(status, int) and 300 <= status < 400 and canary_url_part in loc.lower():
+            redirect_status = status
+            location = loc
+        body = str(r.get("body", ""))
+        i = body.lower().find(m)
+        if i >= 0:
+            body_marker = True
+            if not excerpt:
+                excerpt = body[max(0, i - 150): i + len(m) + 150]
+    if redirect_status is None and not body_marker:
+        return None
+    return {"canary_logged": True, "redirect_status": redirect_status, "location": location,
+            "body_marker": body_marker, "body_excerpt": excerpt}
 
 
 # patch verification variants -------------------------------------------------------------------
