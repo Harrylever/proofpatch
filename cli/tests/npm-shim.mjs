@@ -1,8 +1,8 @@
 // Tests for the npm wrapper shim: node --test cli/tests/npm-shim.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,5 +44,42 @@ test("wrapper package.json declares the bin and the five platform packages at it
   assert.deepEqual(Object.keys(pkg.optionalDependencies).sort(), PLATFORMS.map((p) => `@proofpatch/cli-${p}`).sort());
   for (const [name, version] of Object.entries(pkg.optionalDependencies)) {
     assert.equal(version, pkg.version, `${name} version`);
+  }
+});
+
+test("shim forwards SIGTERM to the native child", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pp-shim-signal-"));
+  const pidfile = join(dir, "child.pid");
+  const fake = join(dir, "fake-proofpatch");
+  writeFileSync(fake, `#!/bin/sh\necho $$ > "${pidfile}"\nexec sleep 30\n`);
+  chmodSync(fake, 0o755);
+  try {
+    const shimChild = spawn(process.execPath, [shim, "--wait"], {
+      env: { ...process.env, PROOFPATCH_CLI_BIN: fake },
+      stdio: "ignore",
+    });
+    const start = Date.now();
+    while (!existsSync(pidfile)) {
+      if (Date.now() - start > 5000) throw new Error("child did not start");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const nativePid = Number(readFileSync(pidfile, "utf8").trim());
+    shimChild.kill("SIGTERM");
+    await new Promise((r) => shimChild.once("exit", r));
+    let alive = true;
+    for (let i = 0; i < 60; i++) {
+      try {
+        process.kill(nativePid, 0);
+      } catch (e) {
+        if (e.code === "ESRCH") {
+          alive = false;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(alive, false, "the native child survived the shim's SIGTERM");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

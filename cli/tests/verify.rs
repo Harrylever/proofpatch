@@ -366,3 +366,41 @@ async fn run_receipt_writes_file_and_reports_worker_errors() {
         2
     );
 }
+
+#[test]
+fn duplicate_names_are_rejected_when_every_listed_file_is_present() {
+    let bundle = std::fs::read(format!("{FIXTURES}/py_receipt_dup.zip")).unwrap();
+    let pem = std::fs::read_to_string(format!("{FIXTURES}/py_receipt_key.pem")).unwrap();
+    let err = verify_bundle(&bundle, &[pem]).unwrap_err();
+    assert!(
+        matches!(err, CliError::Receipt(ref m) if m.contains("duplicate")),
+        "{err}"
+    );
+}
+
+#[test]
+fn failing_output_writer_is_an_error_for_verify_and_receipt() {
+    struct Fail;
+    impl std::io::Write for Fail {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "pipe closed",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "pipe closed",
+            ))
+        }
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let bundle = std::path::PathBuf::from(format!("{FIXTURES}/py_receipt.zip"));
+    let pem = std::path::PathBuf::from(format!("{FIXTURES}/py_receipt_key.pem"));
+    let w = Worker::new("http://127.0.0.1:1");
+    let mut out = Fail;
+    let mut err = Vec::new();
+    let code = rt.block_on(run_verify(&bundle, Some(&pem), &w, &mut out, &mut err));
+    assert_eq!(code, 2, "{}", String::from_utf8_lossy(&err));
+}

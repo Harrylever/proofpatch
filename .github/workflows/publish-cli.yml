@@ -75,6 +75,13 @@ jobs:
           path: dist
           pattern: npm-*
           merge-multiple: true
+      - name: Restore executable bits on the unix binaries
+        run: |
+          # upload/download-artifact restores files as 0644; npm does not restore exec bits for
+          # binaries shipped as plain files, so the shim would fail with EACCES.
+          for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
+            chmod +x "dist/@proofpatch/cli-$platform/proofpatch"
+          done
       - name: Check the npm token
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

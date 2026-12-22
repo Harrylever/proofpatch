@@ -2,7 +2,7 @@
 // Runs the proofpatch binary for this platform, installed as an optional dependency
 // (@proofpatch/cli-<os>-<arch>). PROOFPATCH_CLI_BIN overrides the binary path.
 "use strict";
-const { spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const { existsSync } = require("node:fs");
 const { join } = require("node:path");
 
@@ -32,12 +32,27 @@ if (!bin) {
   process.exit(1);
 }
 
-const result = spawnSync(bin, process.argv.slice(2), { stdio: "inherit" });
-if (result.error) {
-  process.stderr.write(`proofpatch: could not run ${bin}: ${result.error.message}\n`);
+const child = spawn(bin, process.argv.slice(2), { stdio: "inherit" });
+// Forward termination signals: a caller that kills only the shim must not leave the binary running.
+const SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"];
+const forward = (signal) => () => {
+  if (child.pid) {
+    try {
+      child.kill(signal);
+    } catch {}
+  }
+};
+for (const signal of SIGNALS) process.on(signal, forward(signal));
+
+child.on("error", (e) => {
+  process.stderr.write(`proofpatch: could not run ${bin}: ${e.message}\n`);
   process.exit(1);
-}
-if (result.signal) {
-  process.kill(process.pid, result.signal);
-}
-process.exit(result.status ?? 1);
+});
+child.on("exit", (code, signal) => {
+  for (const s of SIGNALS) process.removeAllListeners(s);
+  if (signal) {
+    process.kill(process.pid, signal);
+    return;
+  }
+  process.exit(code ?? 1);
+});

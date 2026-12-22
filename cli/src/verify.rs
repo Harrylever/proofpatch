@@ -66,6 +66,10 @@ pub fn verify_bundle(bundle: &[u8], keys_pem: &[String]) -> Result<Verified, Cli
         ));
     }
     let mut zip = zip::ZipArchive::new(Cursor::new(bundle)).map_err(|_| unreadable())?;
+    // zip's index deduplicates names, so ask the archive directly before enumerating.
+    if zip.has_duplicate_names() {
+        return Err(err("the bundle has duplicate or unexpected files"));
+    }
     if zip.len() > MAX_ENTRIES {
         return Err(err("the bundle has duplicate or unexpected files"));
     }
@@ -222,13 +226,22 @@ pub async fn run_verify(
                 .pointer("/verdict/outcome")
                 .and_then(Value::as_str)
                 .unwrap_or(if fixed { "fixed" } else { "not fixed" });
-            let _ = writeln!(out, "VALID — {title} on {route}");
-            let _ = writeln!(
-                out,
-                "  proven_at {proven_at} · {outcome} · key {}",
-                v.key_id
-            );
-            0
+            let written = writeln!(out, "VALID — {title} on {route}")
+                .and_then(|_| {
+                    writeln!(
+                        out,
+                        "  proven_at {proven_at} · {outcome} · key {}",
+                        v.key_id
+                    )
+                })
+                .and_then(|_| out.flush());
+            match written {
+                Ok(()) => 0,
+                Err(e) => {
+                    let _ = writeln!(err_out, "could not write the result: {e}");
+                    2
+                }
+            }
         }
         Err(CliError::Receipt(msg)) => {
             let _ = writeln!(err_out, "INVALID — {msg}");

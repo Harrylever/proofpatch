@@ -333,3 +333,168 @@ async fn wait_for_verdict_returns_running_when_wait_elapses() {
         WaitOutcome::Finished(v) => panic!("expected running, got {v:?}"),
     }
 }
+
+#[tokio::test]
+async fn polling_fallback_carries_the_result_without_refetching() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/runs"))
+        .respond_with(
+            ResponseTemplate::new(202).set_body_json(json!({"run_id": "r1", "mode": "full"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/runs/r1/events"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[("step", json!({"step": "map", "status": "start"}))])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/runs/r1"))
+        .respond_with(
+            ResponseTemplate::new(425).set_body_json(json!({"detail": "run has not finished"})),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/runs/r1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(finished_body()))
+        .expect(1) // the result is carried out of the fallback, not fetched again afterwards
+        .mount(&server)
+        .await;
+
+    let mut o = opts(&server.uri());
+    o.json = true;
+    o.timeout_s = 15;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(
+        run(o, &mut out, &mut err).await,
+        0,
+        "{}",
+        String::from_utf8_lossy(&err)
+    );
+    let v: Verdict = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v.status, Status::ProvenAndFixed);
+}
+
+#[tokio::test]
+async fn polling_fallback_recovers_a_terminal_error_event() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/runs"))
+        .respond_with(
+            ResponseTemplate::new(202).set_body_json(json!({"run_id": "r1", "mode": "full"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/runs/r1/events"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[("step", json!({"step": "map", "status": "start"}))])),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/runs/r1/events"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[(
+                    "error",
+                    json!({"run_id": "r1", "message": "Boom: failed"}),
+                )])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/runs/r1"))
+        .respond_with(
+            ResponseTemplate::new(425).set_body_json(json!({"detail": "run has not finished"})),
+        )
+        .mount(&server)
+        .await;
+
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(opts(&server.uri()), &mut out, &mut err).await;
+    assert_eq!(
+        code,
+        1,
+        "expected the worker error, not a timeout: {}",
+        String::from_utf8_lossy(&err)
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("ERROR"), "{out}");
+    assert!(out.contains("Boom: failed"), "{out}");
+}
+
+#[tokio::test]
+async fn final_result_fetch_is_bounded_by_the_deadline() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/runs"))
+        .respond_with(
+            ResponseTemplate::new(202).set_body_json(json!({"run_id": "r1", "mode": "full"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/runs/r1/events"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[("done", json!({"run_id": "r1"}))])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/runs/r1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_json(finished_body()),
+        )
+        .mount(&server)
+        .await;
+
+    let mut o = opts(&server.uri());
+    o.timeout_s = 1;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(o, &mut out, &mut err).await;
+    assert_eq!(code, 2, "final fetch must respect the deadline");
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains("r1"), "{err}");
+    assert!(err.contains("https://site.test/?run=r1"), "{err}");
+}
+
+#[tokio::test]
+async fn a_failing_output_writer_is_an_error_not_a_success() {
+    struct Fail;
+    impl std::io::Write for Fail {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "pipe closed",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "pipe closed",
+            ))
+        }
+    }
+    let server = MockServer::start().await;
+    mount_success(&server).await;
+    let mut out = Fail;
+    let mut err = Vec::new();
+    assert_eq!(run(opts(&server.uri()), &mut out, &mut err).await, 2);
+    assert!(!String::from_utf8(err).unwrap().is_empty());
+}

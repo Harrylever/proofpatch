@@ -688,7 +688,7 @@ uv run python -m proofpatch verify <receipt.zip> --key <path to proofpatch.pem>`
               code={`npx proofpatch prove https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express
 npx proofpatch prove --code "exec(req.query.cmd)"        # a snippet: reasoning only, never executed
 npx proofpatch receipt <run_id> -o receipt.zip
-npx proofpatch verify receipt.zip                         # checks the signature and every file hash offline`}
+npx proofpatch verify receipt.zip --key proofpatch.pem   # offline: checks the signature and every file hash`}
             />
             <Table
               head={["Flag", "Does"]}
@@ -725,6 +725,11 @@ npx proofpatch verify receipt.zip                         # checks the signature
   }
 }`}
             />
+            <P>
+              Without <C>--key</C>, <C>verify</C> fetches the key the worker publishes, which needs the worker
+              reachable. For a fully offline check, save the key once while online:{" "}
+              <C>curl -o proofpatch.pem &lt;worker URL&gt;/receipts/key</C>.
+            </P>
             <P>
               CLI and MCP runs are anonymous public-worker runs: prepared targets run in full on the worker, other
               public repos run in a throwaway sandbox when the worker has one enabled and are reasoned about only

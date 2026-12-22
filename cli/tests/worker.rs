@@ -205,8 +205,12 @@ fn detail_message_handles_strings_objects_and_junk() {
 fn worker_url_resolution_and_replay_link() {
     assert_eq!(resolve_worker(Some("http://x/")), "http://x");
     assert_eq!(resolve_worker(Some("http://x")), "http://x");
-    let from_env =
-        std::env::var("PROOFPATCH_WORKER").unwrap_or_else(|_| DEFAULT_WORKER.to_string());
+    let env_value = std::env::var("PROOFPATCH_WORKER").unwrap_or_default();
+    let from_env = if env_value.trim().is_empty() {
+        DEFAULT_WORKER
+    } else {
+        env_value.trim()
+    };
     assert_eq!(resolve_worker(None), from_env.trim_end_matches('/'));
     assert_eq!(
         replay_url("https://site", "20261222-181500-a1b2"),

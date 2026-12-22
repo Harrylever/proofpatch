@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::verdict::{Status, Verdict, build, exit_code, render_text};
-use crate::worker::{CliError, Worker, replay_url};
+use crate::worker::{CliError, RunResponse, Worker, replay_url};
 
 pub struct ProveOptions {
     pub source: Option<String>,
@@ -22,9 +22,10 @@ pub struct ProveOptions {
     pub site: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum StreamEnd {
-    Done,
+    /// The run finished; the response is carried when polling already fetched it.
+    Done(Option<Box<RunResponse>>),
     Error(String),
     Timeout,
 }
@@ -35,69 +36,74 @@ pub enum WaitOutcome {
     Running,
 }
 
-/// Stream the run's SSE events until `done`/`error`, the stream closes (then poll `GET /runs/{id}`),
-/// or the deadline passes.
+fn deadline_for(seconds: u64) -> Instant {
+    Instant::now() + Duration::from_secs(seconds.max(1))
+}
+
+/// Stream the run's SSE events until `done`/`error`, reconnecting with `Last-Event-ID` after a drop
+/// so a terminal event that landed while the stream was closed is not lost. Between reconnects,
+/// `GET /runs/{id}` is polled and its response carried out, so a finished run needs no second fetch.
+/// One deadline bounds connecting, streaming, polling and sleeping.
 pub async fn stream_steps<F: FnMut(&str, &Value)>(
     worker: &Worker,
     run_id: &str,
-    timeout_s: u64,
+    deadline: Instant,
     on_step: &mut F,
 ) -> Result<StreamEnd, CliError> {
-    let deadline = Instant::now() + Duration::from_secs(timeout_s.max(1));
-    let url = worker.events_url(run_id);
-    let connect = worker
-        .stream_client()
-        .get(&url)
-        .header("accept", "text/event-stream")
-        .send();
-    let resp = match timeout_at(deadline, connect).await {
-        Err(_) => return Ok(StreamEnd::Timeout),
-        Ok(Ok(resp)) if resp.status().is_success() => Some(resp),
-        Ok(_) => None, // stream refused or unreachable: fall back to polling below
-    };
-
-    if let Some(resp) = resp {
-        let mut events = resp.bytes_stream().eventsource();
-        loop {
-            match timeout_at(deadline, events.next()).await {
-                Err(_) => return Ok(StreamEnd::Timeout),
-                Ok(None) => break,
-                Ok(Some(Err(_))) => break,
-                Ok(Some(Ok(ev))) => {
-                    let name = if ev.event.is_empty() {
-                        "message"
-                    } else {
-                        ev.event.as_str()
-                    };
-                    let data: Value = serde_json::from_str(&ev.data).unwrap_or(Value::Null);
-                    match name {
-                        "done" => return Ok(StreamEnd::Done),
-                        "error" => {
-                            let msg = data
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("the run failed")
-                                .to_string();
-                            return Ok(StreamEnd::Error(msg));
+    let mut last_id: Option<i64> = None;
+    loop {
+        if Instant::now() >= deadline {
+            return Ok(StreamEnd::Timeout);
+        }
+        let url = worker.events_url(run_id);
+        let mut req = worker
+            .stream_client()
+            .get(&url)
+            .header("accept", "text/event-stream");
+        if let Some(id) = last_id {
+            req = req.header("last-event-id", id.to_string());
+        }
+        match timeout_at(deadline, req.send()).await {
+            Err(_) => return Ok(StreamEnd::Timeout),
+            Ok(Err(_)) => {} // unreachable stream: fall through to polling
+            Ok(Ok(resp)) if resp.status().is_success() => {
+                let mut events = resp.bytes_stream().eventsource();
+                loop {
+                    match timeout_at(deadline, events.next()).await {
+                        Err(_) => return Ok(StreamEnd::Timeout),
+                        Ok(None) => break,
+                        Ok(Some(Err(_))) => break,
+                        Ok(Some(Ok(ev))) => {
+                            if let Ok(id) = ev.id.parse::<i64>() {
+                                last_id = Some(id);
+                            }
+                            let name = if ev.event.is_empty() {
+                                "message"
+                            } else {
+                                ev.event.as_str()
+                            };
+                            let data: Value = serde_json::from_str(&ev.data).unwrap_or(Value::Null);
+                            match name {
+                                "done" => return Ok(StreamEnd::Done(None)),
+                                "error" => {
+                                    let msg = data
+                                        .get("message")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("the run failed")
+                                        .to_string();
+                                    return Ok(StreamEnd::Error(msg));
+                                }
+                                other => on_step(other, &data),
+                            }
                         }
-                        other => on_step(other, &data),
                     }
                 }
             }
+            Ok(Ok(_)) => {} // non-2xx stream response: check the run below
         }
-    }
-    poll_until_done(worker, run_id, deadline).await
-}
-
-async fn poll_until_done(
-    worker: &Worker,
-    run_id: &str,
-    deadline: Instant,
-) -> Result<StreamEnd, CliError> {
-    loop {
         match timeout_at(deadline, worker.get_run(run_id)).await {
             Err(_) => return Ok(StreamEnd::Timeout),
-            Ok(Ok(Some(_))) => return Ok(StreamEnd::Done),
+            Ok(Ok(Some(resp))) => return Ok(StreamEnd::Done(Some(Box::new(resp)))),
             Ok(Ok(None)) => {}
             Ok(Err(e)) => return Err(e),
         }
@@ -110,9 +116,38 @@ async fn poll_until_done(
     }
 }
 
-async fn error_verdict(worker: &Worker, site: &str, run_id: &str, message: &str) -> Verdict {
-    match worker.get_run(run_id).await {
-        Ok(Some(resp)) => build(run_id, site, &resp),
+/// The finished run's verdict, using the carried response or fetching it inside the deadline.
+async fn finish(
+    worker: &Worker,
+    site: &str,
+    run_id: &str,
+    deadline: Instant,
+    carried: Option<Box<RunResponse>>,
+) -> Result<Verdict, CliError> {
+    if let Some(resp) = carried {
+        return Ok(build(run_id, site, &resp));
+    }
+    match timeout_at(deadline, worker.get_run(run_id)).await {
+        Err(_) => Err(CliError::Network(format!(
+            "timed out waiting for run {run_id}'s result"
+        ))),
+        Ok(Ok(Some(resp))) => Ok(build(run_id, site, &resp)),
+        Ok(Ok(None)) => Err(CliError::Network(format!(
+            "run {run_id} finished without a saved result"
+        ))),
+        Ok(Err(e)) => Err(e),
+    }
+}
+
+async fn error_verdict(
+    worker: &Worker,
+    site: &str,
+    run_id: &str,
+    message: &str,
+    deadline: Instant,
+) -> Verdict {
+    match timeout_at(deadline, worker.get_run(run_id)).await {
+        Ok(Ok(Some(resp))) => build(run_id, site, &resp),
         _ => Verdict {
             run_id: run_id.to_string(),
             replay_url: replay_url(site, run_id),
@@ -138,34 +173,29 @@ pub async fn wait_for_verdict(
     run_id: &str,
     wait_s: u64,
 ) -> Result<WaitOutcome, CliError> {
+    let deadline = deadline_for(wait_s);
     let mut ignore = |_: &str, _: &Value| {};
-    match stream_steps(worker, run_id, wait_s.max(1), &mut ignore).await? {
+    match stream_steps(worker, run_id, deadline, &mut ignore).await? {
         StreamEnd::Timeout => Ok(WaitOutcome::Running),
-        StreamEnd::Done => match worker.get_run(run_id).await? {
-            Some(resp) => Ok(WaitOutcome::Finished(build(run_id, site, &resp))),
-            None => Ok(WaitOutcome::Finished(
-                error_verdict(
-                    worker,
-                    site,
-                    run_id,
-                    "the run finished without a saved result",
-                )
-                .await,
-            )),
-        },
         StreamEnd::Error(msg) => Ok(WaitOutcome::Finished(
-            error_verdict(worker, site, run_id, &msg).await,
+            error_verdict(worker, site, run_id, &msg, deadline).await,
         )),
+        StreamEnd::Done(carried) => match finish(worker, site, run_id, deadline, carried).await {
+            Ok(v) => Ok(WaitOutcome::Finished(v)),
+            Err(CliError::Network(msg)) if msg.starts_with("timed out") => Ok(WaitOutcome::Running),
+            Err(e) => Err(e),
+        },
     }
 }
 
-fn emit(v: &Verdict, json: bool, out: &mut dyn Write) {
+fn emit(v: &Verdict, json: bool, out: &mut dyn Write) -> std::io::Result<()> {
     let text = if json {
         serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
     } else {
         render_text(v)
     };
-    let _ = writeln!(out, "{text}");
+    writeln!(out, "{text}")?;
+    out.flush()
 }
 
 pub async fn run(opts: ProveOptions, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -238,7 +268,8 @@ pub async fn run(opts: ProveOptions, out: &mut dyn Write, err: &mut dyn Write) -
         }
     };
 
-    let end = match stream_steps(&worker, &run_id, opts.timeout_s, &mut on_step).await {
+    let deadline = deadline_for(opts.timeout_s);
+    let end = match stream_steps(&worker, &run_id, deadline, &mut on_step).await {
         Ok(e) => e,
         Err(e) => {
             let _ = writeln!(err, "{e}");
@@ -246,7 +277,7 @@ pub async fn run(opts: ProveOptions, out: &mut dyn Write, err: &mut dyn Write) -
         }
     };
 
-    match end {
+    let verdict = match end {
         StreamEnd::Timeout => {
             let _ = writeln!(
                 err,
@@ -254,34 +285,32 @@ pub async fn run(opts: ProveOptions, out: &mut dyn Write, err: &mut dyn Write) -
                 opts.timeout_s
             );
             let _ = writeln!(err, "replay: {}", replay_url(site, &run_id));
-            2
+            return 2;
         }
         StreamEnd::Error(msg) => {
-            let v = error_verdict(&worker, site, &run_id, &msg).await;
-            emit(&v, json, out);
-            1
+            let v = error_verdict(&worker, site, &run_id, &msg, deadline).await;
+            return match emit(&v, json, out) {
+                Ok(()) => 1,
+                Err(e) => {
+                    let _ = writeln!(err, "could not write the verdict: {e}");
+                    2
+                }
+            };
         }
-        StreamEnd::Done => match worker.get_run(&run_id).await {
-            Ok(Some(resp)) => {
-                let v = build(&run_id, site, &resp);
-                emit(&v, json, out);
-                exit_code(&v)
-            }
-            Ok(None) => {
-                let v = error_verdict(
-                    &worker,
-                    site,
-                    &run_id,
-                    "the run finished without a saved result",
-                )
-                .await;
-                emit(&v, json, out);
-                1
-            }
+        StreamEnd::Done(carried) => match finish(&worker, site, &run_id, deadline, carried).await {
+            Ok(v) => v,
             Err(e) => {
                 let _ = writeln!(err, "{e}");
-                2
+                let _ = writeln!(err, "replay: {}", replay_url(site, &run_id));
+                return 2;
             }
         },
+    };
+    match emit(&verdict, json, out) {
+        Ok(()) => exit_code(&verdict),
+        Err(e) => {
+            let _ = writeln!(err, "could not write the verdict: {e}");
+            2
+        }
     }
 }

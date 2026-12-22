@@ -5,6 +5,9 @@ It signs the saved gallery run below with a throwaway test key (the same key
 backend/tests/test_receipt.py uses) and writes py_receipt.zip and py_receipt_key.pem.
 Test data only: the worker never trusts this key.
 """
+import io
+import warnings
+import zipfile
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -26,7 +29,18 @@ def main() -> None:
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     (HERE / "py_receipt_key.pem").write_bytes(pem)
-    print(f"wrote py_receipt.zip ({len(bundle)} bytes) and py_receipt_key.pem for run {RUN}")
+    # A duplicate entry: every manifest-listed file is still present, so only a duplicate check can reject it.
+    with zipfile.ZipFile(io.BytesIO(bundle)) as z:
+        entries = [(n, z.read(n)) for n in z.namelist()]
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # duplicate filename is the point
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, b in entries:
+                z.writestr(zipfile.ZipInfo(n), b)
+            z.writestr(zipfile.ZipInfo("patch.diff"), dict(entries)["patch.diff"])
+    (HERE / "py_receipt_dup.zip").write_bytes(buf.getvalue())
+    print(f"wrote py_receipt.zip ({len(bundle)} bytes), py_receipt_dup.zip and py_receipt_key.pem for run {RUN}")
 
 
 if __name__ == "__main__":
