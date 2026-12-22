@@ -506,6 +506,30 @@ def test_run_exploits_falls_back_to_single_proofs_when_the_chain_is_not_proven(t
     assert out["proven"]["finding_id"] == "RED" and calls["patch"] == ["RED"]
 
 
+def test_run_exploits_chains_a_link_triage_judged_harmless_alone(tmp_path, monkeypatch):
+    """An SSRF pinned to this site is often judged unlikely by itself; that is what a chain is for."""
+    repo = make_repo(tmp_path)
+    calls, seen = use_pipeline_fakes(monkeypatch, chain_confirmed=True)
+    weak = {**triaged("ssrf", "/preview", score=2, pid="SSRF"), "exploitable": False}
+    out = pipeline.run_exploits([triaged("open_redirect", "/go", pid="RED"), weak],
+                                IngestResult(root=repo, files=["server.js", "package.json"], truncated=False),
+                                object(), tmp_path / "run", top=3, patch=True)
+    assert calls["chain"] == [("RED", "SSRF")] and calls["prove"] == []
+    assert out["chain"]["confirmed"] is True
+    assert any(s.name == "canary" for s in seen["spec"].services)
+
+
+def test_run_exploits_does_not_chain_two_links_judged_unlikely(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    calls, _ = use_pipeline_fakes(monkeypatch, single_confirmed=False)
+    red, ssrf = ({**triaged(k, r, pid=i), "exploitable": False}
+                 for k, r, i in (("open_redirect", "/go", "RED"), ("ssrf", "/preview", "SSRF")))
+    pipeline.run_exploits([triaged("sql", "/login", pid="SQL"), red, ssrf],
+                          IngestResult(root=repo, files=["server.js", "package.json"], truncated=False),
+                          object(), tmp_path / "run", top=3)
+    assert calls["chain"] == [] and calls["prove"] == ["SQL"]
+
+
 def test_run_exploits_skips_the_chain_for_all_findings(tmp_path, monkeypatch):
     repo = make_repo(tmp_path)
     calls, _ = use_pipeline_fakes(monkeypatch, chain_confirmed=True, single_confirmed=True)

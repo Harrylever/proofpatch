@@ -50,7 +50,7 @@ def edited_run(tmp_path, change):
 @pytest.mark.parametrize("run_id", RUNS)
 def test_every_marker_proven_gallery_run_gives_a_receipt_that_verifies(run_id):
     result = json.loads((GALLERY / run_id / "result.json").read_text())
-    if result["exploit"]["proven"]["proof"] != "marker":
+    if (result["exploit"]["proven"] or {}).get("proof") != "marker":  # judged, or proven only as a chain
         with pytest.raises(receipt.ReceiptError):
             receipt.build(run_id, GALLERY / run_id, KEY)
         return

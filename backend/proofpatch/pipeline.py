@@ -441,8 +441,14 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     targets = exploitable if all_findings else exploitable[:top]
     out: dict = {"mode": "full", "sandbox": None, "tried": [], "proven": None, "proven_all": [],
                  "error_kind": None, "failure_kind": None, "chain": None, "chains": []}
-    # an open redirect + SSRF pair composes; a chain outranks single findings, so it is tried first
-    chain_pair = None if all_findings else chain_candidate(exploitable)
+    # an open redirect + SSRF pair composes; a chain outranks single findings, so it is tried first.
+    # Triage judges each path alone, and a link can be harmless alone (an SSRF pinned to this site),
+    # so one exploitable link is enough: the canary, not triage, decides whether the chain is real.
+    linkable = [f for f in ranked if f["parsed"] and f["path"].get("lang", "js") == lang
+                and f["path"].get("provable", True)]
+    chain_pair = None if all_findings else chain_candidate(linkable)
+    if chain_pair and not any(f["exploitable"] for f in chain_pair):
+        chain_pair = None
     others = {f["path"].get("lang", "js") for f in ranked
               if f["parsed"] and f["exploitable"] and f["path"].get("lang", "js") != lang}
     if others:
