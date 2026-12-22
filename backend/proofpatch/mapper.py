@@ -1837,6 +1837,32 @@ class _JsAnalyzer:
         return scope.declare(name)
 
     # --- binding ------------------------------------------------------------------------
+    def _replace(self, sym: tuple, val: Val, name: str, rhs: Node | None = None,
+                 scope: _JsScope | None = None) -> None:
+        """Bind `sym` to a whole new value. Fields tracked on the old object no longer describe it,
+        so each takes the new value, joined with the same field of any object the right-hand side
+        names. An assignment built from the object itself (`x = x || {}`) keeps its fields. Fields
+        are overwritten rather than dropped, so a join with an untouched branch stays conservative."""
+        self.state.set(sym, val, name)
+        props = [k[1] for k in self.state.fields if k[0] == sym]
+        if not props:
+            return
+        refs, stack = set(), [rhs] if rhs is not None and scope is not None else []
+        while stack:
+            n = stack.pop()
+            if n.type in {"identifier", "shorthand_property_identifier"}:
+                refs.add(scope.resolve(_text(n)))
+            stack.extend(n.named_children)
+        if sym in refs:
+            return
+        for prop in props:
+            new = val
+            for ref in refs:
+                fv = self.state.get_field(ref, prop) if ref is not None else None
+                if fv is not None:
+                    new = join(new, fv)
+            self.state.set_field(sym, prop, new)
+
     def _bind(self, pat: Node | None, val: Val, scope: _JsScope, line: int,
               kind: str = "assignment", rhs_sym: tuple | None = None) -> Val:
         if pat is None:
@@ -1849,7 +1875,7 @@ class _JsAnalyzer:
             if fv is not None:
                 val = fv  # `const { url } = event`: the field carries the taint, not `event` itself
             v = assign_step(val, name, self.file, line, kind)
-            self.state.set(sym, v, name)
+            self._replace(sym, v, name)
             return v
         if t == "pair_pattern":
             key, value = pat.child_by_field_name("key"), pat.child_by_field_name("value")
@@ -1869,8 +1895,10 @@ class _JsAnalyzer:
                 return self._bind(c, val, scope, line, "destructuring")
             return val
         if t in {"object_pattern", "array_pattern", "pattern_list"}:
+            # named fields belong to object properties: `[command]` reads index 0, not `.command`
+            field_sym = rhs_sym if t == "object_pattern" else None
             for c in pat.named_children:
-                self._bind(c, val, scope, line, "destructuring", rhs_sym=rhs_sym)
+                self._bind(c, val, scope, line, "destructuring", rhs_sym=field_sym)
             return val
         return val
 
@@ -2211,7 +2239,10 @@ class _JsAnalyzer:
         if name.type == "identifier":
             sym = self._declare_in(_text(name), target)
             v = assign_step(val, _text(name), self.file, _line(n), "assignment")
-            self.state.set(sym, v, _text(name))
+            if value is not None:
+                self._replace(sym, v, _text(name), value, scope)
+            else:
+                self.state.set(sym, v, _text(name))
             if value is not None and value.type in JS_CALLBACK_TYPES:
                 self.nested_funcs[sym] = (value, scope)  # called by name -> local call edge
         else:
@@ -2299,7 +2330,10 @@ class _JsAnalyzer:
                     name = _text(left)
                     sym = self._declare_in(name, scope)
                     v = assign_step(rv, name, self.file, _line(n), "assignment")
-                    self.state.set(sym, v, name)
+                    if t == "assignment_expression":
+                        self._replace(sym, v, name, right, scope)
+                    else:  # `x ||= {}` / `x += y` keep the object they started from
+                        self.state.set(sym, v, name)
                     return v
                 if left.type == "member_expression":
                     self._assign_member(left, rv, scope, _line(n))

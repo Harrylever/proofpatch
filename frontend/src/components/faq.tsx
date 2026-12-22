@@ -76,9 +76,10 @@ const ITEMS: QA[] = [
     q: "Where does my code run?",
     a: (
       <>
-        The public demo targets run on the worker&apos;s Docker sandbox with no internet, no published ports and a
-        read-only filesystem. Any other public repo runs in a throwaway Railway sandbox created for the run and
-        destroyed when it ends; pasted code is never run anywhere.
+        On the public site, prepared demo targets run in the worker&apos;s Docker sandbox with no internet, no published
+        ports and a read-only filesystem. Any other public repo runs in a throwaway Railway sandbox, created for the run
+        and destroyed when it ends, if the worker has remote sandboxes enabled; otherwise it is only read and reasoned
+        about. On a worker you host locally, runs use your own Docker sandbox. Pasted code is never run anywhere.
       </>
     ),
   },
@@ -96,8 +97,9 @@ const ITEMS: QA[] = [
     q: "Does the public site keep other visitors' runs?",
     a: (
       <>
-        No. The public worker lists only the saved runs in the gallery; a run you start is reachable by its run link
-        and is not added to the public ledger. Each visitor is also capped at a few runs an hour.
+        Yes, but it does not list them. The code you submit and the run&apos;s report and results are saved on the
+        worker, and anyone with the run link can open the run. The public ledger shows only the saved gallery runs. Each
+        visitor is also capped at a few runs an hour.
       </>
     ),
   },

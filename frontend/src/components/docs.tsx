@@ -613,11 +613,16 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
               PID limit, and a 60-second probe timeout. Probes run read-only and non-root.
             </P>
             <P>
-              Builds follow a deny-by-default network policy: a manifest-only dependency stage fetches packages, then
+              On the worker, builds follow a deny-by-default network policy: a manifest-only dependency stage fetches packages, then
               the app stage (source copy, build step) runs with <C>--network none</C>. Prepared targets are built once
               on the server at a pinned commit, and a public run starts from that image and only copies the source in,
               original or patched. Dockerfiles that cannot be split are tried offline first and refused unless{" "}
               <C>SANDBOX_BUILD_NETWORK=allow</C> is set explicitly.
+            </P>
+            <P>
+              Throwaway Railway sandboxes (<C>REMOTE_SANDBOX=1</C>) are the exception: when{" "}
+              <C>SANDBOX_BUILD_NETWORK</C> is unset they default to <C>allow</C>, so a build that fails offline is retried
+              with network access. Set <C>SANDBOX_BUILD_NETWORK=deny</C> on the worker to forbid that too.
             </P>
             <P>
               Patches may only edit source files — never a Dockerfile, <C>package.json</C>, <C>go.mod</C> or any other
@@ -635,7 +640,7 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
               rows={[
                 ["Files per repo", "200 (MAX_FILES)", "Larger repos are truncated; the run header says so when the cap is reached"],
                 ["Paths sent to triage", "15 (MAX_TRIAGE)", "The most dangerous candidates go to Nexus first"],
-                ["One run at a time", "Per worker", "A second request waits; /health shows the active run"],
+                ["One run at a time", "Per worker", "A second request is rejected with HTTP 409 and the active run_id; wait for that run to finish, then retry"],
                 ["Public repos only", "Today", "The patch is shown as a diff, not opened as a pull request"],
                 ["Pasted code", "Never run", "Reason-only: map, triage and a proposed proof"],
                 ["Dependency scan", "Advisory match, not exploited", "Coverage line always says how many packages were checked, unchecked or skipped"],
@@ -727,8 +732,9 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
               <C>runs/</C> are local files.
             </P>
             <P>
-              <span className="font-medium text-ink">Public site.</span> Nothing to remove: the public worker lists only
-              the saved gallery runs, never other visitors&apos; runs, and keeps no account of your code.
+              <span className="font-medium text-ink">Public site.</span> The public worker lists only the saved gallery
+              runs, never visitors&apos; runs. Unlisted is not deleted: the code you submit and the run&apos;s report and
+              results are saved on the worker, and there is no self-serve way to delete them.
             </P>
           </Section>
 
