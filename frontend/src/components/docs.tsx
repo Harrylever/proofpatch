@@ -669,10 +669,10 @@ uv run python -m proofpatch verify <receipt.zip> --key <path to proofpatch.pem>`
               The run page offers a title and an optional base branch. proofpatch creates a branch that changes only
               the patch&apos;s source files — the diff is applied exactly, and a patch whose context no longer matches
               the repository is refused rather than applied loosely — then opens the pull request. Asking again
-              returns the existing pull request, or reuses the branch after a failed attempt, but only while the base
-              branch has not moved; if it has, the attempt is refused with the reason, and you can delete the branch
-              or use a new run. Nothing is force-pushed. On a worker without the setup above, the patch stays
-              available as a diff.
+              returns the existing pull request. After a failed attempt, the branch is reused only when its content
+              matches the new attempt and its only parent is the current head of the requested base branch; anything
+              else is refused with the reason, and you can delete the branch or use a new run. Nothing is
+              force-pushed. On a worker without the setup above, the patch stays available as a diff.
             </P>
           </Section>
 
