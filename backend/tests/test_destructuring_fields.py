@@ -38,6 +38,20 @@ def _tainted(body: str) -> bool:
     "let a = {}, b = {}; a.cmd = req.body.cmd; b.cmd = 'safe'; [a, b] = [b, a]; execSync(b.cmd);",
     "let input = {}; input.cmd = req.body.cmd; [, input] = [1, input]; execSync(input.cmd);",
     "let input = {}; input.cmd = req.body.cmd; input = Object.freeze(input); execSync(input.cmd);",
+    # a spread copies the field when it is evaluated, before a later write to the source object
+    "const o = req.body; let input = {}; input.cmd = 'safe'; "
+    "input = {...o, after: (o.cmd = 'safe')}; execSync(input.cmd);",
+    # a literal argument carries the field through a call
+    "const keep = (x) => x; let input = {}; input.cmd = req.body.cmd; "
+    "input = keep({...input}); execSync(input.cmd);",
+    # a computed key can supply the selected property
+    "const safe = {}; safe.cmd = 'safe'; let input = {}; input.cmd = 'safe'; "
+    "({x: input} = {x: safe, ['x']: req.body}); execSync(input.cmd);",
+    "const safe = {}; safe.cmd = 'safe'; let input = {}; input.cmd = 'safe'; const k = req.query.k; "
+    "({x: input} = {x: safe, [k]: req.body}); execSync(input.cmd);",
+    "let input = {}; input.cmd = 'safe'; input = {cmd: 'safe', ['cmd']: req.body.cmd}; execSync(input.cmd);",
+    "const safe = {}; safe.cmd = 'safe'; let input = {}; input.cmd = 'safe'; "
+    "({x: input} = {x: safe, ...req.body}); execSync(input.cmd);",
 ])
 def test_request_taint_is_kept(body):
     assert _tainted(body)
@@ -54,6 +68,10 @@ def test_request_taint_is_kept(body):
     "let input = {}; input.cmd = 'x'; input = {...req.body, cmd: 'safe'}; execSync(input.cmd);",
     "let a = {}, b = {}; a.cmd = req.body.cmd; b.cmd = 'safe'; [a, b] = [b, a]; execSync(a.cmd);",
     "let input = {}; input.cmd = req.body.cmd; const o = {}; [input] = [o]; execSync(input.cmd);",
+    "const keep = (x) => x; const o = {}; o.cmd = req.body.cmd; let input = {}; input.cmd = 'safe'; "
+    "input = keep({cmd: 'safe', other: o}); execSync(input.cmd);",
+    "const safe = {}; safe.cmd = 'safe'; let input = {}; input.cmd = 'safe'; "
+    "({x: input} = {['x']: req.body, x: safe}); execSync(input.cmd);",
 ])
 def test_safe_fields_stay_safe(body):
     assert not _tainted(body)

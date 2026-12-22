@@ -1150,3 +1150,26 @@ def test_a_pr_that_changes_the_go_main_package_is_inconclusive(tmp_path):
     assert _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "b")
     assert not _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "a")
     assert not _go_entry_moved(_ex(1, lang="js"), tmp_path / "a", tmp_path / "b")
+
+
+def test_an_unrelated_go_main_does_not_move_a_dockerfile_entry(tmp_path):
+    from proofpatch.guard import _go_entry, _go_entry_moved
+    df = ("FROM golang:1.22\nCOPY . .\n# go build ./cmd/old\n"
+          "RUN go mod download && CGO_ENABLED=0 go build -ldflags=-s \\\n  -o /app/web ./cmd/web\nCMD [\"/app/web\"]\n")
+    base = {"go.mod": "module x\n", "cmd/web/main.go": GO_MAIN, "Dockerfile": df}
+    _write_tree(tmp_path / "a", base)
+    _write_tree(tmp_path / "b", base | {"cmd/admin/main.go": GO_MAIN})
+    _write_tree(tmp_path / "c", base | {"Dockerfile": df.replace("./cmd/web", "./cmd/admin"),
+                                        "cmd/admin/main.go": GO_MAIN})
+    assert _go_entry(tmp_path / "a") == ("cmd/web",)
+    assert not _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "b")
+    assert _go_entry_moved(_ex(1, lang="go"), tmp_path / "a", tmp_path / "c")
+
+
+def test_the_replay_stack_is_part_of_the_cache_generation():
+    from proofpatch.db import Store
+    plan = {"steps": [{"path": "/"}], "marker": "m"}
+    legacy = Store.plan_hash(plan, [])
+    assert legacy == Store.plan_hash(plan | {"lang": ""}, [])  # stored generations stay valid
+    js, go = Store.plan_hash(plan | {"lang": "js"}, []), Store.plan_hash(plan | {"lang": "go"}, [])
+    assert len({legacy, js, go}) == 3 and js == Store.plan_hash(plan | {"lang": "js"}, [])

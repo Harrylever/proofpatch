@@ -11,6 +11,7 @@ and running happens on throwaway Railway sandboxes (remote.RemoteDocker), never 
 import io
 import re
 import os
+import posixpath
 import shutil
 import subprocess
 import tarfile
@@ -256,15 +257,38 @@ def _replay_lang(app_root: Path, stack: dict, enrolled: str) -> str | None:
     return enrolled if enrolled in langs or not langs else None
 
 
-def _go_entry_moved(e: dict, base_root: Path, merged_root: Path) -> bool:
-    """True when a PR changes which Go main package would be built for this exploit's app folder."""
+GO_BUILD = re.compile(r"\bgo\s+(?:build|run|install)\b([^&|;\n]*)")
+
+
+def _go_entry(app_root: Path) -> tuple[str, ...]:
+    """The Go packages the sandbox builds here: those the repo's own Dockerfile names in its go
+    build/run/install commands, else the main package our generated Dockerfile picks."""
     from .sandbox import _go_main_package
 
+    own = app_root / "Dockerfile"
+    if not own.is_file():
+        return (posixpath.normpath(_go_main_package(app_root)),)
+    text = "\n".join(line for line in own.read_text(errors="replace").splitlines()
+                     if not line.lstrip().startswith("#"))
+    out: list[str] = []
+    text = re.sub(r"\\[ \t]*\n", " ", text)  # line continuations
+    for args in GO_BUILD.findall(re.sub(r'"\s*,\s*"', " ", text)):  # and RUN ["go", "build", ...]
+        words = [w.strip("\"'[],") for w in args.split()]
+        # a package is a path (`.`, `./cmd/web`, `main.go`, `example.com/x/cmd/web`); `-o` takes one too;
+        # `pkg@version` is a tool being installed
+        out += [posixpath.normpath(w) for prev, w in zip(["", *words], words)
+                if prev not in {"-o", "--o"} and not w.startswith("-") and not set("=@") & set(w)
+                and (w.startswith(".") or "/" in w or w.endswith(".go"))]
+    return tuple(out)
+
+
+def _go_entry_moved(e: dict, base_root: Path, merged_root: Path) -> bool:
+    """True when a PR changes which Go main package is built for this exploit's app folder."""
     folder = db.normalize_app_folder(e.get("app_folder") or "")
     if (e.get("plan") or {}).get("lang") != "go" or folder is None:
         return False
     before, after = base_root / folder, merged_root / folder
-    return before.is_dir() and after.is_dir() and _go_main_package(before) != _go_main_package(after)
+    return before.is_dir() and after.is_dir() and _go_entry(before) != _go_entry(after)
 
 
 class SandboxRunner:
