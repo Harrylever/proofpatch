@@ -59,9 +59,10 @@ def _req(n: Node | None) -> tuple[str | None, str | None]:
 @dataclass(eq=False)
 class Obj:
     id: str
-    kind: str  # app | router
+    kind: str  # app | router | plugin
     file: str
     line: int
+    prefix: str = ""  # fixed path prefix on the object itself (Hono basePath)
 
 
 @dataclass
@@ -93,6 +94,8 @@ class _Syms:
         self.exports: dict[str, Node | str] = {}                 # export name -> node, or a var name
         self.express_names: set[str] = set()
         self.router_names: set[str] = set()
+        self.fastify_names: set[str] = set()   # fastify() instances (default or named import)
+        self.hono_names: set[str] = set()      # Hono constructor (`new Hono()`)
         self.funcs: dict[str, Node] = {}                         # name -> function node
         self.enums: dict[str, Node] = {}                         # name -> enum declaration (module level)
         self.module_bindings: dict[str, Node] = {}               # module-level const -> initializer
@@ -120,6 +123,16 @@ class _Syms:
                 self.express_names.add(local)
             elif prop == "Router":
                 self.router_names.add(local)
+        elif spec == "fastify":
+            if kind in {"default", "namespace"} or prop == "fastify":
+                self.fastify_names.add(local)
+            else:
+                self.imports.setdefault(local, (spec, kind, prop))
+        elif spec == "hono":
+            if prop == "Hono":
+                self.hono_names.add(local)
+            else:
+                self.imports.setdefault(local, (spec, kind, prop))
         else:
             self.imports.setdefault(local, (spec, kind, prop))
 
@@ -249,7 +262,9 @@ def _pattern_names(pat: Node | None) -> set[str]:
         out.add(_text(pat))
     elif pat.type == "pair_pattern":  # `{ cmd: command }` binds `command`
         out |= _pattern_names(pat.child_by_field_name("value"))
-    elif pat.type in {"assignment_pattern", "object_pattern", "array_pattern", "rest_pattern"}:
+    elif pat.type in {"assignment_pattern", "object_assignment_pattern"}:  # `x = 1`, `{ x = 1 }`
+        out |= _pattern_names(pat.child_by_field_name("left"))
+    elif pat.type in {"object_pattern", "array_pattern", "rest_pattern"}:
         for c in pat.named_children:
             out |= _pattern_names(c)
     return out
@@ -441,9 +456,13 @@ class Discovery:
             return None
         if _req(fn) == ("express", None):  # require('express')()
             return "app"
+        if _req(fn) == ("fastify", None):  # require('fastify')({ logger: true })
+            return "app"
         if fn.type == "identifier":
             nm = _text(fn)
             if nm in s.express_names or nm == "express":
+                return "app"
+            if nm in s.fastify_names:
                 return "app"
             if nm in s.router_names or nm == "Router":
                 return "router"
@@ -453,6 +472,15 @@ class Discovery:
                     and (_text(o) in s.express_names or _text(o) == "express"
                          or _req(o) == ("express", None)):
                 return "router"
+        return None
+
+    def _new_kind(self, rel: str, n: Node) -> str | None:
+        """`new Hono()` -> 'app'."""
+        if n.type != "new_expression":
+            return None
+        ctor = n.child_by_field_name("constructor")
+        if ctor is not None and _text(ctor) in self.syms[rel].hono_names:
+            return "app"
         return None
 
     def _from_module(self, rel: str, spec: str, kind: str, prop: str | None, depth: int) -> Obj | None:
@@ -494,7 +522,21 @@ class Discovery:
             return self._expr(rel, n.named_children[0], depth + 1)
         if n.type == "identifier":
             return self._name(rel, _text(n), depth + 1)
+        if n.type == "new_expression":
+            return self._obj(rel, n, "app") if self._new_kind(rel, n) else None
         if n.type == "call_expression":
+            # Hono: new Hono().basePath('/api')
+            fn = n.child_by_field_name("function")
+            if fn is not None and fn.type == "member_expression":
+                prop = _text(fn.child_by_field_name("property"))
+                inner = fn.child_by_field_name("object")
+                if prop == "basePath" and inner is not None and self._new_kind(rel, inner):
+                    o = self._obj(rel, inner, "app")
+                    args = n.child_by_field_name("arguments")
+                    if not o.prefix and args and args.named_children \
+                            and _path_of(args.named_children[0]) is not None:
+                        o.prefix = _path_of(args.named_children[0]) or ""
+                    return o
             kind = self._ctor_kind(rel, n)
             if kind:
                 return self._obj(rel, n, kind)
@@ -599,11 +641,116 @@ class Discovery:
             if not changed:
                 break
 
+    def _plugin_fn(self, rel: str, n: Node | None, depth: int = 0) -> tuple[str, Node] | None:
+        """The function a `fastify.register(...)` argument names: inline, local, imported, or the
+        default export of `require('./routes')` / `import routes from './routes'`."""
+        if n is None or depth > 8:
+            return None
+        if n.type in FUNC_TYPES:
+            return rel, n
+        if n.type == "identifier":
+            s = self.syms[rel]
+            nm = _text(n)
+            if nm in s.funcs:
+                return rel, s.funcs[nm]
+            if nm in s.bindings:
+                return self._plugin_fn(rel, s.bindings[nm], depth + 1)
+            if nm in s.imports:
+                spec, kind, prop = s.imports[nm]
+                hit = self._imported_func(rel, spec, prop if kind == "named" else "default")
+                if hit is not None:
+                    return hit
+                if kind == "default":
+                    return self._module_default_fn(rel, spec)
+            return None
+        if n.type == "call_expression":
+            spec, _ = _req(n)
+            if spec:
+                return self._module_default_fn(rel, spec)
+            fn = n.child_by_field_name("function")
+            if fn is not None:
+                return self._callee(rel, fn)
+            return None
+        if n.type == "member_expression":
+            return self._callee(rel, n)
+        return None
+
+    def _module_default_fn(self, rel: str, spec: str) -> tuple[str, Node] | None:
+        target = self.ri.resolve_module(rel, spec)
+        if target is None or target not in self.syms:
+            return None
+        resolver = getattr(self.ri, "resolver", None)
+        if resolver is not None:
+            hit = resolver.export_of(target, "default",
+                                     lambda r: self.syms[r].exports if r in self.syms else {}, "default")
+            if hit is None:
+                return None
+            trel, exp = hit
+        else:
+            trel, exp = target, self.syms[target].exports.get("default")
+        if isinstance(exp, str):
+            node = self.syms[trel].funcs.get(exp)
+        elif exp is not None and exp.type == "identifier":
+            node = self.syms[trel].funcs.get(_text(exp))
+        else:
+            node = exp if exp is not None and exp.type in FUNC_TYPES else None
+        return (trel, node) if node is not None else None
+
+    def _bind_register_plugins(self) -> None:
+        """Fastify plugins: `fastify.register(routes, { prefix: '/api' })` mounts the plugin's
+        routes under the prefix, with the plugin's first parameter bound to a child object."""
+        for _ in range(4):  # nested registers settle in a pass or two
+            changed = False
+            for rel, s in self.syms.items():
+                for n in _walk(s.root):
+                    if n.type != "call_expression":
+                        continue
+                    fn, args_n = n.child_by_field_name("function"), n.child_by_field_name("arguments")
+                    if fn is None or fn.type != "member_expression" or args_n is None:
+                        continue
+                    if _text(fn.child_by_field_name("property")) != "register":
+                        continue
+                    recv = fn.child_by_field_name("object")
+                    args = args_n.named_children
+                    if recv is None or not args:
+                        continue
+                    parents = self._resolve_all(rel, recv)
+                    if not parents:
+                        continue
+                    plugin = self._plugin_fn(rel, args[0])
+                    if plugin is None:
+                        continue
+                    frel, fnode = plugin
+                    params = _param_list(fnode)
+                    if not params or not params[0]:
+                        continue
+                    prefix = ""
+                    if len(args) > 1 and args[1].type == "object":
+                        for c in args[1].named_children:
+                            if c.type == "pair":
+                                k, v = c.child_by_field_name("key"), c.child_by_field_name("value")
+                                if k is not None and _strval(k) == "prefix" and v is not None \
+                                        and v.type == "string":
+                                    prefix = _strval(v)
+                    child = self._obj(frel, fnode, "plugin")
+                    bound = self.param_objs.setdefault((frel, fnode.start_byte, params[0]), [])
+                    if child not in bound:
+                        bound.append(child)
+                        changed = True
+                    for parent in parents:
+                        edge = (prefix, child)
+                        if edge not in self.mounts.setdefault(parent.id, []):
+                            self.mounts[parent.id].append(edge)
+                            changed = True
+            if not changed:
+                break
+
     # ----- registration scan -----
     def scan(self) -> None:
         # pass 1: per-app Nest configuration, so no controller is emitted before it is known
         # (file order must not decide whether a route is versioned)
         self._collect_nest_versioning()
+        self._bind_register_plugins()
         for rel, s in self.syms.items():
             # setGlobalPrefix is called on the Nest app, wherever it is configured: main.ts imports
             # @nestjs/core, but immich does it in app.common.ts, which imports @nestjs/platform-express
@@ -956,6 +1103,22 @@ class Discovery:
             if prop == "use" and recv is not None:
                 self._mount(rel, recv, args, n)
                 return
+            if prop == "route" and recv is not None and len(args) >= 2 and _path_of(args[0]) is not None:
+                # Hono: app.route('/users', usersApp) mounts a sub-app
+                self._mount(rel, recv, args, n)
+                return
+            if prop == "route" and recv is not None and args and args[0].type == "object":
+                # Fastify: fastify.route({ method: 'GET', url: '/x', handler })
+                self._route_object(rel, n, recv, args[0])
+                return
+            if prop == "on" and recv is not None and len(args) >= 3 \
+                    and args[0].type in {"array", "string"}:
+                # Hono: app.on(['GET', 'POST'], '/x', handler) or app.on('GET', '/x', handler)
+                items = args[0].named_children if args[0].type == "array" else [args[0]]
+                for item in items:
+                    if item.type == "string":
+                        self._route(rel, n, _strval(item).lower(), recv, args[1:])
+                return
             if prop in HTTP_METHODS and recv is not None:
                 self._route(rel, n, prop, recv, args)
         if _text(fn).endswith("createServer"):
@@ -1010,6 +1173,49 @@ class Discovery:
         for obj in objs:
             self.routes.append((obj, method, path, n, handlers, rel, cond, non_prod))
 
+    def _route_object(self, rel: str, n: Node, recv: Node, obj_node: Node) -> None:
+        """Fastify route options object: `{ method, url, handler }` (method may be a list)."""
+        fields: dict[str, Node] = {}
+        for c in obj_node.named_children:
+            if c.type == "pair":
+                k, v = c.child_by_field_name("key"), c.child_by_field_name("value")
+                if k is not None and v is not None:
+                    fields[_strval(k) if k.type in {"string", "property_identifier", "identifier"} else _text(k)] = v
+            elif c.type == "shorthand_property_identifier":
+                fields[_text(c)] = self.syms[rel].funcs.get(_text(c), c)  # resolve `handler` to its function
+            elif c.type == "method_definition":
+                nm = c.child_by_field_name("name")
+                if nm is not None and _text(nm) == "handler":
+                    fields["handler"] = c  # `{ method, url, async handler(req, reply) { ... } }`
+        url_n, handler = fields.get("url") or fields.get("path"), fields.get("handler")
+        if url_n is None or handler is None:
+            return
+        path = _path_of(url_n)
+        if path is None:
+            return
+        method_n = fields.get("method")
+        methods: list[str] = []
+        if method_n is not None:
+            if method_n.type == "string":
+                methods = [_strval(method_n).lower()]
+            elif method_n.type == "array":
+                methods = [_strval(i).lower() for i in method_n.named_children if i.type == "string"]
+            elif method_n.type == "identifier":
+                bound = self.syms[rel].bindings.get(_text(method_n))
+                if bound is not None and bound.type == "string":
+                    methods = [_strval(bound).lower()]
+        if not methods:
+            return
+        objs = self._resolve_all(rel, recv)
+        if not objs:
+            if not self._safety_net_ok(recv, path, [handler]):
+                return
+            objs = [None]
+        cond, non_prod = _conditions(n)
+        for method in methods:
+            for obj in objs:
+                self.routes.append((obj, method, path, n, [handler], rel, cond, non_prod))
+
     @staticmethod
     def _safety_net_ok(recv: Node, path: str, handlers: list[Node]) -> bool:
         if recv.type not in {"identifier", "member_expression", "call_expression"}:
@@ -1033,7 +1239,7 @@ class Discovery:
         for oid, root in all_objs.items():
             if oid in child_ids or (oid not in by_obj and oid not in self.mounts):
                 continue
-            self._walk_obj(root, "", {oid}, root.kind == "app", by_obj, out, oid in self.served)
+            self._walk_obj(root, root.prefix, {oid}, root.kind == "app", by_obj, out, oid in self.served)
         for r in self.nest:
             r.full_path = _join(self.nest_prefix, r.full_path)
             out.append(r)
@@ -1047,7 +1253,7 @@ class Discovery:
                                   handlers, call, "high", cond, non_prod, mounted, served, obj.id))
         for pfx, child in self.mounts.get(obj.id, []):
             if child.id not in seen:
-                self._walk_obj(child, _join(prefix, pfx), seen | {child.id}, True, by_obj, out, served)
+                self._walk_obj(child, _join(prefix, pfx, child.prefix), seen | {child.id}, True, by_obj, out, served)
 
 
 # ----- Next.js file-based routes: App Router route handlers and Pages Router API routes -----
@@ -1070,10 +1276,10 @@ def _next_url(segments: list[str], app: bool = False) -> str | None:
             return None
         if not s or (s.startswith("(") and s.endswith(")")) or (app and s.startswith("@")):
             continue
-        m = re.fullmatch(r"\[\[\.\.\.(.+)\]\]|\[\.\.\.(.+)\]|\[(.+)\]", s)
+        m = re.fullmatch(r"\[\[\.\.\.(.+)\]\]|\[\.\.\.(.+)\]|\[\[(.+)\]\]|\[(.+)\]", s)
         if m:
             name = next(g for g in m.groups() if g)
-            out.append("*" + name if "..." in s else ":" + name)
+            out.append("*" + name if ("..." in s or s.startswith("[[")) else ":" + name)
         else:
             out.append(s)
     return "/" + "/".join(out) if out else "/"
@@ -1487,8 +1693,178 @@ def discover_next(ri) -> list[FoundRoute]:
     return out
 
 
+# ----- Remix, SvelteKit and Nuxt: file-based server routes ------------------------------------
+SVELTEKIT_ROUTE = re.compile(r"(?:^|/)src/routes/(?:(.+)/)?\+server\.[cm]?[jt]sx?$")
+REMIX_ROUTE = re.compile(r"(?:^|/)app/routes/(.+?)(?:/route)?\.[cm]?[jt]sx?$")
+REMIX_FOLDER_ROUTE = re.compile(r"(?:^|/)app/routes/[^/]+/route\.[cm]?[jt]sx?$")
+NUXT_ROUTE = re.compile(r"(?:^|/)server/(api|routes)/(.+)\.[cm]?[jt]s$")
+NUXT_METHOD_SUFFIX = re.compile(r"^(.*)\.(get|post|put|patch|delete|head|options)$", re.I)
+NEXT_ROUTE_FILE = re.compile(r"(?:^|/)route\.[cm]?[jt]sx?$")
+
+
+def framework_file(rel: str) -> str | None:
+    """Which meta-framework's server-route convention this file follows, if any."""
+    if REMIX_FOLDER_ROUTE.search(rel):
+        # Remix's folder form; Next.js allows the same path, and discovery tells them apart by what
+        # the file exports (loader/action or GET/POST)
+        return "remix"
+    if NEXT_APP_ROUTE.search(rel) or NEXT_PAGES_API.search(rel):
+        return "next"
+    if SVELTEKIT_ROUTE.search(rel):
+        return "sveltekit"
+    if REMIX_ROUTE.search(rel) and not NEXT_ROUTE_FILE.search(rel):
+        return "remix"
+    if NUXT_ROUTE.search(rel):
+        return "nuxt"
+    return None
+
+
+def _exported_named_fns(sym: "_Syms", root: Node, wanted: set[str]) -> list[tuple[str, Node, int]]:
+    """(exported name, function node, line) for each top-level export whose name is in `wanted`."""
+    out: list[tuple[str, Node, int]] = []
+    for n in root.named_children:
+        if n.type != "export_statement":
+            continue
+        decl, value = n.child_by_field_name("declaration"), n.child_by_field_name("value")
+        if decl is not None and decl.type == "function_declaration":
+            nm = decl.child_by_field_name("name")
+            if nm is not None and _text(nm) in wanted:
+                out.append((_text(nm), decl, _line(nm)))
+        elif decl is not None and decl.type == "lexical_declaration":
+            for d in decl.named_children:
+                if d.type != "variable_declarator":
+                    continue
+                nm, v = d.child_by_field_name("name"), d.child_by_field_name("value")
+                if nm is None or _text(nm) not in wanted or v is None:
+                    continue
+                fn = sym.funcs.get(_text(v)) if v.type == "identifier" else (v if v.type in FUNC_TYPES else None)
+                if fn is not None:
+                    out.append((_text(nm), fn, _line(nm)))
+        elif value is not None and value.type == "identifier" and _text(value) in wanted \
+                and _text(value) in sym.funcs:
+            out.append((_text(value), sym.funcs[_text(value)], _line(value)))
+        else:
+            for c in n.children:
+                if c.type != "export_clause":
+                    continue
+                for spec in c.named_children:
+                    nm, al = spec.child_by_field_name("name"), spec.child_by_field_name("alias")
+                    if nm is None:
+                        continue
+                    exported = _text(al or nm)
+                    if exported in wanted and _text(nm) in sym.funcs:
+                        out.append((exported, sym.funcs[_text(nm)], _line(spec)))
+    return out
+
+
+_NUXT_WRAPPERS = {"defineEventHandler", "eventHandler", "defineLazyEventHandler", "defineCachedEventHandler"}
+
+
+def _nuxt_unwrap(sym: "_Syms", node: Node | None, seen: frozenset = frozenset()) -> Node | None:
+    """The handler function behind a Nuxt export: a function, an identifier (its function or
+    initializer, following the binding once per name), or a `defineEventHandler(...)` wrapper."""
+    if node is None or node.type == "identifier":
+        if node is None:
+            return None
+        name = _text(node)
+        if name in seen:
+            return None
+        if name in sym.funcs:
+            return sym.funcs[name]
+        return _nuxt_unwrap(sym, sym.bindings.get(name), seen | {name})
+    if node.type in FUNC_TYPES:
+        return node
+    if node.type == "call_expression":
+        fn, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
+        if fn is None or _text(fn) not in _NUXT_WRAPPERS or args is None or not args.named_children:
+            return None
+        return _nuxt_unwrap(sym, args.named_children[0], seen)
+    return None
+
+
+def _nuxt_handler(sym: "_Syms", root: Node) -> Node | None:
+    """`export default defineEventHandler(async (event) => ...)`, unwrapped to the handler."""
+    for n in root.named_children:
+        if n.type != "export_statement" or not any(c.type == "default" for c in n.children):
+            continue
+        for c in n.named_children:
+            fn = _nuxt_unwrap(sym, c)
+            if fn is not None:
+                return fn
+    return None
+
+
+def discover_sveltekit(ri) -> list[FoundRoute]:
+    """SvelteKit endpoints: `src/routes/**/+server.ts` exporting GET/POST/... handlers."""
+    out: list[FoundRoute] = []
+    for rel in ri.idx:
+        m = SVELTEKIT_ROUTE.search(rel)
+        if not m:
+            continue
+        segs = m.group(1).split("/") if m.group(1) else []
+        url = _next_url(segs)
+        if url is None:
+            continue
+        sym, root = _Syms(rel, ri.idx[rel].root), ri.idx[rel].root
+        for method, fn, line in _exported_named_fns(sym, root, NEXT_METHODS):
+            out.append(FoundRoute(method, url, url, rel, line, [fn], fn, obj_id=f"sveltekit:{rel}"))
+    return out
+
+
+def discover_remix(ri) -> list[FoundRoute]:
+    """Remix flat routes: `app/routes/api.ping.ts` -> `/api/ping`; `loader` is GET, `action` POST."""
+    out: list[FoundRoute] = []
+    for rel in ri.idx:
+        m = REMIX_ROUTE.search(rel)
+        if not m or (NEXT_ROUTE_FILE.search(rel) and not REMIX_FOLDER_ROUTE.search(rel)):
+            continue
+        parts: list[str] = []
+        for seg in m.group(1).split("."):
+            if not seg or seg == "_index" or seg.startswith("_"):
+                continue  # pathless layout segments and the index marker are not in the URL
+            if seg == "$":
+                parts.append("*splat")
+            elif seg.startswith("$"):
+                parts.append(":" + seg[1:])
+            else:
+                parts.append(seg)
+        url = "/" + "/".join(parts) if parts else "/"
+        sym, root = _Syms(rel, ri.idx[rel].root), ri.idx[rel].root
+        for name, fn, line in _exported_named_fns(sym, root, {"loader", "action"}):
+            method = "GET" if name == "loader" else "POST"
+            out.append(FoundRoute(method, url, url, rel, line, [fn], fn, obj_id=f"remix:{rel}"))
+    return out
+
+
+def discover_nuxt(ri) -> list[FoundRoute]:
+    """Nuxt/Nitro server routes: `server/api/ping.get.ts` -> GET /api/ping."""
+    out: list[FoundRoute] = []
+    for rel in ri.idx:
+        m = NUXT_ROUTE.search(rel)
+        if not m:
+            continue
+        prefix, rest = m.group(1), m.group(2)
+        segs = rest.split("/")
+        method = "ANY"
+        sm = NUXT_METHOD_SUFFIX.match(segs[-1])
+        if sm:
+            segs[-1], method = sm.group(1), sm.group(2).upper()
+        if segs and segs[-1] == "index":
+            segs = segs[:-1]
+        url = _next_url(segs)
+        if url is None:
+            continue
+        url = _join("/api", url) if prefix == "api" else url
+        sym, root = _Syms(rel, ri.idx[rel].root), ri.idx[rel].root
+        fn = _nuxt_handler(sym, root)
+        if fn is None:
+            continue
+        out.append(FoundRoute(method, url, url, rel, _line(fn), [fn], fn, obj_id=f"nuxt:{rel}"))
+    return out
+
+
 def discover(ri) -> list[FoundRoute]:
     d = Discovery(ri)
     d._bind_params()
     d.scan()
-    return d.found() + discover_next(ri)
+    return d.found() + discover_next(ri) + discover_sveltekit(ri) + discover_remix(ri) + discover_nuxt(ri)

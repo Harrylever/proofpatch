@@ -23,7 +23,7 @@ from .refire import hits as _hits, probe_complete as _probe_complete, refire
 from .sandbox import Sandbox, SandboxError
 from .verification import classify_outcome, payload_variants
 
-SOURCE_EXTS = JS_EXTS | {".py", ".php"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
+SOURCE_EXTS = JS_EXTS | {".py", ".php", ".go"}  # source code only: never Dockerfile, requirements.txt, pyproject.toml
 NOT_EDITABLE = {"setup.py", "conftest.py", "sitecustomize.py"}  # Python files that run at build or import time
 PATCH_TOKENS = 8000
 MAX_EDITS = 6

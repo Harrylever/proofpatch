@@ -1,4 +1,4 @@
-"""Static lockfile parsers (stdlib only): npm, bun, pnpm, pip, uv/poetry, Pipfile, composer.
+"""Static lockfile parsers (stdlib only): npm, bun, pnpm, pip, uv/poetry, Pipfile, composer, Go modules.
 
 Nothing here runs repo code. Non-registry specs (file:, link:, workspace:, git, npm: aliases)
 are skipped and recorded in ``LockParse.skipped_entries``; a parse error becomes
@@ -16,7 +16,7 @@ SKIP_DIRS = {"node_modules", ".git", "vendor", ".venv", "dist", "build"}
 CONTAINER_DIRS = ("apps", "packages", "services")
 LOCKFILE_NAMES = {
     "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "requirements.txt",
-    "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock",
+    "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "go.mod", "go.sum",
 }
 _REQUIREMENTS_NAME = re.compile(r"^requirements[\w.-]*\.txt$")  # requirements*.txt (-prod, -dev, ...)
 BUN_LOCKB_REASON = ("binary bun.lockb cannot be read without the bun toolchain; "
@@ -316,6 +316,116 @@ def _parse_composer_lock(text: str, acc: _Acc) -> None:
                 acc.skip(f"{name}: no release version ({version or 'none'})")
 
 
+# ---------------------------------------------------------------- Go modules
+def _go_version(v: str) -> str:
+    v = v.strip()
+    return v if re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+incompatible)?", v) else ""
+
+
+def _parse_go_mod(text: str, acc: _Acc) -> None:
+    """`require` lines (single or in a block, `// indirect` marks a transitive dependency), with
+    `replace` directives applied first: a versioned replacement is recorded under its replacement
+    module and version, a local-directory replacement is skipped as a non-registry dependency."""
+    requires: list[tuple[str, str, bool]] = []
+    # (module, required version or None for module-wide) -> (replacement module or None, version)
+    replaces: dict[tuple[str, str | None], tuple[str | None, str | None]] = {}
+    section = ""
+    for raw in text.splitlines():
+        code = raw.split("//", 1)[0].strip()
+        indirect = "// indirect" in raw
+        if not code:
+            continue
+        head = code.split()[0]
+        if code.endswith("(") and head in {"require", "replace", "exclude", "retract"}:
+            section = head
+            continue
+        if code == ")":
+            section = ""
+            continue
+        if section == "require" or head == "require":
+            parts = code.split()[1:] if head == "require" else code.split()
+            if len(parts) >= 2 and (v := _go_version(parts[1])):
+                requires.append((parts[0], v, not indirect))
+        elif section == "replace" or head == "replace":
+            line = code[len("replace"):].strip() if head == "replace" else code
+            if "=>" not in line:
+                continue
+            left, right = line.split("=>", 1)
+            lparts = left.split()
+            old = lparts[0]
+            old_ver = lparts[1] if len(lparts) > 1 and _go_version(lparts[1]) else None
+            rparts = right.split()
+            if not rparts:
+                continue
+            if rparts[0].startswith((".", "/")):
+                replaces[(old, old_ver)] = (None, None)  # local directory, not a registry module
+            elif len(rparts) >= 2 and (v := _go_version(rparts[1])):
+                replaces[(old, old_ver)] = (rparts[0], v)
+    for mod, ver, direct in requires:
+        # a version-specific replace applies only to that required version; a module-wide one to all
+        new, rver = replaces.get((mod, ver), replaces.get((mod, None), (None, None)))
+        if (mod, ver) in replaces or (mod, None) in replaces:
+            if new is None:
+                acc.skip(f"{mod}@{ver}: replaced by a local directory (not a registry module)")
+                continue
+            acc.add(new, rver, direct)
+        else:
+            acc.add(mod, ver, direct)
+
+
+def _go_replace_map(text: str) -> dict[str, tuple[set[str], bool, set[str]]]:
+    """module -> (replaced versions, module-wide flag, versions of the same module that replace it)."""
+    out: dict[str, tuple[set[str], bool, set[str]]] = {}
+    section = ""
+    for raw in text.splitlines():
+        code = raw.split("//", 1)[0].strip()
+        if not code:
+            continue
+        head = code.split()[0]
+        if code.endswith("(") and head in {"require", "replace", "exclude", "retract"}:
+            section = head
+            continue
+        if code == ")":
+            section = ""
+            continue
+        if section != "replace" and head != "replace":
+            continue
+        line = code[len("replace"):].strip() if head == "replace" else code
+        if "=>" not in line:
+            continue
+        left, right = line.split("=>", 1)
+        lparts, rparts = left.split(), right.split()
+        if not lparts or not rparts:
+            continue
+        mod = lparts[0]
+        old_ver = lparts[1] if len(lparts) > 1 and _go_version(lparts[1]) else None
+        new_ver = rparts[1] if len(rparts) >= 2 and _go_version(rparts[1]) else None
+        versions, all_, keep = out.get(mod, (set(), False, set()))
+        if old_ver is None:
+            all_ = True
+        else:
+            versions = versions | {old_ver}
+        if new_ver and rparts[0] == mod:  # a fork's version says nothing about this module's
+            keep = keep | {new_ver}
+        out[mod] = (versions, all_, keep)
+    return out
+
+
+def _parse_go_sum(text: str, acc: _Acc, replaces: dict | None = None) -> None:
+    replaces = replaces or {}
+    for raw in text.splitlines():
+        parts = raw.split()
+        if len(parts) < 2:
+            continue
+        mod, ver = parts[0], parts[1].removesuffix("/go.mod")
+        if mod in replaces:
+            versions, all_, keep = replaces[mod]
+            if (all_ or ver in versions) and ver not in keep:
+                continue  # superseded by a go.mod replace directive
+        if (v := _go_version(ver)):
+            acc.add(mod, v, False)
+
+
 # ---------------------------------------------------------------- public API
 def _kind(path: Path) -> str | None:
     n = path.name
@@ -337,7 +447,8 @@ def parse_lockfile(path: Path, root: Path) -> LockParse | None:
     if kind == "bun.lockb":
         return LockParse(rel, [], BUN_LOCKB_REASON)
     eco = "PyPI" if kind in ("requirements.txt", "uv.lock", "poetry.lock", "Pipfile.lock") \
-        else "Packagist" if kind == "composer.lock" else "npm"
+        else "Packagist" if kind == "composer.lock" \
+        else "Go" if kind in ("go.mod", "go.sum") else "npm"
     acc = _Acc(rel, eco)
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -353,6 +464,13 @@ def parse_lockfile(path: Path, root: Path) -> LockParse | None:
             _parse_toml_lock(text, acc, direct=kind == "uv.lock")
         elif kind == "Pipfile.lock":
             _parse_pipfile_lock(text, acc)
+        elif kind == "go.mod":
+            _parse_go_mod(text, acc)
+        elif kind == "go.sum":
+            mod_path = path.parent / "go.mod"
+            replaces = _go_replace_map(mod_path.read_text(errors="replace")) \
+                if mod_path.is_file() else {}
+            _parse_go_sum(text, acc, replaces)
         else:
             _parse_composer_lock(text, acc)
     except Exception as exc:  # noqa: BLE001 - a bad lockfile must never abort the scan

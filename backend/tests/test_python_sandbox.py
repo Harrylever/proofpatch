@@ -611,6 +611,20 @@ def test_run_exploits_uses_the_mapped_candidate_language_not_the_triaged_subset(
     assert "tried" not in seen and "Python findings" in out["error"]
 
 
+def test_a_mixed_repo_without_javascript_keeps_a_sandbox_for_a_language_it_has():
+    from types import SimpleNamespace
+
+    from proofpatch.pipeline import pick_lang
+
+    def pick(*langs):
+        return pick_lang([SimpleNamespace(lang=x) for x in langs])
+
+    assert pick("python", "go") == pick("go", "python") == "python"  # Go support must not move a Python repo
+    assert pick("go", "php") == "php"
+    assert pick("go", "js") == pick("js", "python", "go") == "js"
+    assert pick("go") == "go" and pick() == "js"
+
+
 # --- CodeRabbit review on PR #30 ---------------------------------------------------------------
 
 def test_entry_outside_the_manifest_dir_uses_the_entrys_own_directory(tmp_path):

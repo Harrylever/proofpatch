@@ -4,7 +4,8 @@ import { FooterSkyline } from "@/components/footer-skyline";
 import { REPO_URL, SITE_TAGLINE } from "@/lib/site";
 
 const LINKS: { label: string; href: string; external?: boolean }[] = [
-  { label: "Docs", href: `${REPO_URL}#readme`, external: true },
+  { label: "Docs", href: "/docs" },
+  { label: "FAQ", href: "/#faq" },
   { label: "Ledger", href: "/#saved" },
   { label: "Trust", href: `${REPO_URL}/blob/main/SECURITY.md`, external: true },
   { label: "Source on GitHub", href: REPO_URL, external: true },

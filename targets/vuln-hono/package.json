@@ -1,0 +1,10 @@
+{
+  "name": "vuln-hono-target",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Deliberately vulnerable demo target for proofpatch. Never deploy.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "@hono/node-server": "^1.13.7", "better-sqlite3": "^11.3.0", "hono": "^4.6.14" }
+}

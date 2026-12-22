@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore, Fragment } from "react";
+import Link from "next/link";
 import { ClosingCta } from "@/components/closing";
+import { Faq } from "@/components/faq";
 import { Findings } from "@/components/findings";
 import { Gallery } from "@/components/gallery";
 import { Benchmarks, Comparison, LabLive, Platform, Pricing, ProofStrip, SeamBand, SeamHero } from "@/components/landing";
@@ -19,7 +21,6 @@ import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/st
 import { TrustNote } from "@/components/trust";
 import { getHealth, getReport, normalizeRepoUrl, startRun, type Health, type Mode, type RunReportText } from "@/lib/api";
 import { shortSource } from "@/lib/format";
-import { REPO_URL } from "@/lib/site";
 import { useRun } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -175,10 +176,9 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
             <nav aria-label="Primary" className="hidden flex-wrap gap-8 text-[15px] text-[#fbfaf9]/75 lg:flex">
               <a href="#how" className="transition-colors hover:text-[#fbfaf9]">How it works</a>
               <a href="#platform" className="transition-colors hover:text-[#fbfaf9]">Platform</a>
-              <a href="#ledger" className="transition-colors hover:text-[#fbfaf9]">Ledger</a>
-              <a href="#bench" className="transition-colors hover:text-[#fbfaf9]">Benchmarks</a>
               <a href="#pricing" className="transition-colors hover:text-[#fbfaf9]">Pricing</a>
-              <a href={`${REPO_URL}#readme`} target="_blank" rel="noreferrer" className="transition-colors hover:text-[#fbfaf9]">Docs</a>
+              <a href="#faq" className="transition-colors hover:text-[#fbfaf9]">FAQ</a>
+              <Link href="/docs" className="transition-colors hover:text-[#fbfaf9]">Docs</Link>
             </nav>
             <div className="flex items-center gap-5">
               {/* Status is ambient context, not an action: smallest and quietest, first in the row. */}
@@ -225,6 +225,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
               </Reveal>
             </div>
             <Pricing />
+            <Faq />
             <div className="mx-auto w-full max-w-[1120px] px-5 sm:px-8">
               <ClosingCta />
             </div>

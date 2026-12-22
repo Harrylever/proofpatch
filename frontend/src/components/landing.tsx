@@ -60,9 +60,9 @@ export function SeamHero({
 
       <div className={cn(CONTAINER, "relative py-28 text-center sm:py-36")}>
         <p className="hero-rise mx-auto mb-8 max-w-[64ch] text-[15px] leading-relaxed text-balance text-lab-quiet" style={rise(80)}>
-          Coming next: PR Guard re-fires every past exploit on every pull request.{" "}
-          <a href="#platform" className="whitespace-nowrap text-signal-dark underline-offset-4 hover:underline">
-            See the platform
+          New: PR Guard re-fires every past exploit on every pull request.{" "}
+          <a href="/docs#guard" className="whitespace-nowrap text-signal-dark underline-offset-4 hover:underline">
+            How PR Guard works
           </a>
         </p>
         <h1
@@ -218,7 +218,7 @@ export function SeamBand() {
 const STATS: { value: string; label: string; ours?: boolean }[] = [
   { value: "<1¢", label: "model spend per run on a small app" },
   { value: "2 / 2", label: "mapped OWASP NodeGoat flaws proven" },
-  { value: "7", label: "frameworks exploited and patched" },
+  { value: "13", label: "frameworks exploited and patched" },
   { value: "0", label: "findings without a working exploit", ours: true },
 ];
 
@@ -325,10 +325,10 @@ function SandboxConsole() {
 
 const LEDGER: { repo: string; flaw: string }[] = [
   { repo: "OWASP/NodeGoat", flaw: "eval" },
+  { repo: "demo/go-gin-app", flaw: "login" },
+  { repo: "demo/fastify-app", flaw: "login" },
+  { repo: "demo/nuxt-app", flaw: "ping" },
   { repo: "demo/django-app", flaw: "search" },
-  { repo: "demo/laravel-app", flaw: "ping" },
-  { repo: "demo/nextjs-app", flaw: "ping" },
-  { repo: "demo/nestjs-app", flaw: "login" },
 ];
 
 function LedgerStrip() {
@@ -429,8 +429,9 @@ export function Comparison() {
 const PLATFORM: { title: string; body: string; snippet: string; live?: boolean }[] = [
   {
     title: "PR Guard",
-    body: "Re-fires every proven exploit on each pull request, and blocks the merge if one comes back.",
-    snippet: "proofpatch/re-fire — 11 exploits, 0 returned",
+    body: "Re-fires every proven exploit on each pull request, and fails the check if one comes back — mark it required to block the merge.",
+    snippet: "proofpatch / re-fire — 11 exploits, 0 returned",
+    live: true,
   },
   {
     title: "Proof receipts",
@@ -453,8 +454,8 @@ const PLATFORM: { title: string; body: string; snippet: string; live?: boolean }
     snippet: "npx proofpatch prove POST /login",
   },
   {
-    title: "Seven frameworks",
-    body: "Express, NestJS, FastAPI, Flask, Next.js, Django and Laravel. Fastify and Koa are next.",
+    title: "Thirteen frameworks",
+    body: "Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, Go (net/http, Gin, Echo, Fiber, Chi, gorilla/mux), FastAPI, Flask, Django and Laravel. Koa is next.",
     snippet: "SQLi · RCE · command injection · SSRF · open redirect",
     live: true,
   },
@@ -547,16 +548,17 @@ export function Benchmarks() {
 
 /* ── Pricing ──────────────────────────────────────────────── */
 
-const TIERS: { name: string; price: string; note: string; features: string[]; dark?: boolean }[] = [
+const TIERS: { name: string; price: string; note: string; features: string[]; dark?: boolean; smallPrice?: boolean }[] = [
   {
     name: "Open",
     price: "Free",
     note: "Public repos, on the public ledger",
-    features: ["Unlimited proofs on public code", "Seven frameworks", "Shareable replays"],
+    features: ["Unlimited proofs on public code", "Thirteen frameworks", "Shareable replays"],
   },
   {
     name: "Team",
-    price: "$10",
+    price: "Coming soon",
+    smallPrice: true,
     note: "Private repos, per proven fix",
     features: ["PR Guard on every pull request", "Proof receipts", "Live targets with recorded logins"],
     dark: true,
@@ -577,7 +579,9 @@ export function Pricing() {
         {TIERS.map((t) => (
           <div key={t.name} className={cn("flex flex-col p-9", t.dark ? "bg-ink text-paper" : "border border-hairline")}>
               <h3 className="m-0 text-xl font-medium">{t.name}</h3>
-              <div className="mt-8 mb-2 text-[clamp(2.5rem,4vw,3.75rem)] leading-none font-semibold tracking-[-0.045em] whitespace-nowrap">{t.price}</div>
+              <div className="mt-8 mb-2 flex min-h-[clamp(2.5rem,4vw,3.75rem)] items-end leading-none font-semibold tracking-[-0.045em] whitespace-nowrap">
+                <span className={t.smallPrice ? "text-[clamp(1.5rem,2.4vw,2rem)]" : "text-[clamp(2.5rem,4vw,3.75rem)]"}>{t.price}</span>
+              </div>
               <p className={cn("mb-9 text-[15px]", t.dark ? "text-lab-quiet" : "text-quiet")}>{t.note}</p>
               <ul className="m-0 list-disc pl-4.5 text-[15px] leading-[2.1]">
                 {t.features.map((f) => (
@@ -588,7 +592,7 @@ export function Pricing() {
         ))}
       </div>
       <p className="mt-6 text-sm text-quiet">
-        PR Guard, proof receipts and live targets are proposed features, not live yet.
+        Proof receipts and live targets are proposed features, not live yet.
       </p>
     </section>
   );

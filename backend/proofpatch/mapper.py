@@ -18,7 +18,7 @@ import tree_sitter_typescript as tsts
 from tree_sitter import Language, Node, Parser
 
 from .jsresolver import MODULE_EXTS, ModuleResolver
-from .routes import FoundRoute, _param_list, _param_names, _Syms, discover
+from .routes import FoundRoute, _param_list, _param_names, _Syms, discover, framework_file, is_next_file
 from .dataflow import (SCHEMA_VERSION, ANALYSIS_BUDGET, MAX_CALL_DEPTH, MAX_CALL_EDGES,
                        MAX_CONTEXTS_PER_FUNCTION, MAX_HOPS, MAX_LOOP_ITERATIONS, ProgramState, Val, SAFE,
                        assign_step, bound_val, combine, flow_confidence, join, merge_steps,
@@ -42,9 +42,131 @@ def _parser_for(rel: str) -> Parser:
 
 HTTP_METHODS = {"get", "post", "put", "delete", "patch", "all"}
 INPUT_PREFIXES = ("req.body", "req.query", "req.params", "req.headers", "req.cookies",
-                  "req.nextUrl", "request.nextUrl")  # last two: Next.js App Router request objects
+                  "req.nextUrl", "request.nextUrl",  # last two: Next.js App Router request objects
+                  "req.url", "request.url",  # the request URL itself: new URL(request.url)
+                  "request.body", "request.query", "request.params", "request.headers",  # Fastify
+                  "request.cookies")
 NEXT_BODY_CALLS = {"req.json", "request.json", "req.formData", "request.formData", "req.text",
                    "request.text", "req.blob", "request.blob"}
+# Hono: request input is read through method calls on `c.req` (`c.req.query('cmd')`, `await c.req.json()`)
+HONO_REQ_RE = re.compile(r"^[A-Za-z_$][\w$]*\.req\.(query|param|json|text|parseBody|formData|header|"
+                         r"queries|arrayBuffer|valid)$")
+
+
+def _is_hono_input_call(n: Node) -> bool:
+    if n.type != "call_expression":
+        return False
+    fn = n.child_by_field_name("function")
+    return fn is not None and fn.type == "member_expression" and bool(HONO_REQ_RE.match(_text(fn)))
+
+
+# Meta-framework request input (SvelteKit, Remix, Nuxt): request bodies, URL search params, route
+# params and Nitro's event helpers.
+REQUEST_BODY_RE = re.compile(r"(?:^|\.)(?:request|req)\.(json|formData|text|blob|arrayBuffer)$")
+FRAMEWORK_PARAMS_RE = re.compile(r"^(?:event\.)?params(?:\.[\w$]+)*$")
+NUXT_INPUT_FUNCS = {"getQuery", "readBody", "readRawBody", "getRouterParam", "getHeader",
+                    "getHeaders", "readMultipartFormData", "getValidatedQuery", "getRequestURL"}
+
+
+def _framework_input(n: Node, rel: str) -> str | None:
+    """Source text when `n` reads request input through a meta-framework's own API."""
+    fw = framework_file(rel)
+    if fw is None:
+        return None
+    if n.type == "call_expression":
+        fn = n.child_by_field_name("function")
+        if fn is None:
+            return None
+        if fn.type == "member_expression":
+            t = _text(fn)
+            if REQUEST_BODY_RE.search(t):
+                return f"{t}()"
+            if fw == "nuxt" and _text(fn.child_by_field_name("property")) in NUXT_INPUT_FUNCS:
+                return _text(n)
+        elif fn.type == "identifier" and fw == "nuxt" and _text(fn) in NUXT_INPUT_FUNCS:
+            return _text(n)
+    elif n.type == "member_expression":
+        t = _text(n)
+        if FRAMEWORK_PARAMS_RE.match(t):
+            return t
+    return None
+
+
+def _search_params(n: Node) -> tuple[Node | None, str] | None:
+    """(receiver node, source text) for `X.searchParams.get(...)` (getAll/has too) or `X.searchParams`.
+    Whether the receiver is request-derived is checked by the caller: a constant
+    `new URL('https://example.test/')` is not request input."""
+    if n.type == "call_expression":
+        fn = n.child_by_field_name("function")
+        if fn is None or fn.type != "member_expression":
+            return None
+        if _text(fn.child_by_field_name("property")) not in {"get", "getAll", "has"}:
+            return None
+        obj = fn.child_by_field_name("object")
+        if obj is None or obj.type != "member_expression" \
+                or _text(obj.child_by_field_name("property")) != "searchParams":
+            return None
+        return obj.child_by_field_name("object"), _text(n)
+    if n.type == "member_expression" and _text(n.child_by_field_name("property")) == "searchParams":
+        return n.child_by_field_name("object"), _text(n)
+    return None
+
+
+def _request_seeds(handler: Node, rel: str) -> dict[str, str]:
+    """Request input a file-routed handler receives through its parameters, by the name it is bound
+    to: `{ params: p }` -> `p`, `{ url }` -> `url`, `event` -> `event.url`/`event.params`."""
+    fw = framework_file(rel)
+    params = handler.child_by_field_name("parameters")
+    if params is not None:
+        named = [c for c in params.named_children if c.type != "comment"]
+    else:  # `event => ...`
+        single = handler.child_by_field_name("parameter")
+        named = [single] if single is not None else []
+    if fw not in {None, "sveltekit", "remix", "next"} or not named:
+        return {}
+    pat = named[0]
+    if fw is None and any(c.type == "decorator" for c in pat.children):
+        return {}  # a NestJS parameter: its decorator says what it holds
+    if pat.type in {"required_parameter", "optional_parameter"}:
+        pat = pat.child_by_field_name("pattern") or pat
+    labels = {"params": "route params", "url": "request URL", "request": "request"}
+    out: dict[str, str] = {}
+    if pat.type == "identifier":
+        nm = _text(pat)
+        if is_next_file(rel):  # the first argument is the request itself
+            out |= {f"{nm}.url": labels["url"], f"{nm}.nextUrl": labels["url"]}
+        if fw in {"sveltekit", "remix"}:
+            out |= {f"{nm}.params": labels["params"], f"{nm}.request": labels["request"]}
+        if fw == "sveltekit":
+            out[f"{nm}.url"] = labels["url"]
+    elif pat.type == "object_pattern" and fw in {"sveltekit", "remix"}:
+        wanted = {"params", "request"} | ({"url"} if fw == "sveltekit" else set())
+        for c in pat.named_children:
+            key, target = _text(c), c
+            if c.type == "pair_pattern":
+                key, target = _text(c.child_by_field_name("key")), c.child_by_field_name("value")
+            elif c.type == "object_assignment_pattern":  # `{ params = {} }`
+                target = c.child_by_field_name("left")
+                key = _text(target)
+            if key not in wanted:
+                continue
+            for nm in _pattern_vars(target):
+                if key == "request":
+                    out[f"{nm}.url"] = labels["url"]
+                else:
+                    out[nm] = labels[key]
+    elif pat.type == "object_pattern":  # Express, Fastify, Next.js: `({ body, query: q }, res) => ...`
+        for c in pat.named_children:
+            key, target = _text(c), c
+            if c.type == "pair_pattern":
+                key, target = _js_key(c.child_by_field_name("key")), c.child_by_field_name("value")
+            elif c.type == "object_assignment_pattern":
+                key = _text(c.child_by_field_name("left"))
+            if f"req.{key}" in INPUT_PREFIXES:
+                out |= {nm: f"req.{key}" for nm in _pattern_vars(target)}
+    return out
+
+
 FUNC_TYPES = {"arrow_function", "function_expression", "function", "function_declaration",
               "generator_function", "method_definition"}
 NEST_INPUTS = {"Body", "Param", "Query", "Headers", "Req", "Ip", "Session", "UploadedFile"}
@@ -1437,13 +1559,19 @@ def _next_params(handler: Node) -> list[str]:
 
 
 def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> list[Source]:
-    from .routes import is_next_file
     seen: dict[str, Source] = {}
+    nest_inputs = _nest_param_inputs(handler, ri, rel)
+    nest_names = {name for name, *_ in nest_inputs}
+    seeds = _request_seeds(handler, rel)
     for n in _body_walk(handler):
         if n.type == "member_expression":
             t = _text(n)
             for p in INPUT_PREFIXES:
                 if t == p or t.startswith(p + "."):
+                    # a NestJS @Req() parameter named `request` is described by its decorator, not
+                    # by the Fastify-style `request.*` prefix
+                    if p.startswith("request.") and _base_ident(n) in nest_names:
+                        break
                     seen.setdefault(t, Source(t, _line(n)))
                     break
             if is_next_file(rel) and _base_ident(n) in _next_params(handler):
@@ -1452,16 +1580,30 @@ def _sources(handler: Node, ri: "RepoIndex | None" = None, rel: str = "") -> lis
             fn = n.child_by_field_name("function")
             if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
                 seen.setdefault(f"{_text(fn)}()", Source(f"{_text(fn)}()", _line(n)))
-    for _, label, line, _ in _nest_param_inputs(handler, ri, rel):
+        elif n.type == "call_expression" and _is_hono_input_call(n):
+            seen.setdefault(_text(n), Source(_text(n), _line(n)))
+        fsrc = _framework_input(n, rel)
+        if fsrc:
+            seen.setdefault(fsrc, Source(fsrc, _line(n)))
+        if n.type == "member_expression" and _text(n) in seeds:  # `event.url`, `args.params`
+            seen.setdefault(_text(n), Source(_text(n), _line(n)))
+    for _, label, line, _ in nest_inputs:
         seen.setdefault(label, Source(label, line))
     if is_next_file(rel):
         for pname in _next_params(handler):
             if not any(s.expr.startswith(pname) for s in seen.values()):
                 seen.setdefault(pname, Source(pname, _line(handler)))
+    for name in seeds:
+        if "." not in name:
+            seen.setdefault(name, Source(name, _line(handler)))
     return sorted(seen.values(), key=lambda s: s.line)
 
 
 # ---------- light taint: does request input reach this call? ----------
+
+# a handler that names its request object may read it, by member or by `const { body } = req`
+REQUEST_NAME_RE = re.compile(r"\breq(?:uest)?\b")
+
 
 def _input_prefix(t: str) -> bool:
     return any(t == p or t.startswith(p + ".") for p in INPUT_PREFIXES)
@@ -1476,6 +1618,10 @@ def _base_ident(n: Node) -> str | None:
     return _text(n) if n.type == "identifier" else None
 
 
+# a binding with a default value: `x = 1` in parameters, arrays and `{ a: x = 1 }`; `{ x = 1 }`
+JS_DEFAULT_PATTERNS = {"assignment_pattern", "object_assignment_pattern"}
+
+
 def _pattern_vars(pat: Node | None) -> list[str]:
     """Names bound by a pattern: `{ a, b: c }`, `[x, ...rest]`, or a plain identifier."""
     if pat is None:
@@ -1486,7 +1632,7 @@ def _pattern_vars(pat: Node | None) -> list[str]:
                [_text(x) for x in pat.named_children if x.type == "identifier"]
     if pat.type == "pair_pattern":
         return _pattern_vars(pat.child_by_field_name("value"))
-    if pat.type == "assignment_pattern":
+    if pat.type in JS_DEFAULT_PATTERNS:
         return _pattern_vars(pat.child_by_field_name("left"))
     out: list[str] = []
     for c in pat.named_children:
@@ -1503,15 +1649,23 @@ def _expr_taint(n: Node | None, tainted: dict[str, str], where: str = "") -> str
         fn = n.child_by_field_name("function")
         if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
             return f"{_text(fn)}() ({at})"  # await req.json(): the request body itself
+        if _is_hono_input_call(n):
+            return f"{_text(n)} ({at})"  # Hono: c.req.query('cmd'), await c.req.json()
+        fsrc = _framework_input(n, where)
+        if fsrc:
+            return f"{fsrc} ({at})"
     if n.type == "member_expression":
         t = _text(n)
         if t in tainted:  # exact key: `dto.qty` mapped to "" means the field is known safe
             return tainted[t] or None
+        fsrc = _framework_input(n, where)
+        if fsrc:
+            return f"{fsrc} ({at})"
+        base = _base_ident(n)
+        if base is not None and base in tainted:  # @Req() request: the whole object is input
+            return tainted[base] or None
         if _input_prefix(t):
             return f"{t} ({at})"
-        base = _base_ident(n)
-        if base is not None and base in tainted:
-            return tainted[base] or None
         return _child_taint(n, tainted, where)
     if n.type == "identifier":
         return tainted.get(_text(n)) or None
@@ -1575,6 +1729,74 @@ class _JsScope:
         return s
 
 
+JS_WRAPPERS = {"await_expression", "parenthesized_expression", "non_null_expression", "type_assertion",
+               "as_expression", "satisfies_expression"}
+
+
+def _unwrap_js(n: Node) -> Node:
+    while n.type in JS_WRAPPERS:
+        inner = next((c for c in n.named_children if c.type not in {
+            "type_annotation", "type_identifier", "generic_type", "union_type", "predefined_type",
+            "type_arguments", "comment"}), None)
+        if inner is None:
+            break
+        n = inner
+    return n
+
+
+def _js_key(key: Node | None) -> str | None:
+    """The property name of an object literal or pattern key; None when it is computed at run time."""
+    if key is not None and key.type == "computed_property_name":
+        key = key.named_children[0] if key.named_children else None
+        if key is None or key.type not in {"string", "number", "template_string"} or _is_dynamic(key):
+            return None
+    if key is None:
+        return ""
+    return _string_value(key) if key.type in {"string", "template_string"} else _text(key)
+
+
+def _sets_prototype(c: Node) -> bool:
+    """`__proto__: x` in a literal sets its prototype; `['__proto__']: x` is an ordinary property."""
+    key = c.child_by_field_name("key") if c.type == "pair" else None
+    return key is not None and key.type != "computed_property_name" and _js_key(key) == "__proto__"
+
+
+def _is_defined(n: "Node | str | None") -> bool:
+    """A literal that is never undefined, so a destructuring default does not apply to it."""
+    return n is not None and not isinstance(n, str) and _unwrap_js(n).type in {
+        "string", "template_string", "number", "true", "false", "null", "regex", "object", "array",
+        *JS_CALLBACK_TYPES}
+
+
+UNDEFINED = "undefined"  # what `_selected` answers for a property its literal does not have
+OBJECT_PROTOTYPE = {"constructor", "toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf",
+                    "propertyIsEnumerable", "__proto__", "__defineGetter__", "__defineSetter__",
+                    "__lookupGetter__", "__lookupSetter__"}
+
+
+def _is_undefined(n: "Node | str | None", scope: "_JsScope") -> bool:
+    if isinstance(n, str):
+        return n == UNDEFINED
+    return n is not None and _text(_unwrap_js(n)) == UNDEFINED and scope.resolve(UNDEFINED) is None
+
+
+def _is_plain_object(n: Node | None) -> bool:
+    """An object literal that holds only what it spells out (no spread)."""
+    n = _unwrap_js(n) if n is not None else None
+    return n is not None and n.type == "object" and not any(c.type == "spread_element" for c in n.named_children)
+
+
+def _js_elements(n: Node) -> list[tuple[int, Node]]:
+    """(index, element) of an array literal or a pattern; holes (`[, x]`) count."""
+    out, i = [], 0
+    for c in n.children:
+        if c.type == ",":
+            i += 1
+        elif c.is_named and c.type != "comment":
+            out.append((i, c))
+    return out
+
+
 def _param_pattern(c: Node) -> Node | None:
     if c.type in {"required_parameter", "optional_parameter"}:
         return c.child_by_field_name("pattern")
@@ -1593,7 +1815,7 @@ def _bind_names(pat: Node | None, out: list[str] | None = None) -> list[str]:
         out.append(_text(pat))
     elif t == "pair_pattern":
         _bind_names(pat.child_by_field_name("value"), out)
-    elif t == "assignment_pattern":
+    elif t in JS_DEFAULT_PATTERNS:
         _bind_names(pat.child_by_field_name("left"), out)
     elif t == "rest_pattern":
         for c in pat.named_children:
@@ -1635,6 +1857,10 @@ class _JsAnalyzer:
         self.call_sites: dict[int, list[tuple[str | None, Val]]] = {}
         self.call_fields: dict[int, dict[int, dict[str, Val]]] = {}
         self.object_fields: dict[int, dict[str, Val]] = {}
+        self.pair_vals: dict[int, Val] = {}  # object literal pair / shorthand node id -> its value
+        # spread node id -> what its operand's names held when it was evaluated: it copies at that moment
+        self.spread_states: dict[int, ProgramState] = {}
+        self.local_objects: set[tuple] = set()  # symbols that only ever held their own object literal
         self.return_val: Val = SAFE
         self.state = ProgramState()
         self.sinks: list[Sink] = []
@@ -1702,37 +1928,211 @@ class _JsAnalyzer:
         return scope.declare(name)
 
     # --- binding ------------------------------------------------------------------------
+    def _replace(self, sym: tuple, val: Val, name: str, rhs: tuple = (),
+                 scope: _JsScope | None = None, before: ProgramState | None = None) -> None:
+        """Bind `sym` to a whole new value. Fields tracked on the old object no longer describe it,
+        so each is recomputed from the expressions that may have produced the new value (`rhs`, read
+        against the state `before` the assignment); an unknown one (None) stands for the new value
+        itself. Fields are overwritten rather than dropped, so a join with an untouched branch
+        stays conservative."""
+        before = before or self.state
+        self.local_objects.discard(sym)
+        fields: dict[str, Val] = {}
+        for prop in [k[1] for k in self.state.fields if k[0] == sym]:
+            vals = [val if n is None or isinstance(n, str) or scope is None else self._field_of(n, prop, val, scope, before)
+                    for n in rhs or (None,)]
+            fields[prop] = vals[0]
+            for v in vals[1:]:
+                fields[prop] = join(fields[prop], v)
+        self.state.set(sym, val, name)
+        for prop, v in fields.items():
+            self.state.set_field(sym, prop, v)
+
+    def _state_of_names(self, n: Node, scope: _JsScope) -> ProgramState:
+        """The part of the current state that describes the names used in `n`."""
+        syms = {scope.resolve(_text(c)) for c in _walk(n)
+                if c.type in {"identifier", "shorthand_property_identifier"}} - {None}
+        out = ProgramState({s: self.state.values[s] for s in syms if s in self.state.values})
+        if syms:
+            out.fields = {k: v for k, v in self.state.fields.items() if k[0] in syms}
+        return out
+
+    def _with_fields(self, n: Node | None, val: Val, scope: _JsScope) -> Val:
+        """`val`, the value of `n`, or the tainted field of the variable `n` when only a field is
+        tainted. For a property holding that object: `{ x: payload }` read as `input.x.cmd`."""
+        n = _unwrap_js(n) if n is not None else None
+        if val.tainted or n is None or n.type not in {"identifier", "shorthand_property_identifier"}:
+            return val
+        sym = scope.resolve(_text(n))
+        return next((v for k, v in self.state.fields.items() if sym is not None and k[0] == sym and v.tainted), val)
+
+    def _field_of(self, n: Node, prop: str, val: Val, scope: _JsScope, st: ProgramState,
+                  own_only: bool = False) -> Val:
+        """The value of property `prop` on the object that the already evaluated expression `n`
+        produces. `val` is the aggregate value, used when the property itself is not known.
+        `own_only`: leave out what the object inherits, which a spread of it does not copy."""
+        n = _unwrap_js(n)
+        t = n.type
+        if t in {"identifier", "shorthand_property_identifier"}:
+            sym = scope.resolve(_text(n))
+            fv = st.get_field(sym, prop) if sym is not None else None
+            if fv is not None:
+                return fv
+            tainted = next((v for k, v in st.fields.items() if k[0] == sym and v.tainted), None)
+            return join(st.get(sym), tainted) if sym is not None else val
+        if t == "object":
+            out, own, inherited = SAFE, False, None
+            for c in n.named_children:  # a later property wins over an earlier one
+                if _sets_prototype(c):  # read only when the literal has no such property itself
+                    inherited = self.pair_vals.get(c.id, val)
+                elif c.type == "pair":
+                    key = _js_key(c.child_by_field_name("key"))
+                    if key == prop:
+                        out, own = self.pair_vals.get(c.id, val), True
+                    elif key is None:  # a computed key may be this property
+                        out = join(out, self.pair_vals.get(c.id, val))
+                elif c.type == "shorthand_property_identifier" and _text(c) == prop:
+                    out, own = self.pair_vals.get(c.id, val), True
+                elif c.type == "spread_element" and c.named_children:
+                    at = self.spread_states.get(c.id, st)  # a copy: later writes do not reach it
+                    fv = self._field_of(c.named_children[0], prop, val, scope, at, own_only=True)
+                    if self._supplies(c.named_children[0], prop):
+                        out, own = fv, True
+                    else:
+                        out = join(out, fv)
+            return out if own or own_only or inherited is None else join(out, inherited)
+        if t == "binary_expression" and _text(n.child_by_field_name("operator")) in {"||", "??", "&&"}:
+            return join(self._field_of(n.child_by_field_name("left"), prop, val, scope, st, own_only),
+                        self._field_of(n.child_by_field_name("right"), prop, val, scope, st, own_only))
+        if t == "ternary_expression" or t == "conditional_expression":
+            return join(self._field_of(n.child_by_field_name("consequence"), prop, val, scope, st, own_only),
+                        self._field_of(n.child_by_field_name("alternative"), prop, val, scope, st, own_only))
+        if t == "assignment_expression":
+            return self._field_of(n.child_by_field_name("right"), prop, val, scope, st, own_only)
+        if t in {"call_expression", "new_expression"}:  # may return an argument, or an object built from it
+            args = n.child_by_field_name("arguments")
+            for a in (args.named_children if args is not None else []):
+                a = _unwrap_js(a)
+                if a.type != "identifier":  # `{...input}` carries the field, `{other: input}` does not
+                    val = join(val, self._field_of(a, prop, SAFE, scope, st))
+                    continue
+                sym = scope.resolve(_text(a))
+                fv = st.get_field(sym, prop) if sym is not None else None
+                if fv is not None:
+                    val = join(val, fv)
+        return val
+
+    def _supplies(self, n: Node, prop: str) -> bool:
+        """True when spreading `n` always sets `prop`: a literal that spells it out."""
+        return _unwrap_js(n).type == "object" and all(s is not None and not isinstance(s, str) for s in self._selected((n,), prop))
+
+    def _selected(self, rhs: tuple, key: str | int | None) -> tuple:
+        """The expressions a destructuring pattern may read at `key` (an index of an array, a property
+        of an object) from literal right-hand sides; None stands for one that is not known. A call is
+        returned whole (it may pass its arguments through). A property of a plain name or member is
+        returned as its path: `body` of `req` is "req.body". UNDEFINED: the literal has no such property."""
+        out: list[Node | str | None] = []
+        for n in rhs:
+            if n is not None and not isinstance(n, str):
+                n = _unwrap_js(n)
+                if n.type in {"identifier", "member_expression"}:
+                    n = _text(n)
+            if isinstance(n, str):
+                out.append(f"{n}.{key}" if isinstance(key, str) else None)
+            elif n is not None and n.type in {"call_expression", "new_expression"}:
+                out.append(n)
+            elif n is not None and n.type == "array" and isinstance(key, int):
+                for i, c in _js_elements(n):
+                    if c.type == "spread_element":  # indexes from here on are unknown
+                        out += [None, *(e for k, e in _js_elements(n) if k > i and e.type != "spread_element")]
+                        break
+                    if i == key:
+                        out.append(c)
+                        break
+                else:
+                    out.append(UNDEFINED)
+            elif n is not None and n.type == "object" and isinstance(key, str):
+                missing = None if key in OBJECT_PROTOTYPE else UNDEFINED
+                for c in reversed(n.named_children):  # the last match wins
+                    if _sets_prototype(c):  # any property may come from there
+                        missing = None
+                        continue
+                    name = _js_key(c.child_by_field_name("key")) if c.type == "pair" else \
+                        _js_key(c.child_by_field_name("name")) if c.type == "method_definition" else _text(c)
+                    if name is None:  # it may add the property
+                        missing = None
+                    if c.type == "pair" and name in {key, None}:
+                        out.append(c.child_by_field_name("value"))
+                        if name == key:
+                            break
+                    elif c.type == "shorthand_property_identifier" and name == key:
+                        out.append(c)
+                        break
+                    elif c.type == "spread_element" or name == key:  # it may override an earlier property
+                        out.append(None)
+                else:
+                    out.append(missing)
+            else:
+                out.append(None)
+        return tuple(out)
+
     def _bind(self, pat: Node | None, val: Val, scope: _JsScope, line: int,
-              kind: str = "assignment", rhs_sym: tuple | None = None) -> Val:
+              kind: str = "assignment", rhs_sym: tuple | None = None, rhs: tuple = (),
+              before: ProgramState | None = None) -> Val:
         if pat is None:
             return val
         t = pat.type
         if t in {"identifier", "shorthand_property_identifier_pattern"}:
             name = _text(pat)
             sym = self._declare_in(name, scope)
+            fv = self.state.get_field(rhs_sym, name) if rhs_sym is not None else None
+            if fv is not None:
+                val = fv  # `const { url } = event`: the field carries the taint, not `event` itself
             v = assign_step(val, name, self.file, line, kind)
-            self.state.set(sym, v, name)
+            self._replace(sym, v, name, rhs, scope, before)
             return v
         if t == "pair_pattern":
             key, value = pat.child_by_field_name("key"), pat.child_by_field_name("value")
-            fname = _string_value(key) if key is not None and key.type == "string" else (
-                _text(key) if key is not None else "")
-            fv = self.state.get_field(rhs_sym, fname) if rhs_sym is not None else None
+            fname = _js_key(key)
+            fv = self.state.get_field(rhs_sym, fname) if rhs_sym is not None and fname is not None else None
             if fv is None:
                 fv = val
-            return self._bind(value, fv, scope, line, "destructuring")
-        if t == "assignment_pattern":
+            if fname is None and rhs_sym is not None:  # a run-time key may read any tracked field
+                fv = join(fv, next((v for k, v in self.state.fields.items() if k[0] == rhs_sym and v.tainted), None))
+            return self._bind(value, fv, scope, line, "destructuring", rhs=rhs, before=before)
+        if t in JS_DEFAULT_PATTERNS:
             left, right = pat.child_by_field_name("left"), pat.child_by_field_name("right")
-            if not (val.tainted or val.unknown) and right is not None:
-                val = self.eval(right, scope)
-            return self._bind(left, val, scope, line, kind)
+            if t == "object_assignment_pattern" and left is not None and rhs_sym is not None:
+                fv = self.state.get_field(rhs_sym, _text(left))
+                val = fv if fv is not None else val
+            if right is not None and not (rhs and all(_is_defined(n) for n in rhs)):
+                if rhs and all(_is_undefined(n, scope) for n in rhs):  # the default always runs
+                    val, rhs = self.eval(right, scope), (right,)
+                else:  # either the selected value or the default is bound, and only then does it run
+                    skipped = self.state.copy()
+                    val = join(val, self.eval(right, scope))
+                    self.state = self.state.join_with(skipped)
+                    rhs = (*(rhs or (None,)), right)
+            return self._bind(left, val, scope, line, kind, rhs=rhs, before=before)
         if t == "rest_pattern":
             for c in pat.named_children:
                 return self._bind(c, val, scope, line, "destructuring")
             return val
         if t in {"object_pattern", "array_pattern", "pattern_list"}:
-            for c in pat.named_children:
-                self._bind(c, val, scope, line, "destructuring", rhs_sym=rhs_sym)
+            # named fields belong to object properties: `[command]` reads index 0, not `.command`
+            field_sym = rhs_sym if t == "object_pattern" else None
+            before = before or self.state.copy()  # `[a, b] = [b, a]` reads both before writing either
+            for i, c in _js_elements(pat):
+                key = i if t != "object_pattern" else (
+                    _js_key(c.child_by_field_name("key")) if c.type == "pair_pattern" else
+                    _text(c.child_by_field_name("left") if c.type in JS_DEFAULT_PATTERNS else c))
+                sel, cval, csym = self._selected(rhs, key), val, field_sym
+                src = next((s for s in sel if isinstance(s, str) and _input_prefix(s)
+                            and scope.resolve(s.split(".")[0]) not in self.local_objects), None)
+                if src and not val.tainted:  # `const { body } = req` reads req.body
+                    self.sources_seen.append((src, line))
+                    cval, csym = source_val(src, self.file, line), None
+                self._bind(c, cval, scope, line, "destructuring", rhs_sym=csym, rhs=sel, before=before)
             return val
         return val
 
@@ -2071,15 +2471,30 @@ class _JsAnalyzer:
         is_var = n.parent is not None and n.parent.type == "variable_declaration"
         target = scope.function_scope() if is_var else scope
         if name.type == "identifier":
+            known = target.resolve(_text(name))
+            local = not is_var and (known is None or known in self.local_objects) and _is_plain_object(value)
             sym = self._declare_in(_text(name), target)
             v = assign_step(val, _text(name), self.file, _line(n), "assignment")
-            self.state.set(sym, v, _text(name))
+            if value is not None:
+                self._replace(sym, v, _text(name), (value,), scope)
+                if local:
+                    self.local_objects.add(sym)
+            else:
+                self.state.set(sym, v, _text(name))
             if value is not None and value.type in JS_CALLBACK_TYPES:
                 self.nested_funcs[sym] = (value, scope)  # called by name -> local call edge
         else:
             for b in _bind_names(name):
                 self._declare_in(b, target)
-            self._bind(name, val, target, _line(n), "destructuring")
+            # `const { url } = e` on a seeded object (e.g. a SvelteKit event): each bound name keeps
+            # the field's provenance (`e.url` is the request URL, `e.params` the route params)
+            rhs_sym = None
+            if value is not None and value.type == "identifier":
+                vsym = scope.resolve(_text(value))
+                if vsym is not None and any(k[0] == vsym for k in self.state.fields):
+                    rhs_sym = vsym
+            self._bind(name, val, target, _line(n), "destructuring", rhs_sym=rhs_sym,
+                       rhs=(value,) if value is not None else ())
 
     # --- expressions --------------------------------------------------------------------
     def eval(self, n: Node | None, scope: _JsScope) -> Val:
@@ -2091,7 +2506,7 @@ class _JsAnalyzer:
             return Val(unknown=True)
         self.nodes += 1
         t = n.type
-        if t == "identifier":
+        if t in {"identifier", "shorthand_property_identifier"}:
             sym = scope.resolve(_text(n))
             v = self.state.get(sym) if sym is not None else SAFE
             self.arg_vals[n.id] = v
@@ -2154,7 +2569,11 @@ class _JsAnalyzer:
                     name = _text(left)
                     sym = self._declare_in(name, scope)
                     v = assign_step(rv, name, self.file, _line(n), "assignment")
-                    self.state.set(sym, v, name)
+                    if t == "assignment_expression":
+                        self._replace(sym, v, name, (right,), scope)
+                    else:  # `x ||= {}` / `x += y` keep the object they started from
+                        self.local_objects.discard(sym)
+                        self.state.set(sym, v, name)
                     return v
                 if left.type == "member_expression":
                     self._assign_member(left, rv, scope, _line(n))
@@ -2170,7 +2589,7 @@ class _JsAnalyzer:
                 if left.type in {"object_pattern", "array_pattern"}:
                     for b in _bind_names(left):
                         self._declare_in(b, scope)
-                    self._bind(left, rv, scope, _line(n), "destructuring")
+                    self._bind(left, rv, scope, _line(n), "destructuring", rhs=(right,))
             return rv
         if t == "update_expression":
             return self.eval(next((c for c in n.named_children), None), scope)
@@ -2199,17 +2618,30 @@ class _JsAnalyzer:
                             self.eval(kc, scope)
                     v = self.eval(value, scope)
                     vals.append(v)
-                    if key is not None and key.type not in {"computed_property_name"}:
-                        kname = _string_value(key) if key.type == "string" else _text(key)
+                    v = self.pair_vals[c.id] = self._with_fields(value, v, scope)
+                    kname = _js_key(key)
+                    if kname is None:  # a computed key may be any of the properties before it
+                        members = {k: join(m, v) for k, m in members.items()}
+                    elif not _sets_prototype(c):
                         members[kname] = v
                     if key is not None and _string_value(key) == "$where" and value is not None:
                         self._record_where(c, v)
                 elif c.type == "spread_element":
-                    vals.append(self.eval(c.named_children[0] if c.named_children else None, scope))
+                    v = self.eval(c.named_children[0] if c.named_children else None, scope)
+                    vals.append(v)
+                    self.spread_states[c.id] = self._state_of_names(c, scope)
+                    if c.named_children:  # it may override the properties before it
+                        for k, m in members.items():
+                            fv = self._field_of(c.named_children[0], k, v, scope, self.state, own_only=True)
+                            members[k] = fv if self._supplies(c.named_children[0], k) else join(m, fv)
                 elif c.type == "method_definition":
                     continue
                 else:
-                    vals.append(self.eval(c, scope))
+                    v = self.eval(c, scope)
+                    vals.append(v)
+                    v = self.pair_vals[c.id] = self._with_fields(c, v, scope)
+                    if c.type == "shorthand_property_identifier":
+                        members[_text(c)] = v
             if members:
                 self.object_fields[n.id] = members
             return combine(vals, self.file, _line(n))
@@ -2319,13 +2751,37 @@ class _JsAnalyzer:
         self.arg_vals[n.id] = v
         return v
 
+    def _eval_search_params(self, n: Node, scope: _JsScope) -> Val | None:
+        """`url.searchParams.get('q')` is request input only when `url` itself is."""
+        sp = _search_params(n)
+        if sp is None or framework_file(self.file) is None or not self.eval(sp[0], scope).tainted:
+            return None
+        self.sources_seen.append((sp[1], _line(n)))
+        v = source_val(sp[1], self.file, _line(n))
+        self.arg_vals[n.id] = v
+        return v
+
     def _eval_member(self, n: Node, scope: _JsScope) -> Val:
         obj, prop = n.child_by_field_name("object"), n.child_by_field_name("property")
         text = _text(n)
-        if _input_prefix(text):
+        base_tainted = False
+        if obj is not None and obj.type == "identifier":
+            bsym = scope.resolve(_text(obj))
+            bval = self.state.get(bsym) if bsym is not None else None
+            base_tainted = bval is not None and bval.tainted
+        if _input_prefix(text) and not base_tainted:
             self.sources_seen.append((text, _line(n)))
             v = source_val(text, self.file, _line(n))
             self.arg_vals[n.id] = v
+            return v
+        fsrc = _framework_input(n, self.file)
+        if fsrc:
+            self.sources_seen.append((fsrc, _line(n)))
+            v = source_val(fsrc, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        v = self._eval_search_params(n, scope)
+        if v is not None:
             return v
         prop_name = _text(prop) if prop is not None else ""
         if obj is not None and obj.type == "identifier":
@@ -2409,13 +2865,28 @@ class _JsAnalyzer:
             self.call_fields[n.id] = fmap_args
         fn_val = SAFE
         if fn is not None and fn.type == "member_expression" and _text(fn) in NEXT_BODY_CALLS:
-            from .routes import is_next_file
             if is_next_file(self.file):  # `await request.json()`: the Next.js request body itself
                 text = f"{_text(fn)}()"
                 self.sources_seen.append((text, _line(n)))
                 v = source_val(text, self.file, _line(n))
                 self.arg_vals[n.id] = v
                 return v
+        if fn is not None and fn.type == "member_expression" and HONO_REQ_RE.match(_text(fn)):
+            # Hono: c.req.query('cmd'), await c.req.json(), c.req.param('id'): request input itself
+            text = _text(n)
+            self.sources_seen.append((text, _line(n)))
+            v = source_val(text, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        fsrc = _framework_input(n, self.file)
+        if fsrc:
+            self.sources_seen.append((fsrc, _line(n)))
+            v = source_val(fsrc, self.file, _line(n))
+            self.arg_vals[n.id] = v
+            return v
+        v = self._eval_search_params(n, scope)
+        if v is not None:
+            return v
         if fn is not None:
             if fn.type == "member_expression":
                 obj = fn.child_by_field_name("object")
@@ -2649,8 +3120,10 @@ def _bind_pat_into(vals: dict[str, Val], fields: dict[str, dict[str, Val]], pat:
         sub = fmap.get(fname, val) if fmap else val
         _bind_pat_into(vals, fields, value, sub, None, call_file, call_line)
         return
-    if t == "assignment_pattern":
+    if t in JS_DEFAULT_PATTERNS:
         left = pat.child_by_field_name("left")
+        if t == "object_assignment_pattern" and fmap and left is not None:  # `{ cmd = 'x' }`: that field
+            val, fmap = fmap.get(_text(left), val), None
         _bind_pat_into(vals, fields, left, val, fmap, call_file, call_line)
         return
     if t == "rest_pattern":
@@ -2659,7 +3132,7 @@ def _bind_pat_into(vals: dict[str, Val], fields: dict[str, dict[str, Val]], pat:
         return
     if t == "object_pattern":
         for c in pat.named_children:
-            if c.type in {"pair_pattern", "shorthand_property_identifier_pattern"}:
+            if c.type in {"pair_pattern", "shorthand_property_identifier_pattern", "object_assignment_pattern"}:
                 _bind_pat_into(vals, fields, c, val, fmap, call_file, call_line)
             else:
                 _bind_pat_into(vals, fields, c, val, None, call_file, call_line)
@@ -2925,7 +3398,7 @@ def _resolve_handler(ri: RepoIndex, rel: str, handler_args: list[Node]) -> tuple
     last = handler_args[-1] if handler_args else None
     if last is None:
         return None
-    if last.type == "identifier":
+    if last.type in {"identifier", "shorthand_property_identifier"}:
         node = ri.idx[rel].funcs.get(_text(last))
         if node is not None:
             return rel, node
@@ -3366,14 +3839,15 @@ def _paths_for_route(ri: RepoIndex, fr: FoundRoute) -> list[Path_]:
         hinit[name] = f"{label} ({hfile}:{line})"
         for f in safe:
             hinit[f"{name}.{f}"] = ""  # a DTO field coerced to a number/boolean/enum: not tainted
-    from .routes import is_next_file
     if is_next_file(hfile):
         for pname in _next_params(handler):
             hinit.setdefault(pname, f"route params ({hfile}:{_line(handler)})")  # never coerced
+    for name, label in _request_seeds(handler, hfile).items():
+        hinit.setdefault(name, f"{label} ({hfile}:{_line(handler)})")
     if fr.server_action:
         for name in _param_names(handler):
             hinit.setdefault(name, f"server action argument ({hfile}:{_line(handler)})")
-    if not sources and not hinit and "req." not in _text(handler):
+    if not sources and not hinit and not REQUEST_NAME_RE.search(_text(handler)):
         return out  # no request input can reach this handler; nothing to analyze
     hres = _analyze_full(handler, hinit, where=hfile, ri=ri, rel=hfile)
     _merge_analysis_info(ri.stats, hres.info)
@@ -3449,7 +3923,12 @@ def map_sources(sources: dict[str, bytes], stats: dict | None = None) -> list[Pa
     found = discover(ri)
     if stats is not None:
         stats["routes"] = stats.get("routes", 0) + len(found)
-    return [p for fr in found for p in _paths_for_route(ri, fr)]
+    out = [p for fr in found for p in _paths_for_route(ri, fr)]
+    go = {f: b for f, b in sources.items() if f.endswith(".go")}
+    if go:
+        from .gomapper import map_go
+        out += map_go(go, stats=stats)
+    return out
 
 
 def map_source(code: bytes, file: str, stats: dict | None = None) -> list[Path_]:
@@ -3502,6 +3981,10 @@ def map_repo(root: Path, files: list[str], stats: dict | None = None) -> list[Pa
     if php:
         from .phpmapper import map_php
         out += map_php({f: (root / f).read_bytes() for f in php})
+    go = [f for f in files if f.endswith(".go")]
+    if go:
+        from .gomapper import map_go
+        out += map_go({f: (root / f).read_bytes() for f in go}, stats=stats)
     return out
 
 

@@ -4,7 +4,7 @@ cannot map is told so plainly instead of ending in a misleading "nothing to prov
 No model calls: package.json dependencies, Python requirement files, and the manifests of other
 ecosystems (go.mod, pom.xml, Gemfile, ...). A folder without a manifest falls back to the imports
 in its source files. Each app found (a monorepo has several) gets a support level:
-  full: mapped, triaged, proven in the sandbox and fixed (Express, NestJS, Next.js, FastAPI, Flask, Django, Laravel)
+  full: mapped, triaged, proven in the sandbox and fixed (Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, Go, FastAPI, Flask, Django, Laravel)
   map:  mapped and triaged; findings stay "found, not yet proven"
   none: not supported yet
 """
@@ -20,7 +20,7 @@ SKIP = {"node_modules", ".git", "dist", "build", ".venv", "venv", "__pycache__",
 JS_FRAMEWORKS = [
     ("@nestjs/core", "NestJS", "full"),
     ("express", "Express", "full"),
-    ("fastify", "Fastify", "none"),
+    ("fastify", "Fastify", "full"),
     ("koa", "Koa", "none"),
     ("@hapi/hapi", "Hapi", "none"),
     ("hapi", "Hapi", "none"),
@@ -28,10 +28,10 @@ JS_FRAMEWORKS = [
     ("sails", "Sails", "none"),
     ("@loopback/core", "LoopBack", "none"),
     ("next", "Next.js", "full"),
-    ("nuxt", "Nuxt", "none"),
-    ("@sveltejs/kit", "SvelteKit", "none"),
-    ("@remix-run/node", "Remix", "none"),
-    ("hono", "Hono", "none"),
+    ("nuxt", "Nuxt", "full"),
+    ("@sveltejs/kit", "SvelteKit", "full"),
+    ("@remix-run/node", "Remix", "full"),
+    ("hono", "Hono", "full"),
 ]
 FRONTEND_DEPS = {"react", "vue", "svelte", "@angular/core", "solid-js", "preact", "vite"}
 PY_FRAMEWORKS = [
@@ -45,6 +45,15 @@ PY_FRAMEWORKS = [
     ("bottle", "Bottle", "none"),
     ("pyramid", "Pyramid", "none"),
 ]
+GO_FRAMEWORKS = [
+    ("github.com/gin-gonic/gin", "Gin"),
+    ("github.com/labstack/echo", "Echo"),
+    ("github.com/gofiber/fiber", "Fiber"),
+    ("github.com/go-chi/chi", "Chi"),
+    ("github.com/gorilla/mux", "gorilla/mux"),
+]
+# Supported only since PR Guard began recording the stack an exploit was proven on (Go too).
+ADDED_WITH_GO = {"Fastify", "Hono", "Nuxt", "SvelteKit", "Remix", "SvelteKit/Remix"}
 OTHER_MANIFESTS = [
     ("go.mod", "Go"),
     ("pom.xml", "Java"),
@@ -61,6 +70,20 @@ SOURCE_HINTS = [
     (re.compile(r"""@nestjs/(core|common)"""), "NestJS", "TypeScript", "full", (".ts", ".tsx", ".js")),
     (re.compile(r"""require\(['"]express['"]\)|from ['"]express['"]"""), "Express", "JavaScript", "full",
      (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"""require\(['"]fastify['"]\)|from ['"]fastify['"]"""), "Fastify", "JavaScript", "full",
+     (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"""from ['"]hono['"]"""), "Hono", "TypeScript", "full", (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"""from ['"]@sveltejs/kit['"]|from ['"]@remix-run/"""), "SvelteKit/Remix", "TypeScript", "full",
+     (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r"""from ['"]nuxt['"]|from ['"]h3['"]|defineEventHandler\s*\(|from ['"]nitropack"""), "Nuxt",
+     "TypeScript", "full", (".js", ".ts", ".mjs", ".cjs")),
+    (re.compile(r'"github\.com/gin-gonic/gin"'), "Gin", "Go", "full", (".go",)),
+    (re.compile(r'"github\.com/labstack/echo'), "Echo", "Go", "full", (".go",)),
+    (re.compile(r'"github\.com/gofiber/fiber'), "Fiber", "Go", "full", (".go",)),
+    (re.compile(r'"github\.com/go-chi/chi'), "Chi", "Go", "full", (".go",)),
+    (re.compile(r'"github\.com/gorilla/mux"'), "gorilla/mux", "Go", "full", (".go",)),
+    (re.compile(r'"net/http"|^\s*func\s+\w+\s*\([^)]*http\.ResponseWriter', re.M),
+     "net/http", "Go", "full", (".go",)),
     (re.compile(r"^\s*(from fastapi import|import fastapi)", re.MULTILINE), "FastAPI", "Python", "full", (".py",)),
     (re.compile(r"^\s*(from flask import|import flask)", re.MULTILINE), "Flask", "Python", "full", (".py",)),
     (re.compile(r"^\s*(from django|import django)", re.MULTILINE), "Django", "Python", "full", (".py",)),
@@ -68,8 +91,8 @@ SOURCE_HINTS = [
     (re.compile(r"^<\?php", re.MULTILINE), "Other PHP", "PHP", "none", (".php",)),
 ]
 NO_FRAMEWORK = "no server framework found"
-SUPPORTED_TEXT = ("proofpatch maps Express, NestJS, Next.js, FastAPI, Flask, Django and Laravel "
-                  "(all proven and fixed in a sandbox)")
+SUPPORTED_TEXT = ("proofpatch maps Express, Fastify, Hono, NestJS, Next.js, Remix, SvelteKit, Nuxt, Go (net/http, Gin, "
+                  "Echo, Fiber, Chi, gorilla/mux), FastAPI, Flask, Django and Laravel (all proven and fixed in a sandbox)")
 
 
 def _manifests(root: Path) -> list[Path]:
@@ -124,6 +147,19 @@ def _py_app(manifest: Path) -> tuple[str, str, str] | None:
     return None
 
 
+def _go_app(manifest: Path) -> tuple[str, str, str] | None:
+    try:
+        text = manifest.read_text(errors="replace")
+    except OSError:
+        return None
+    for mod, framework in GO_FRAMEWORKS:
+        if re.search(rf"""^\s*(?:require\s+)?['"]?{re.escape(mod)}\b""", text, re.M) or mod in text:
+            return framework, "Go", "full"
+    if re.search(r"^\s*module\s+\S+", text, re.M):
+        return "net/http", "Go", "full"
+    return None
+
+
 def _php_app(manifest: Path) -> tuple[str, str, str] | None:
     try:
         data = json.loads(manifest.read_text())
@@ -135,7 +171,9 @@ def _php_app(manifest: Path) -> tuple[str, str, str] | None:
     return "PHP", "PHP", "none"
 
 
-def detect(root: Path) -> dict:
+def detect(root: Path, before_go: bool = False) -> dict:
+    """The apps under `root`. `before_go` answers as proofpatch did before it supported Go and the
+    frameworks added with it, for exploits guarded back then without recording their stack."""
     apps: dict[str, dict] = {}
     for m in _manifests(root):
         rel = m.parent.relative_to(root).as_posix() or "."
@@ -145,19 +183,25 @@ def detect(root: Path) -> dict:
             found = _py_app(m)
         elif m.name == "composer.json":
             found = _php_app(m)
+        elif m.name == "go.mod" and not before_go:
+            found = _go_app(m)
         else:
             found = ("", dict(OTHER_MANIFESTS)[m.name], "none")
         if not found:
             continue
         framework, language, support = found
+        if before_go and framework in ADDED_WITH_GO:
+            support = "none"
         current = apps.get(rel)
         if current is None or (current["support"] == "none" and support != "none"):
             apps[rel] = {"path": rel, "language": language, "framework": framework or language,
                          "support": support}
     if not apps:  # no manifest: look at what the source imports
         for pattern, framework, language, support, exts in SOURCE_HINTS:
+            if before_go and (language == "Go" or framework in ADDED_WITH_GO):
+                continue
             for f in (list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]
-                      + list(root.rglob("*.php"))[:300]):
+                      + list(root.rglob("*.php"))[:300] + list(root.rglob("*.go"))[:300]):
                 if f.suffix not in exts or any(part in SKIP for part in f.relative_to(root).parts):
                     continue
                 try:

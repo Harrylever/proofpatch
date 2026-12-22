@@ -52,6 +52,30 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         path=REPO_ROOT / "targets" / "vuln-nest", workdir="/app",
     ),
     AllowedTarget(
+        key="vuln-fastify", label="Fastify app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-fastify",),
+        path=REPO_ROOT / "targets" / "vuln-fastify", workdir="/app",
+    ),
+    AllowedTarget(
+        key="vuln-hono", label="Hono app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-hono",),
+        path=REPO_ROOT / "targets" / "vuln-hono", workdir="/app",
+    ),
+    AllowedTarget(
+        key="vuln-go-nethttp", label="Go net/http app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-go-nethttp",),
+        path=REPO_ROOT / "targets" / "vuln-go-nethttp", workdir="/app",
+        user="65534", chown="65534:65534",
+        compile="GOPROXY=off GOCACHE=/tmp/gocache CGO_ENABLED=0 GOTOOLCHAIN=local go build -o /app/server .",  # rebuild the binary from the copied source, offline, as 65534
+    ),
+    AllowedTarget(
+        key="vuln-go-gin", label="Go Gin app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-go-gin",),
+        path=REPO_ROOT / "targets" / "vuln-go-gin", workdir="/app",
+        user="65534", chown="65534:65534",
+        compile="GOPROXY=off GOCACHE=/tmp/gocache CGO_ENABLED=0 GOTOOLCHAIN=local go build -o /app/server .",  # rebuild the binary from the copied source, offline, as 65534
+    ),
+    AllowedTarget(
         key="vuln-fastapi", label="FastAPI app",
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-fastapi",),
         path=REPO_ROOT / "targets" / "vuln-fastapi", workdir="/app",
@@ -68,6 +92,24 @@ ALLOWED: tuple[AllowedTarget, ...] = (
         urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-next",),
         path=REPO_ROOT / "targets" / "vuln-next", workdir="/app",
         compile="node_modules/.bin/next build",  # `next start` serves .next/, not the source
+    ),
+    AllowedTarget(
+        key="vuln-remix", label="Remix app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-remix",),
+        path=REPO_ROOT / "targets" / "vuln-remix", workdir="/app",
+        compile="node_modules/.bin/remix vite:build",
+    ),
+    AllowedTarget(
+        key="vuln-sveltekit", label="SvelteKit app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-sveltekit",),
+        path=REPO_ROOT / "targets" / "vuln-sveltekit", workdir="/app",
+        compile="node_modules/.bin/vite build",
+    ),
+    AllowedTarget(
+        key="vuln-nuxt", label="Nuxt app",
+        urls=("https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-nuxt",),
+        path=REPO_ROOT / "targets" / "vuln-nuxt", workdir="/app",
+        compile="NUXT_TELEMETRY_DISABLED=1 node_modules/.bin/nuxt build",
     ),
     AllowedTarget(
         key="vuln-django", label="Django app",
@@ -112,5 +154,6 @@ def image_ready(t: AllowedTarget) -> bool:
 def ready(t: AllowedTarget) -> bool:
     """Prepared on this server: the source is there and its image is built."""
     manifest = any((t.path / name).is_file()
-                   for name in ("package.json", "requirements.txt", "pyproject.toml", "composer.json"))
+                   for name in ("package.json", "requirements.txt", "pyproject.toml", "composer.json",
+                                "go.mod"))
     return manifest and image_ready(t)

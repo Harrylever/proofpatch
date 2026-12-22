@@ -115,10 +115,13 @@ class Store:
     # guarded exploits ----------------------------------------------------------------------
     @staticmethod
     def plan_hash(plan: dict, variants: list[dict]) -> str:
-        """Hash of what is replayed: steps, marker and the saved variants. A changed plan gets a
-        new hash, and the old plan's cached base results are deleted."""
-        blob = json.dumps({"steps": plan.get("steps"), "marker": plan.get("marker"), "variants": variants},
-                          sort_keys=True, default=_json_default)
+        """Hash of what is replayed: steps, marker, the saved variants and the stack they run on. A
+        changed plan gets a new hash, and the old plan's cached base results are deleted. Plans saved
+        before the stack was recorded keep the hash they were stored with."""
+        what = {"steps": plan.get("steps"), "marker": plan.get("marker"), "variants": variants}
+        if plan.get("lang"):
+            what["lang"] = plan["lang"]
+        blob = json.dumps(what, sort_keys=True, default=_json_default)
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
     def guard_exploit(self, repo: str, app_folder: str, run_id: str, finding_id: str, route: str,

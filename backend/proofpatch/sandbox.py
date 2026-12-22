@@ -24,6 +24,7 @@ import tree_sitter_python as tspy
 from tree_sitter import Language, Node, Parser
 
 PROBE_IMG = "node:22-slim"
+GO_IMAGE = "golang:1.22-bookworm"
 HARDEN = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256"]
 PROBE_TIMEOUT_S = 60
 # Public mode builds only prepared targets: FROM the image scripts/public_prepare.sh built, then
@@ -70,6 +71,8 @@ def default_dockerfile(root: Path, lang: str = "js") -> str:
         return _python_dockerfile(root, _py_framework(root) or "fastapi")
     if lang == "php":
         return _php_dockerfile(root)
+    if lang == "go":
+        return _go_dockerfile(root)
     scripts = _pkg(root).get("scripts") or {}
     dev = bool(scripts.get("build"))
     template = BUILD_DOCKERFILE if dev else DEFAULT_DOCKERFILE
@@ -912,13 +915,135 @@ def _php_dockerfile(root: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+# --- Go apps ---------------------------------------------------------------------------------
+def _go_module(root: Path) -> str | None:
+    try:
+        text = (root / "go.mod").read_text(errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"^\s*module\s+(\S+)", text, re.M)
+    return m.group(1) if m else None
+
+
+def _go_port(root: Path) -> int:
+    """The HTTP listener port: explicit listener calls or server address fields first, so an
+    unrelated `"localhost:5432"` database address earlier in a file cannot win by position."""
+    files = [f for f in sorted(root.rglob("*.go"))[:80]
+             if not any(part in {"vendor", "testdata"} for part in f.parts)
+             and not f.name.endswith("_test.go")]
+    strong = re.compile(
+        r'(?:ListenAndServe|ListenAndServeTLS|Run|Listen|ListenAndServeTLS)\s*\(\s*"[^"]*:(\d{4,5})"'
+        r'|Addr\s*:\s*"[^"]*:(\d{4,5})"')
+    weak = re.compile(r'"localhost:(\d{4,5})"|"(?::|0\.0\.0\.0:)(\d{4,5})"'
+                      r'|PORT["\s:=)]+["]?(\d{4,5})')
+    texts = []
+    for f in files:
+        try:
+            texts.append(f.read_text(errors="replace"))
+        except OSError:
+            continue
+    for pat in (strong, weak):
+        for text in texts:
+            m = pat.search(text)
+            if m:
+                return int(next(g for g in m.groups() if g))
+    return 8080
+
+
+def _go_main_package(root: Path) -> str:
+    """The package holding `func main`: `.` at the module root, else the main package directory
+    (e.g. `./cmd/server`) so services in the standard cmd/ layout build."""
+    candidates: list[Path] = []
+    # folders `copy_source` leaves out are never built; skipping them here gives the same answer for
+    # a checkout and for its copy
+    built = [f for f in sorted(root.rglob("*.go")) if not COPY_SKIP("", f.relative_to(root).parts)]
+    for f in built[:400]:
+        if any(part in {"vendor", "testdata", "node_modules"} for part in f.parts):
+            continue
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        if re.search(r"^package\s+main\b", text, re.M) and re.search(r"^func\s+main\s*\(", text, re.M):
+            candidates.append(f.parent)
+    if not candidates:
+        return "."
+    if root in candidates:
+        return "."
+    # prefer cmd/<name>, then the shallowest main package
+    candidates.sort(key=lambda d: (0 if "cmd" in d.relative_to(root).parts else 1, len(d.parts), str(d)))
+    rel = candidates[0].relative_to(root).as_posix()
+    return "." if rel in ("", ".") else f"./{rel}"
+
+
+def _go_label(root: Path) -> str | None:
+    mod = _go_module(root)
+    return mod.rstrip("/").split("/")[-1] if mod else None
+
+
+def go_spec(root: Path) -> TargetSpec:
+    if _go_module(root) is None:
+        raise SandboxError("could not find go.mod in this repo to build the Go app")
+    port = _go_port(root)
+    env = {"PORT": str(port), "GIN_MODE": "release", "HOME": "/tmp"}
+    return TargetSpec(label=_go_label(root) or root.name, port=port, env=env,
+                      notes=("The app is a Go service (net/http, Gin, Echo, Fiber, Chi or gorilla/mux). "
+                             "It listens on the PORT environment variable or the port in its main file."),
+                      lang="go")
+
+
+def _go_local_replace_dirs(root: Path) -> list[str]:
+    """Relative directories named by local `replace ... => ./x` directives whose go.mod exists in
+    the build context: Go reads those manifests while loading the module graph, so the dependency
+    stage needs them before `go mod download`."""
+    try:
+        text = (root / "go.mod").read_text(errors="replace")
+    except OSError:
+        return []
+    out: list[str] = []
+    for raw in text.splitlines():
+        code = raw.split("//", 1)[0]
+        if "=>" not in code:
+            continue
+        right = code.split("=>", 1)[1].strip().split()
+        if not right or not right[0].startswith(("./", "../")):
+            continue
+        norm = posixpath.normpath(right[0])
+        if norm.startswith("..") or norm in ("", "."):
+            continue  # outside the build context
+        if (root / norm / "go.mod").is_file():
+            out.append(norm)
+    return sorted(set(out))
+
+
+def _go_dockerfile(root: Path) -> str:
+    if _go_module(root) is None:
+        raise SandboxError("could not find go.mod in this repo to build the Go app")
+    port = _go_port(root)
+    sums = " go.sum" if (root / "go.sum").is_file() else ""
+    local = [f"COPY {d}/go.mod {d}/go.mod" for d in _go_local_replace_dirs(root)]
+    lines = [f"FROM {GO_IMAGE}",
+             "ENV CGO_ENABLED=0 GOTOOLCHAIN=local HOME=/tmp",
+             "WORKDIR /app",
+             f"COPY go.mod{sums} ./",
+             *local,
+             "RUN go mod download",
+             "COPY . /app",
+             f"RUN go build -o /app/server {_go_main_package(root)}",
+             "USER 65534:65534",
+             f"EXPOSE {port}",
+             'CMD ["/app/server"]']
+    return "\n".join(lines) + "\n"
+
+
 # ---------- build network policy (brief §12: network denied by default) ----------
 BUILD_NETWORK_ENV = "SANDBOX_BUILD_NETWORK"
 DEPS_PLACEHOLDER = "__PROOFPATCH_DEPS_IMAGE__"
 # a manifest-only dependency stage may copy only these files, never repository source
 MANIFEST_PATTERNS = ("package*.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml",
                      "requirements*.txt", "pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock",
-                     "uv.lock", "tsconfig.json", "composer.json", "composer.lock")
+                     "uv.lock", "tsconfig.json", "composer.json", "composer.lock",
+                     "go.mod", "go.sum", "go.sum*", "go.work", "go.work.sum")
 # files a copied `requirements/` directory may contain for it to count as manifests (not source)
 REQUIREMENTS_DIR_FILES = ("*.txt", "*.in")
 # anything that lets a RUN line do more than run the install command itself: substitutions,
@@ -1030,6 +1155,10 @@ def _validate_install_command(tokens: list[str]) -> tuple[str, list[str]] | None
         mgr = "composer"
         if "--no-scripts" not in args:  # the root composer.json's scripts are repository code
             args = [*args, "--no-scripts"]
+    elif head == "go" and sub == "mod" and len(tokens) > 2 and tokens[2].lower() == "download":
+        mgr = "go"
+        out = tokens[:3]
+        return mgr, out
     else:
         return None
     out = tokens[:2] if sub or mgr != "yarn" else tokens[:1]
@@ -1115,6 +1244,42 @@ def _copy_flags_operands(parts: list[str]) -> tuple[list[str], list[str]]:
     return flags, parts[i:]
 
 
+SYSTEM_DIRS = ("/bin", "/sbin", "/lib", "/lib64", "/etc", "/usr", "/dev", "/proc", "/sys")
+
+
+def _manifest_copy_ok(ins: str, workdir: str) -> bool:
+    """May this COPY run in the network stage? The manifest must keep a manifest's file name and stay
+    out of system directories. Otherwise `COPY go.sum ../usr/local/go/bin/go`, or a rename to `go` in
+    a directory on PATH, would replace a tool that runs with network next."""
+    parts = ins.split()
+    flags, operands = _copy_flags_operands(parts)
+    if parts[0].upper() != "COPY" or len(operands) < 2:
+        return False  # ADD unpacks archives, whatever they are named
+    if any(f.startswith("--chmod") for f in flags):
+        return False
+    dest = operands[-1]
+    if re.search(r"""[$"'\\\[\]]""", dest):
+        return False  # not a literal path: cannot be checked
+    full = posixpath.normpath(posixpath.join(workdir, dest))
+    full = "/" + full.lstrip("/") if full.startswith("/") else full
+    if full != "/usr/src" and not full.startswith("/usr/src/") \
+            and any(full == d or full.startswith(d + "/") for d in SYSTEM_DIRS):
+        return False
+    if dest.endswith("/") or posixpath.basename(dest) in {".", ".."} or full == posixpath.normpath(workdir):
+        return True  # a directory: every file keeps its own name
+    name = posixpath.basename(full)
+    if name == "requirements" or any(fnmatch.fnmatch(name, pat) for pat in MANIFEST_PATTERNS):
+        return True
+    # a requirements file copied to the same file name (`requirements/base.txt requirements/base.txt`)
+    if len(operands) == 2:
+        src = operands[0]
+        sbase = posixpath.basename(src.rstrip("/"))
+        if sbase == name and ("requirements" in src.split("/")[:-1]
+                              or fnmatch.fnmatch(sbase, "requirements*.txt")):
+            return True
+    return False
+
+
 def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | None = None) -> tuple[str, str] | None:
     """Split a single-stage Dockerfile into (manifest-only dependency fetch, offline app build).
 
@@ -1155,6 +1320,7 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
         return None
     prefix, rest = instructions[:source_idx], instructions[source_idx:]
     deps_lines: list[str] = []
+    workdir = "/"
     keep_meta: list[str] = []  # CMD/ENTRYPOINT/EXPOSE before the split: still the image's config
     args_lines: list[str] = []  # ARGs are per-stage: re-declare them for the app stage
     managers: set[str] = set()
@@ -1171,7 +1337,16 @@ def split_dockerfile_for_deps(dockerfile: str, deps_image: str, root: Path | Non
         elif cmd == "ARG":
             deps_lines.append(ins)
             args_lines.append(ins)
-        elif cmd in {"FROM", "ENV", "WORKDIR", "COPY", "ADD", "LABEL"}:
+        elif cmd == "WORKDIR":
+            workdir = posixpath.join(workdir, ins.split(None, 1)[1].strip().strip("'\""))
+            deps_lines.append(ins)
+        elif cmd in {"COPY", "ADD"}:
+            flags, operands = _copy_flags_operands(ins.split())
+            harness_copy = flags == [COMPOSER_COPY_FLAG] and operands == COMPOSER_COPY_OPERANDS
+            if not harness_copy and not _manifest_copy_ok(ins, workdir):
+                return None
+            deps_lines.append(ins)
+        elif cmd in {"FROM", "ENV", "LABEL"}:
             deps_lines.append(ins)
         elif cmd in {"CMD", "ENTRYPOINT", "EXPOSE"}:
             keep_meta.append(ins)
@@ -1306,6 +1481,8 @@ def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
         return python_spec(root)
     if lang == "php":
         return php_spec(root)
+    if lang == "go":
+        return go_spec(root)
     pkg = _pkg(root)
     deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
     if pkg.get("name") == "owasp-nodejs-goat":
@@ -1333,6 +1510,12 @@ def detect_spec(root: Path, lang: str = "js") -> TargetSpec:
                    "request.nextUrl.searchParams."))
     port = _guess_port(root)
     env.setdefault("PORT", str(port))  # apps that read process.env.PORT listen where the probe looks
+    if "nuxt" in deps:
+        env.setdefault("NITRO_PORT", str(port))
+        env.setdefault("NITRO_HOST", "0.0.0.0")
+        env.setdefault("HOST", "0.0.0.0")
+    if "@sveltejs/kit" in deps:
+        env.setdefault("HOST", "0.0.0.0")
     return TargetSpec(label=pkg.get("name") or root.name, port=port, env=env, services=services,
                       health_path="/health" if "'/health'" in _read(root / "server.js") else "/")
 

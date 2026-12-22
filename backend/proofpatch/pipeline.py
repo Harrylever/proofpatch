@@ -350,14 +350,20 @@ def _nothing_to_prove(candidates: int | None) -> str:
     return "no finding was rated exploitable"
 
 
-LANG_NAMES = {"js": "JavaScript", "python": "Python", "php": "PHP"}
+# in the order a mixed repo picks its sandbox (_first_lang)
+LANG_NAMES = {"js": "JavaScript", "python": "Python", "php": "PHP", "go": "Go"}
 
 
 def pick_lang(paths: list) -> str:
-    """Which stack's sandbox a repo runs in: its only mapped language; a mixed repo runs JavaScript,
-    the historical default, and the other languages' findings stay "found, not yet proven"."""
-    langs = {p.lang for p in paths}
-    return next(iter(langs)) if len(langs) == 1 else "js"
+    """Which stack's sandbox a repo runs in; the other languages' findings stay "found, not yet
+    proven"."""
+    return _first_lang({p.lang for p in paths})
+
+
+def _first_lang(langs: set[str]) -> str:
+    """One mapped language of a repo: JavaScript when it has any, else the first of the others in
+    the order they were supported, so mapping a new language never moves an existing repo's proof."""
+    return next((x for x in LANG_NAMES if x in langs), "js")
 
 
 def _mixed_note(lang: str, others: set[str], has_targets: bool) -> str:
@@ -405,15 +411,14 @@ def run_exploits(ranked: list[dict], ing: IngestResult, nexus: Nexus, run_dir: P
     `proven_all`. With `patch`, fix the first proof while the original app is still up (its
     normal-use check is validated there)."""
     # a repo whose mapped candidates are all one language runs in that language's sandbox; in a
-    # mixed repo the JavaScript app runs and other languages' leads stay "found, not yet proven".
+    # mixed repo one app runs (_first_lang) and other languages' leads stay "found, not yet proven".
     # `audit` passes the answer from ALL mapped candidates (the triaged subset may be all one
     # language in a mixed repo). `python_only` is the older two-language spelling of `lang`.
     if lang is None:
         if python_only is not None:
             lang = "python" if python_only else "js"
         else:
-            langs = {f["path"].get("lang", "js") for f in ranked}
-            lang = next(iter(langs)) if len(langs) == 1 else "js"
+            lang = _first_lang({f["path"].get("lang", "js") for f in ranked})
     exploitable = [f for f in ranked if f["parsed"] and f["exploitable"]
                    and f["path"].get("lang", "js") == lang and f["path"].get("provable", True)]
     targets = exploitable if all_findings else exploitable[:top]

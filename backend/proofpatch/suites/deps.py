@@ -100,6 +100,10 @@ def _patterns(name: str, ecosystem: str) -> list[re.Pattern]:
         ns = rf"{re.escape(vendor)}\\{re.escape(pkg)}"
         return [re.compile(rf"\buse\s+\\?{ns}", re.I),
                 re.compile(rf"""require[^\n]*['"]{re.escape(name)}['"]""", re.I)]
+    if ecosystem == "Go":
+        # an import specification line only: `"path"`, `alias "path"` or `import "path"`
+        return [re.compile(rf'^[ \t]*(?:import[ \t]+)?(?:[A-Za-z_.][\w.]*[ \t]+)?"{n}(?:/[^"]*)?"[ \t]*(?://.*)?$',
+                           re.M)]
     return []
 
 

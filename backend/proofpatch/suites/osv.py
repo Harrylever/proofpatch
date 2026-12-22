@@ -40,6 +40,7 @@ _VERSION_RE = {
                        r"(?:[-_.]?(?:post|rev|r)[-_.]?\d*|-\d+)?(?:[-_.]?dev[-_.]?\d*)?"
                        r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$", re.IGNORECASE),
     "Packagist": re.compile(r"^\d+(?:\.\d+){0,3}(?:-?(?:alpha|beta|rc|patch|pl|p)[.-]?\d*)?$", re.IGNORECASE),
+    "Go": re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+incompatible)?$"),
 }
 
 
@@ -285,8 +286,45 @@ def query_osv(packages: list[LockedPackage], fetch=None) -> dict[str, list[dict]
         for vid, rec in recs.items():
             if not isinstance(rec, dict):
                 raise OsvError(f"OSV returned no record for {vid}")
-        # mapping is inside the try: a malformed record is an OSV failure (packages stay unchecked)
-        return {k: [_to_advisory(recs[v], uniq[k]) for v in vs] for k, vs in hits.items()}
+        # mapping is inside the try: a malformed record is an OSV failure (packages stay unchecked).
+        # Records that share an alias (GHSA-… and GO-… for one flaw) collapse into the first record,
+        # which keeps the other database ids in its aliases list.
+        out: dict[str, list[dict]] = {}
+        for k, vs in hits.items():
+            rows: list[dict] = []
+            ords: list[int | None] = []  # position in `vs` of the earliest active record in each row
+            for pos, v in enumerate(vs):
+                adv = _to_advisory(recs[v], uniq[k])
+                names = {adv["id"], *adv["aliases"]}
+                # rows already recorded that this record connects through a shared alias; a record
+                # can bridge two earlier rows, so every overlapping row merges into the first
+                hits_idx = [i for i, row in enumerate(rows) if names & {row["id"], *row["aliases"]}]
+                my_ord = None if adv["withdrawn"] else pos
+                if hits_idx:
+                    merged = set(names)
+                    for i in hits_idx:
+                        merged |= {rows[i]["id"], *rows[i]["aliases"]}
+                    first = rows[hits_idx[0]]
+                    active = [(ords[i], rows[i]) for i in hits_idx if ords[i] is not None]
+                    if my_ord is not None:
+                        active.append((my_ord, adv))
+                    # withdrawn only when every record in the merged row is; details come from the
+                    # earliest active record by original OSV order, under the kept (first) id
+                    earliest = min(active, key=lambda x: x[0]) if active else None
+                    for i in reversed(hits_idx[1:]):
+                        del rows[i]
+                        del ords[i]
+                    ords[hits_idx[0]] = earliest[0] if earliest else None
+                    first["aliases"] = sorted(merged - {first["id"]})
+                    first["withdrawn"] = earliest is None
+                    if earliest is not None and earliest[1] is not first:
+                        for field in ("summary", "severity", "cvss", "fixed", "url"):
+                            first[field] = earliest[1][field]
+                    continue
+                rows.append(adv)
+                ords.append(my_ord)
+            out[k] = rows
+        return out
     except OsvError:
         raise
     except Exception as exc:  # network, HTTP, JSON, malformed records
