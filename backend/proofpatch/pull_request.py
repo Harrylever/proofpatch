@@ -150,6 +150,9 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
             if old_no_newline and original.endswith("\n"):
                 raise PullRequestError(409, f"{path} changed since this run; its final newline differs")
             old = [text for op, text in ops if op in " -"]
+            if original and not old_no_newline and not original.endswith("\n") \
+                    and start + len(old) == len(original_lines):
+                raise PullRequestError(409, f"{path} changed since this run; its final newline differs")
             if start < last_old_end:
                 raise PullRequestError(400, "patch hunks overlap or are out of order")
             actual = [line[:-1] if line.endswith("\r") else line
@@ -180,7 +183,7 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
                     output.pop()
                 if output and output[-1].endswith("\r"):
                     output[-1] = output[-1][:-1]
-            elif old_no_newline and (not output or output[-1] != ""):
+            elif old_no_newline:
                 output.append("")
         updated = "\n".join(output)
         if updated == original:

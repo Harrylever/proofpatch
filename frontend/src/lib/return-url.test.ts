@@ -8,7 +8,7 @@ describe("safeReturnUrl", () => {
   });
 
   test("falls back to home for missing or external destinations", () => {
-    for (const value of [null, undefined, "", "https://evil.test", "//evil.test", "javascript:alert(1)", "/\\evil.test"]) {
+    for (const value of [null, undefined, "", "https://evil.test", "//evil.test", "javascript:alert(1)", "/\\evil.test", "/\t/proofpatch.invalid"]) {
       expect(safeReturnUrl(value)).toBe("/");
     }
   });

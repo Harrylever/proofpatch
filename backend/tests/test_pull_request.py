@@ -87,11 +87,19 @@ def test_apply_diff_handles_no_final_newline_and_deleted_sql_comment():
     assert apply_diff(make_diff("query.py", before, after), {"query.py": before}) == {"query.py": after}
 
 
-@pytest.mark.parametrize(("before", "after"), [("old", "new\n"), ("old\n", "new")])
+@pytest.mark.parametrize(("before", "after"), [("old", "new\n"), ("old", "new\n\n"), ("old\n", "new")])
 def test_apply_diff_preserves_eof_newline_transitions(before, after):
     patch = make_diff("server.js", before, after)
     assert "\\ No newline at end of file" in patch
     assert apply_diff(patch, {"server.js": before}) == {"server.js": after}
+
+
+def test_apply_diff_rejects_missing_old_eof_marker_only_when_hunk_reaches_eof():
+    patch = "--- a/server.js\n+++ b/server.js\n@@ -1 +1 @@\n-old\n+new\n"
+    with pytest.raises(PullRequestError) as error:
+        apply_diff(patch, {"server.js": "old"})
+    assert error.value.status == 409
+    assert apply_diff(patch, {"server.js": "old\nlast"}) == {"server.js": "new\nlast"}
 
 
 def test_real_gallery_run_derives_changed_paths_from_its_diff():
