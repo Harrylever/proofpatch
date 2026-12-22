@@ -264,8 +264,44 @@ def test_a_spread_replaces_only_what_it_always_supplies(arg, want):
 
 
 @pytest.mark.parametrize("spread, want", [
-    ("{ __proto__: null }", True), ("{ '__proto__': null }", True), ("{ ['__proto__']: { cmd: 'safe' } }", False)])
+    ("{ __proto__: null }", True), ("{ '__proto__': null }", True), ("{ ['__proto__']: { cmd: 'safe' } }", False),
+    ("{ ['__proto__']: { cmd: 'safe' }, __proto__: null }", False),
+    ("{ __proto__: null, ['__proto__']: { cmd: 'safe' } }", False)])
 def test_a_spread_copies_a_proto_property_but_not_a_prototype(spread, want):
     body = ("let input = {}; input.__proto__ = req.body; "
             "input = { ['__proto__']: req.body, ..." + spread + " }; execSync(input.__proto__.cmd);")
     assert _tainted(body) is want
+
+
+@pytest.mark.parametrize("literal, read, want", [
+    ("{ ['__proto__']: req.body, __proto__: null }", "input.__proto__.cmd", True),
+    ("{ ['__proto__']: { cmd: 'safe' }, __proto__: req.body }", "input.__proto__.cmd", False),
+    ("{ __proto__: req.body }", "input.cmd", True),  # inherited
+    ("{ __proto__: req.body, cmd: 'safe' }", "input.cmd", False),
+])
+def test_a_prototype_is_read_only_when_the_property_is_missing(literal, read, want):
+    body = "let input = {}; input.cmd = 'x'; input.__proto__ = {}; input = " + literal + "; execSync(" + read + ");"
+    assert _tainted(body) is want
+
+
+@pytest.mark.parametrize("literal, want", [
+    ("{ ['__proto__']: req.body, ...{ ['__proto__']: payload } }", True),
+    ("{ ['__proto__']: req.body, ...{ ['__proto__']: other } }", False),
+])
+def test_a_property_holding_an_object_keeps_the_taint_of_its_fields(literal, want):
+    assert _tainted("const payload = {}; payload.cmd = req.body.cmd; const other = {}; other.cmd = 'safe'; "
+                    "let input = {}; input.__proto__ = req.body; input = " + literal
+                    + "; execSync(input.__proto__.cmd);") is want
+
+
+@pytest.mark.parametrize("arg, want", [
+    ("{ cmd: 'safe', ['cmd']: cmd }", True),
+    ("{ cmd: 'safe', [`cmd`]: cmd }", True),
+    ("{ cmd: 'safe', [key]: cmd }", True),
+    ("{ ['cmd']: 'safe', other: cmd }", False),
+    ("{ [key]: cmd, cmd: 'safe' }", False),
+])
+def test_computed_keys_in_a_helper_argument(arg, want):
+    shell = _shell_of("app.post('/run', (req, res) => { const key = pick(); const cmd = req.body.cmd; run(" + arg
+                      + "); });\n", head="function run({ cmd = 'x' } = {}) { execSync(cmd); }\n")
+    assert [p.sink.tainted for p in shell] == [want]

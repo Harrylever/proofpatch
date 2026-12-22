@@ -52,6 +52,8 @@ GO_FRAMEWORKS = [
     ("github.com/go-chi/chi", "Chi"),
     ("github.com/gorilla/mux", "gorilla/mux"),
 ]
+# Supported only since PR Guard began recording the stack an exploit was proven on (Go too).
+ADDED_WITH_GO = {"Fastify", "Hono", "Nuxt", "SvelteKit", "Remix", "SvelteKit/Remix"}
 OTHER_MANIFESTS = [
     ("go.mod", "Go"),
     ("pom.xml", "Java"),
@@ -169,7 +171,9 @@ def _php_app(manifest: Path) -> tuple[str, str, str] | None:
     return "PHP", "PHP", "none"
 
 
-def detect(root: Path) -> dict:
+def detect(root: Path, before_go: bool = False) -> dict:
+    """The apps under `root`. `before_go` answers as proofpatch did before it supported Go and the
+    frameworks added with it, for exploits guarded back then without recording their stack."""
     apps: dict[str, dict] = {}
     for m in _manifests(root):
         rel = m.parent.relative_to(root).as_posix() or "."
@@ -179,19 +183,23 @@ def detect(root: Path) -> dict:
             found = _py_app(m)
         elif m.name == "composer.json":
             found = _php_app(m)
-        elif m.name == "go.mod":
+        elif m.name == "go.mod" and not before_go:
             found = _go_app(m)
         else:
             found = ("", dict(OTHER_MANIFESTS)[m.name], "none")
         if not found:
             continue
         framework, language, support = found
+        if before_go and framework in ADDED_WITH_GO:
+            support = "none"
         current = apps.get(rel)
         if current is None or (current["support"] == "none" and support != "none"):
             apps[rel] = {"path": rel, "language": language, "framework": framework or language,
                          "support": support}
     if not apps:  # no manifest: look at what the source imports
         for pattern, framework, language, support, exts in SOURCE_HINTS:
+            if before_go and (language == "Go" or framework in ADDED_WITH_GO):
+                continue
             for f in (list(root.rglob("*.py"))[:300] + list(root.rglob("*.[jt]s"))[:300]
                       + list(root.rglob("*.php"))[:300] + list(root.rglob("*.go"))[:300]):
                 if f.suffix not in exts or any(part in SKIP for part in f.relative_to(root).parts):

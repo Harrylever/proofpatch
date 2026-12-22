@@ -1755,6 +1755,12 @@ def _js_key(key: Node | None) -> str | None:
     return _string_value(key) if key.type in {"string", "template_string"} else _text(key)
 
 
+def _sets_prototype(c: Node) -> bool:
+    """`__proto__: x` in a literal sets its prototype; `['__proto__']: x` is an ordinary property."""
+    key = c.child_by_field_name("key") if c.type == "pair" else None
+    return key is not None and key.type != "computed_property_name" and _js_key(key) == "__proto__"
+
+
 def _is_defined(n: "Node | str | None") -> bool:
     """A literal that is never undefined, so a destructuring default does not apply to it."""
     return n is not None and not isinstance(n, str) and _unwrap_js(n).type in {
@@ -1951,6 +1957,15 @@ class _JsAnalyzer:
             out.fields = {k: v for k, v in self.state.fields.items() if k[0] in syms}
         return out
 
+    def _with_fields(self, n: Node | None, val: Val, scope: _JsScope) -> Val:
+        """`val`, the value of `n`, or the tainted field of the variable `n` when only a field is
+        tainted. For a property holding that object: `{ x: payload }` read as `input.x.cmd`."""
+        n = _unwrap_js(n) if n is not None else None
+        if val.tainted or n is None or n.type not in {"identifier", "shorthand_property_identifier"}:
+            return val
+        sym = scope.resolve(_text(n))
+        return next((v for k, v in self.state.fields.items() if sym is not None and k[0] == sym and v.tainted), val)
+
     def _field_of(self, n: Node, prop: str, val: Val, scope: _JsScope, st: ProgramState) -> Val:
         """The value of property `prop` on the object that the already evaluated expression `n`
         produces. `val` is the aggregate value, used when the property itself is not known."""
@@ -1964,21 +1979,26 @@ class _JsAnalyzer:
             tainted = next((v for k, v in st.fields.items() if k[0] == sym and v.tainted), None)
             return join(st.get(sym), tainted) if sym is not None else val
         if t == "object":
-            out = SAFE
+            out, own, inherited = SAFE, False, None
             for c in n.named_children:  # a later property wins over an earlier one
-                if c.type == "pair":
+                if _sets_prototype(c):  # read only when the literal has no such property itself
+                    inherited = self.pair_vals.get(c.id, val)
+                elif c.type == "pair":
                     key = _js_key(c.child_by_field_name("key"))
                     if key == prop:
-                        out = self.pair_vals.get(c.id, val)
+                        out, own = self.pair_vals.get(c.id, val), True
                     elif key is None:  # a computed key may be this property
                         out = join(out, self.pair_vals.get(c.id, val))
                 elif c.type == "shorthand_property_identifier" and _text(c) == prop:
-                    out = self.pair_vals.get(c.id, val)
+                    out, own = self.pair_vals.get(c.id, val), True
                 elif c.type == "spread_element" and c.named_children:
                     at = self.spread_states.get(c.id, st)  # a copy: later writes do not reach it
                     fv = self._field_of(c.named_children[0], prop, val, scope, at)
-                    out = fv if self._supplies(c.named_children[0], prop) else join(out, fv)
-            return out
+                    if self._supplies(c.named_children[0], prop):
+                        out, own = fv, True
+                    else:
+                        out = join(out, fv)
+            return out if own or inherited is None else join(out, inherited)
         if t == "binary_expression" and _text(n.child_by_field_name("operator")) in {"||", "??", "&&"}:
             return join(self._field_of(n.child_by_field_name("left"), prop, val, scope, st),
                         self._field_of(n.child_by_field_name("right"), prop, val, scope, st))
@@ -2001,14 +2021,8 @@ class _JsAnalyzer:
         return val
 
     def _supplies(self, n: Node, prop: str) -> bool:
-        """True when spreading `n` always sets `prop`: a literal that spells it out. `__proto__: x`
-        sets the literal's prototype, which a spread does not copy; `['__proto__']: x` is a property."""
-        n = _unwrap_js(n)
-        if n.type != "object" or prop == "__proto__" and any(
-                c.type == "pair" and c.child_by_field_name("key").type != "computed_property_name"
-                and _js_key(c.child_by_field_name("key")) == prop for c in n.named_children):
-            return False
-        return all(s is not None and not isinstance(s, str) for s in self._selected((n,), prop))
+        """True when spreading `n` always sets `prop`: a literal that spells it out."""
+        return _unwrap_js(n).type == "object" and all(s is not None and not isinstance(s, str) for s in self._selected((n,), prop))
 
     def _selected(self, rhs: tuple, key: str | int | None) -> tuple:
         """The expressions a destructuring pattern may read at `key` (an index of an array, a property
@@ -2038,9 +2052,12 @@ class _JsAnalyzer:
             elif n is not None and n.type == "object" and isinstance(key, str):
                 missing = None if key in OBJECT_PROTOTYPE else UNDEFINED
                 for c in reversed(n.named_children):  # the last match wins
+                    if _sets_prototype(c):  # any property may come from there
+                        missing = None
+                        continue
                     name = _js_key(c.child_by_field_name("key")) if c.type == "pair" else \
                         _js_key(c.child_by_field_name("name")) if c.type == "method_definition" else _text(c)
-                    if name in {None, "__proto__"}:  # it may add the property
+                    if name is None:  # it may add the property
                         missing = None
                     if c.type == "pair" and name in {key, None}:
                         out.append(c.child_by_field_name("value"))
@@ -2598,10 +2615,12 @@ class _JsAnalyzer:
                         for kc in key.named_children:
                             self.eval(kc, scope)
                     v = self.eval(value, scope)
-                    self.pair_vals[c.id] = v
+                    self.pair_vals[c.id] = self._with_fields(value, v, scope)
                     vals.append(v)
-                    if key is not None and key.type not in {"computed_property_name"}:
-                        kname = _string_value(key) if key.type == "string" else _text(key)
+                    kname = _js_key(key)
+                    if kname is None:  # a computed key may be any of the properties before it
+                        members = {k: join(m, v) for k, m in members.items()}
+                    elif not _sets_prototype(c):
                         members[kname] = v
                     if key is not None and _string_value(key) == "$where" and value is not None:
                         self._record_where(c, v)
@@ -2617,7 +2636,7 @@ class _JsAnalyzer:
                     continue
                 else:
                     v = self.eval(c, scope)
-                    self.pair_vals[c.id] = v
+                    self.pair_vals[c.id] = self._with_fields(c, v, scope)
                     vals.append(v)
                     if c.type == "shorthand_property_identifier":
                         members[_text(c)] = v

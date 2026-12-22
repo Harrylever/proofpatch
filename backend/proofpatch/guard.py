@@ -243,16 +243,19 @@ ROOT_MANIFEST = {"js": ("package.json",), "go": ("go.mod",), "php": ("composer.j
                  "python": ("requirements.txt", "pyproject.toml", "Pipfile", "setup.py")}
 
 
-def _replay_lang(app_root: Path, stack: dict, enrolled: str) -> str | None:
+def _replay_lang(app_root: Path, enrolled: str) -> str | None:
     """The stack to replay an exploit on: the one it was proven on, or None when the app folder no
     longer holds it (another service answering there proves nothing about this exploit). Exploits
-    guarded before the stack was recorded are detected; those predate Go, so Node wins a tie."""
+    guarded before the stack was recorded are detected the way they were then, so support added
+    since (Go, Fastify, ...) does not move them to another service in the same folder."""
+    from . import detect
+
     if not enrolled:
-        lang = _lang_of(stack)
-        return "js" if lang == "go" and (app_root / "package.json").is_file() else lang
+        lang = _lang_of(detect.detect(app_root, before_go=True))
+        return "js" if lang == "go" else lang
     if any((app_root / name).is_file() for name in ROOT_MANIFEST.get(enrolled, ())):
         return enrolled
-    langs = {_lang_of({"apps": [a]}) for a in stack.get("apps") or []}
+    langs = {_lang_of({"apps": [a]}) for a in detect.detect(app_root).get("apps") or []}
     return enrolled if enrolled in langs or not langs else None
 
 
@@ -331,7 +334,7 @@ class SandboxRunner:
 
     def _fire_side(self, root: Path, exploits: list[dict], docker_env: dict, out: dict, work: Path,
                    cancel: threading.Event | None = None) -> None:
-        from . import detect, sandbox as sbx
+        from . import sandbox as sbx
 
         # every guarded exploit of one repo normally shares one app folder and stack; group by them
         # (the folder is a normalized repository-relative path, resolved against THIS side's own tree)
@@ -351,7 +354,7 @@ class SandboxRunner:
                     out[e["id"]] = {"works": None, "error": f"app folder {folder!r} not found at this commit"}
                 continue
             try:
-                lang = _replay_lang(app_root, detect.detect(app_root), enrolled)
+                lang = _replay_lang(app_root, enrolled)
                 if lang is None:
                     raise sbx.SandboxError(f"the {enrolled} app this exploit was proven on is not in this folder")
                 spec = sbx.detect_spec(app_root, lang=lang)

@@ -1122,7 +1122,7 @@ def test_one_folder_without_a_profile_does_not_lose_the_others(monkeypatch, tmp_
     # `svc` only has a Go module below it, so no Go profile can be made for `svc` itself
     _write_tree(tmp_path / "tree", {"svc/inner/go.mod": "module x\n", "svc/inner/main.go": GO_MAIN,
                               "web/package.json": '{"dependencies": {"express": "4"}}'})
-    out, langs = _fire(monkeypatch, tmp_path, [_ex(1, "svc"), _ex(2, "web")])
+    out, langs = _fire(monkeypatch, tmp_path, [_ex(1, "svc", "go"), _ex(2, "web")])
     assert out[1]["works"] is None and "go.mod" in out[1]["error"]
     assert out[2] == BLOCKED and langs == ["js"]
 
@@ -1133,6 +1133,15 @@ def test_an_exploit_is_replayed_on_the_stack_it_was_proven_on(monkeypatch, tmp_p
     # 3 was guarded before the stack was recorded
     out, langs = _fire(monkeypatch, tmp_path, [_ex(1, lang="js"), _ex(2, lang="go"), _ex(3)])
     assert langs == ["js", "go", "js"] and all(r == BLOCKED for r in out.values())
+
+
+@pytest.mark.parametrize("other", [
+    {"go.mod": "module x\n", "main.go": GO_MAIN}, {"package.json": '{"dependencies": {"fastify": "4"}}'}])
+def test_newly_supported_stacks_do_not_take_over_older_exploits(monkeypatch, tmp_path, other):
+    # guarded on Python before the stack was recorded, next to an app proofpatch did not support then
+    _write_tree(tmp_path / "tree", {"requirements.txt": "flask\n", "app.py": "from flask import Flask\napp = Flask(__name__)\n"} | other)
+    out, langs = _fire(monkeypatch, tmp_path, [_ex(1)])
+    assert langs == ["python"] and out[1] == BLOCKED
 
 
 def test_a_replaced_app_is_inconclusive_not_fixed(monkeypatch, tmp_path):
