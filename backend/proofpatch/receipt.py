@@ -171,8 +171,14 @@ def _request(step: dict, base: str) -> dict:
     headers = {str(k).lower(): _js_string(v) for k, v in (step.get("headers") or {}).items()}
     body, text = step.get("body"), None
     if body is not None:
-        if step.get("form") and isinstance(body, dict):
-            text = "&".join(f"{_form_encode(k)}={_form_encode(v)}" for k, v in body.items())
+        if step.get("form") and isinstance(body, (dict, list)):
+            if isinstance(body, dict):
+                pairs = list(body.items())
+            elif all(isinstance(pair, (list, tuple)) and len(pair) == 2 for pair in body):
+                pairs = [(pair[0], pair[1]) for pair in body]
+            else:
+                raise ReceiptError("a form body must be an object or [name, value] pairs")
+            text = "&".join(f"{_form_encode(k)}={_form_encode(v)}" for k, v in pairs)
             headers["content-type"] = "application/x-www-form-urlencoded"
         elif isinstance(body, (dict, list)):
             text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))

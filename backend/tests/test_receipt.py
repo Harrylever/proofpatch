@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
-from proofpatch import cli, receipt
+from proofpatch import cli, ingest as ingest_mod, receipt
 from proofpatch.config import REPO_ROOT, Settings
 from proofpatch.ingest import commit_of, ingest
 from proofpatch.server import create_app
@@ -90,6 +90,12 @@ def test_form_values_serialize_exactly_as_urlsearchparams_does():
                                        "&sym=%7E*%21%27%28%29&nest=%2Ca%2Cb&space=a+b&u=%C3%A9")
     assert [receipt._js_number(n) for n in (1e-6, 1e-7, 1e20, 1e21, 1.23e-7, 123456789012345680000, 100.0)] == [
         "0.000001", "1e-7", "100000000000000000000", "1e+21", "1.23e-7", "123456789012345680000", "100"]
+    pairs = [["q", "admin"], ["q", "user"], ["v", ["a", "b"]], ["o", {"x": 1}], ["n", None]]
+    req = receipt._request({"method": "POST", "path": "/x", "form": True, "body": pairs}, "http://t")
+    assert req["postData"] == {"mimeType": "application/x-www-form-urlencoded",
+                               "text": "q=admin&q=user&v=a%2Cb&o=%5Bobject+Object%5D&n=null"}
+    req = receipt._request({"method": "POST", "path": "/x", "form": False, "body": pairs}, "http://t")
+    assert req["postData"] == {"mimeType": "application/json", "text": json.dumps(pairs, separators=(",", ":"))}
 
 
 @pytest.mark.parametrize("name", ["receipt.json", "exploit.har", "patch.diff"])
@@ -183,6 +189,27 @@ def test_a_bare_repo_planted_in_the_scanned_folder_is_not_used(tmp_path):
     (d / "a.js").write_text("a")
     assert commit_of(d, ["a.js"]) is None
     assert not ran.exists()
+
+
+def test_commit_lookup_uses_the_resolved_head_not_a_newer_commit(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "server.js").write_text("a")
+    git(root, "init", "-q")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "first")
+    real_git = ingest_mod._git
+
+    def moving_head(*args, **kw):
+        out = real_git(*args, **kw)
+        if args[1] == "rev-parse":  # a new commit lands between resolving HEAD and reading its tree
+            (root / "server.js").write_text("b")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "second")
+        return out
+
+    monkeypatch.setattr(ingest_mod, "_git", moving_head)
+    assert commit_of(root, ["server.js"]) is None
 
 
 def test_inherited_git_location_variables_do_not_redirect_the_commit_check(tmp_path, monkeypatch):

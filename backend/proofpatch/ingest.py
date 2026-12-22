@@ -191,8 +191,10 @@ def commit_of(root: Path, files: list[str]) -> str | None:
     head = re.fullmatch(rb"([0-9a-f]{40,64})\n?", head_raw or b"")
     if not head:
         return None
-    # paths are relative to root, which may be a subfolder of the repository
-    tree = _git(root, "ls-tree", "-r", "-z", "HEAD", "--", ".")
+    head_oid = head.group(1).decode()
+    # paths are relative to root, which may be a subfolder of the repository. Use the resolved
+    # commit, not the moving HEAD ref, so the returned ID names the tree actually compared.
+    tree = _git(root, "ls-tree", "-r", "-z", head_oid, "--", ".")
     if tree is None:
         return None
     entries: dict[str, tuple[str, str, str]] = {}
@@ -222,7 +224,7 @@ def commit_of(root: Path, files: list[str]) -> str | None:
                 return None
         except OSError:
             return None
-    return head.group(1).decode()
+    return head_oid
 
 
 def ingest(src: str, workdir: Path, max_files: int) -> IngestResult:
