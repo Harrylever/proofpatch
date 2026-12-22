@@ -129,7 +129,7 @@ Findings that were found but not proven are listed as leads, marked "found, not 
 
 ### Agent mode (CLI and MCP)
 
-Prove a repo from any machine with Node, without Docker or a Fireworks key: the CLI and MCP server are a Rust binary, to be published to npm (not live yet: until then build it from `cli/` with `cargo build --release`), that talks to the public worker. `npx proofpatch prove <repo>` prints the verdict and exits 0 only when the flaw was proven and the fix held; `npx proofpatch mcp` exposes `prove`, `get_run`, `verify_receipt` and `health` as MCP tools for coding agents. See the [Agent mode docs](https://proofpatch.up.railway.app/docs#agent).
+Prove a repo from any machine with Node, without Docker or a Fireworks key: the CLI and MCP server are a Rust binary, published to npm for macOS, Linux and Windows, that talks to the public worker. `npx proofpatch prove <repo>` prints the verdict and exits 0 only when the flaw was proven and the fix held; `npx proofpatch mcp` exposes `prove`, `get_run`, `verify_receipt` and `health` as MCP tools for coding agents. See the [Agent mode docs](https://proofpatch.up.railway.app/docs#agent).
 
 ### The web worker
 
