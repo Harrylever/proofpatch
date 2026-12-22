@@ -528,3 +528,71 @@ def test_annotate_evidence_marks_both_chain_findings_proven_without_fix_verified
         assert p["chain"] == chain["id"] and p["fix_status"] == "not_attempted"
         assert p["evidence_state"] == "proven" and f["evidence_state"] == "proven"
     assert other["path"]["execution_status"] == "not_attempted"
+
+
+# report, CLI and run summary ----------------------------------------------------------------
+from proofpatch.dataflow import SCHEMA_VERSION  # noqa: E402
+from proofpatch.report import build_report  # noqa: E402
+
+CHAIN_PATCH = {"chain_id": "chain:RED>SSRF", "fixed": True, "explanation": "allow only relative redirect targets",
+               "diff": "--- a/server.js\n+++ b/server.js\n-res.redirect(req.query.url);\n+res.redirect(safe);\n",
+               "outcome": "blocked_original_payload", "root_cause_verified": False, "exploit_blocked": True,
+               "attempts": [{"n": 1, "explanation": "allow only relative redirect targets",
+                             "check": {"steps": CHECK["steps"], "marker": CHECK["marker"]},
+                             "exploit_after": [{"status": 400, "body": "bad request"}],
+                             "check_after": [{"status": 302, "body": ""},
+                                             {"status": 200, "body": '{"ok":true}', "marker_excerpt": '{"ok":true}'}],
+                             "exploit_blocked": True, "still_works": True}],
+               "regression": {"normal_use_passed": True}, "diff_review": {"route_usable": True},
+               "not_tested": ["payload variants for the chain"]}
+
+
+def chain_result(confirmed=True, patch=CHAIN_PATCH):
+    red, ssrf, other = triaged("open_redirect", "/go", pid="RED"), triaged("ssrf", "/preview", pid="SSRF"), \
+        triaged("sql", "/login", pid="SQL")
+    chain = chain_record(red, ssrf)
+    chain.update(confirmed=confirmed, proven=confirmed, proof="chain_canary" if confirmed else None,
+                 plan={"steps": chain_steps(), "marker": MARKER},
+                 explanation="preview fetches /go, which redirects to the canary",
+                 evidence={"canary_logged": True, "redirect_status": None, "location": None,
+                           "body_marker": True, "body_excerpt": f"preview: {MARKER}"} if confirmed else None,
+                 patch=patch if confirmed else None)
+    return {"source": "targets/vuln-chain", "files": 2, "candidates": 2, "triaged": 3, "run_dir": "/tmp/x",
+            "schema_version": SCHEMA_VERSION, "ir": {}, "mode": "full",
+            "findings": [red, ssrf, other],
+            "exploit": {"sandbox": {"target": "chain", "base_url": "http://target:3000", "services": ["canary"]},
+                        "proven": None, "tried": [], "chain": chain, "chains": [chain],
+                        "patch": None}}
+
+
+def test_report_markdown_and_agent_prompt_include_the_chain():
+    r = build_report(chain_result(), None)
+    md = r["markdown"]
+    assert "## Attack chain:" in md and "Open redirect" in md and "CWE-601" in md and "CWE-918" in md
+    assert "proven and fixed" in md and "```diff" in md and "canary" in md.lower()
+    assert "proven (chain)" in md  # the two findings are not listed as "not yet proven"
+    assert r["agent_prompt"] and "attack chain" in r["agent_prompt"].lower()
+    assert "`GET /go`" in r["agent_prompt"] and "`GET /preview`" in r["agent_prompt"]
+    assert "```diff" in r["agent_prompt"]
+
+
+def test_report_says_when_a_chain_was_attempted_but_not_proven():
+    r = build_report(chain_result(confirmed=False), None)
+    assert "was attempted and not proven" in r["markdown"]
+    assert "## Attack chain:" not in r["markdown"] and r["agent_prompt"] is None
+
+
+def test_cli_renders_the_chain_and_its_fix():
+    from proofpatch.cli import render_exploit
+    lines = render_exploit(chain_result()["exploit"])
+    text = "\n".join(lines)
+    assert "Attack chain: Open redirect → Server-side request forgery (SSRF): PROVEN (chain_canary)" in text
+    assert "Patch: FIXED" in text and "same exploit blocked" in text
+
+
+def test_summarize_reports_the_chain():
+    from proofpatch.server import summarize
+    s = summarize(chain_result())
+    assert s["chain"] == {"title": "Open redirect → Server-side request forgery (SSRF)",
+                          "proven": True, "fixed": True, "outcome": "blocked_original_payload"}
+    assert s["fixed"] is True and s["outcome"] == "blocked_original_payload"
