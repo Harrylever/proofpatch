@@ -83,8 +83,53 @@ export interface ModelCall {
   t: number;
 }
 
+export interface ChainHop {
+  id: string;
+  kind: string;
+  label: string;
+  route: string;
+  where: string;
+}
+
+export interface ChainEvidence {
+  canary_logged: boolean;
+  redirect_status: number | null;
+  location: string | null;
+  body_marker: boolean;
+  body_excerpt: string;
+}
+
 export type Attempt =
   | { stage: "exploit"; finding_id: string; n: number; plan: Plan | null; problem: string | null }
+  | {
+      stage: "chain";
+      chain_id: string;
+      title: string;
+      hops: ChainHop[];
+      n: number;
+      plan: Plan | null;
+      problem: string | null;
+    }
+  | {
+      stage: "chain_verify";
+      chain_id: string;
+      n: number;
+      confirmed: boolean;
+      proof: "chain_canary" | null;
+      evidence: ChainEvidence | null;
+      responses: ProbeResponse[];
+    }
+  | { stage: "chain_patch"; chain_id: string; n: number; explanation: string | null; problem: string | null }
+  | {
+      stage: "chain_reprove";
+      chain_id: string;
+      n: number;
+      diff: string;
+      exploit_blocked: boolean;
+      still_works: boolean;
+      exploit_after: ProbeResponse[];
+      check_after: ProbeResponse[];
+    }
   | {
       stage: "verify";
       finding_id: string;
@@ -130,6 +175,8 @@ export interface RunSummary {
   stack?: { apps: StackApp[]; supported: boolean; message: string } | null; // absent on older saved runs
   /** Model calls and summed Nexus cost from the run's routing.jsonl; null without a routing log. */
   spend?: { calls: number; cost_usd: number } | null;
+  /** An attack chain (open redirect + SSRF) proven end to end; absent on older saved runs. */
+  chain?: { title: string; proven: boolean; fixed: boolean; outcome: string | null } | null;
 }
 
 export interface Health {

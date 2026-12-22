@@ -114,11 +114,13 @@ def prove_chain(redirect_finding: dict, ssrf_finding: dict, sb: Sandbox, nexus: 
             if rule_problem:
                 att["problem"] = f"plan rejected by the chain rule: {rule_problem}"
                 record["attempts"].append(att)
-                emit("attempt", stage="chain", chain_id=cid, n=n + 1, plan=plan, problem=att["problem"])
+                emit("attempt", stage="chain", chain_id=cid, title=record["title"], hops=record["hops"],
+                     n=n + 1, plan=plan, problem=att["problem"])
                 feedback = f"Your plan was rejected before it ran: {rule_problem}."
                 continue
         record["attempts"].append(att)
-        emit("attempt", stage="chain", chain_id=cid, n=n + 1, plan=plan, problem=problem or None)
+        emit("attempt", stage="chain", chain_id=cid, title=record["title"], hops=record["hops"],
+             n=n + 1, plan=plan, problem=problem or None)
         if plan is None:
             feedback = f"Your reply was unusable: {problem}"
             continue

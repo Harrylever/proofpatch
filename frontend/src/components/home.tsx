@@ -15,7 +15,7 @@ import { OpenPullRequest } from "@/components/open-pull-request";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
-import { AlsoTried, AttackPath, duration, durationLabel, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
+import { AlsoTried, AttackPath, ChainCard, duration, durationLabel, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
 import { SiteFooter } from "@/components/site-footer";
 import { SectionLabel } from "@/components/section-label";
 import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
@@ -121,6 +121,8 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
     return parts.join("; ");
   })();
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
+  const chainProven = !!run.chain?.confirmed;
+  const chainIds = chainProven ? run.chain!.hops.map((h) => h.id) : [];
   const receiptFinding = run.primaryProof
     ? run.findings.find((f) => f.id === run.primaryProof!.findingId)
     : undefined;
@@ -270,7 +272,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                   <p
                     className={cn(
                       "flex items-center gap-2.5 text-[15px] font-medium",
-                      proven && run.fixed ? "text-pass-ink" : "text-quiet",
+                      (proven || chainProven) && run.fixed ? "text-pass-ink" : "text-quiet",
                     )}
                   >
                     {unsupported
@@ -279,11 +281,15 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                         ? "Reasoning only, nothing run"
                         : !run.finished
                           ? "Run in progress"
-                          : proven
+                          : chainProven
                             ? run.fixed
-                              ? "Proven and fixed"
-                              : "Proven, not patched"
-                            : "Nothing proven yet"}
+                              ? "Attack chain proven and fixed"
+                              : "Attack chain proven, not patched"
+                            : proven
+                              ? run.fixed
+                                ? "Proven and fixed"
+                                : "Proven, not patched"
+                              : "Nothing proven yet"}
                   </p>
                   <h1 className="mt-3.5 font-heading text-[clamp(2.25rem,5vw,4.5rem)] leading-[0.98] font-semibold tracking-[-0.045em] break-words">
                     {proven ? (
@@ -291,6 +297,8 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                         {proven.tags?.title ?? proven.vuln_type} on{" "}
                         <span className="font-mono text-[0.72em] tracking-[-0.02em] break-all">{proven.route}</span>
                       </>
+                    ) : chainProven && run.chain ? (
+                      run.chain.title
                     ) : (
                       shortSource(run.source) || runId
                     )}
@@ -405,6 +413,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                 <ProofBench finding={proven} proof={run.proof} fix={run.fix} patching={patching} patchFailed={patchFailed} bare />
               )}
               {run.proof && <AttackPath finding={proven} />}
+              {run.chain && <ChainCard chain={run.chain} />}
               {run.proposed && (
                 <ProposedProof route={run.findings.find((f) => f.id === run.proposed!.findingId)?.route} plan={run.proposed.plan} />
               )}
@@ -497,7 +506,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                   {run.mode === "full" ? ", so exploit, verify and patch were skipped." : "."}
                 </p>
               )}
-              {run.finished && run.mode === "full" && !run.proof && !run.error && !noCandidates && !unsupported && (
+              {run.finished && run.mode === "full" && !run.proof && !chainProven && !run.error && !noCandidates && !unsupported && (
                 (run.steps.verify.status === "error" || run.steps.exploit.status === "error") ? (
                   <p className="border-y border-border py-5 text-sm">
                     The sandbox couldn&apos;t build this repo, so no exploit was attempted. The findings below are leads.
@@ -514,7 +523,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                 </Reveal>
               )}
               <Reveal delay={120}>
-                <Findings findings={run.findings} provenId={run.proof?.findingId ?? null} mode={run.mode} />
+                <Findings findings={run.findings} provenId={run.proof?.findingId ?? null} mode={run.mode} chainIds={chainIds} />
               </Reveal>
             </main>
 

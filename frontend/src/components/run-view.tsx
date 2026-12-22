@@ -1,9 +1,9 @@
 "use client";
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { type Attempt, type FindingCard, type ModelCall, listRuns, type ProbeResponse, receiptUrl, type RunSummary } from "@/lib/api";
 import { CALL_LABEL, STEP_LABEL, visibleText } from "@/lib/format";
-import { STEPS, type RunState } from "@/lib/useRun";
+import { type ChainState, STEPS, type RunState } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
 import { shortSkipNote } from "@/components/step-rail";
@@ -205,6 +205,57 @@ export function AttackPath({ finding }: { finding: FindingCard | undefined }) {
           </div>
         </div>
       </div>
+    </section>
+  );
+}
+
+/* ── Attack chain (open redirect + SSRF, proven end to end) ── */
+
+export function ChainCard({ chain }: { chain: ChainState }) {
+  const last = chain.hops.length - 1;
+  return (
+    <section aria-label="Attack chain" className="bg-card p-6 shadow-card sm:px-7">
+      <div className="mb-5 flex flex-wrap items-baseline justify-between gap-3">
+        <h2 className="m-0 text-xl font-semibold tracking-[-0.02em]">Attack chain</h2>
+        <span className={cn("text-sm", chain.confirmed ? "text-fail-ink" : "text-quiet")}>
+          {chain.confirmed ? "Proven end to end" : "Not proven"}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-stretch font-mono text-[13px]">
+        {chain.hops.map((h, i) => (
+          <Fragment key={h.id}>
+            {i > 0 && (
+              <div aria-hidden className="grid w-10 place-items-center text-quiet">
+                →
+              </div>
+            )}
+            <div
+              className={cn(
+                "min-w-0 flex-[1_1_180px] px-4 py-3.5",
+                i === last ? "bg-fail-soft" : "shadow-[inset_0_0_0_1px_var(--ring)]",
+              )}
+            >
+              <div className={cn("mb-1.5 font-sans text-[13px] font-medium", i === last ? "text-fail-ink" : "text-quiet")}>
+                {h.label}
+              </div>
+              <div className="break-all">{h.route}</div>
+              <div className="mt-1 break-all font-sans text-xs text-quiet">{h.where}</div>
+            </div>
+          </Fragment>
+        ))}
+      </div>
+      <p className="mt-4 mb-0 text-sm text-quiet">
+        {chain.confirmed
+          ? "The canary service logged the request and a response showed the chain's end effect: neither flaw alone reaches it."
+          : "The chain was attempted and not proven."}
+        {chain.fixed === true && " One link was fixed and the same chain no longer reaches the canary."}
+        {chain.fixed === false && " The fix did not hold: the chain still reaches the canary or normal use broke."}
+      </p>
+      {chain.diff && chain.fixed === true && (
+        <pre className="mt-4 max-h-72 overflow-auto border border-hairline bg-background p-4 font-mono text-xs leading-relaxed">
+          {chain.diff}
+        </pre>
+      )}
     </section>
   );
 }
