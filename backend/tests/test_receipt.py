@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from proofpatch import cli, ingest as ingest_mod, receipt
 from proofpatch.config import REPO_ROOT, Settings
-from proofpatch.ingest import commit_of, ingest
+from proofpatch.ingest import IngestError, commit_of, ingest
 from proofpatch.mapper import map_repo
 from proofpatch.sandbox import copy_source
 from proofpatch.server import create_app
@@ -235,6 +235,51 @@ def test_mapper_uses_the_same_snapshot_as_the_commit_check(tmp_path):
     assert (sandbox_src / "app.js").read_text() == original
     assert json.loads((sandbox_src / "package.json").read_text())["name"] == "before"
     assert not (sandbox_src / ".git").exists()
+
+
+def test_subfolder_snapshot_skips_siblings_and_dangling_symlinks(tmp_path):
+    repo = tmp_path / "repo"
+    app, sibling = repo / "app", repo / "sibling"
+    app.mkdir(parents=True)
+    sibling.mkdir()
+    (app / "server.js").write_text("a")
+    (sibling / "unreadable-or-broken.txt").write_text("not part of this audit")
+    os.symlink("missing.js", app / "dangling.js")
+    os.symlink("missing.js", sibling / "broken.js")
+    git(repo, "init", "-q")
+    git(repo, "add", "app/server.js")
+    git(repo, "commit", "-qm", "x")
+    ing = ingest(str(app), tmp_path / "work", 10)
+    assert ing.files == ["server.js"]
+    assert ing.commit == git(repo, "rev-parse", "HEAD")
+    assert not (ing.root / "dangling.js").exists()
+    assert not (ing.root.parent / "sibling").exists()
+
+
+def test_snapshot_refuses_to_delete_a_source_inside_its_destination(tmp_path):
+    workdir = tmp_path / "work"
+    root = workdir / "source" / "app"
+    root.mkdir(parents=True)
+    original = root / "app.js"
+    original.write_text("a")
+    with pytest.raises(IngestError, match="inside the snapshot destination"):
+        ingest(str(root), workdir, 10)
+    assert original.read_text() == "a"
+
+
+def test_self_scan_excludes_all_previous_run_output(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "app.js").write_text("app")
+    (root / "src").mkdir()
+    (root / "src" / "util.js").write_text("util")
+    runs = root / "runs"
+    old = runs / "old" / "work" / "source" / "nested"
+    old.mkdir(parents=True)
+    (old / "old.js").write_text("old")
+    ing = ingest(str(root), runs / "new" / "work", 200, runs_dir=runs)
+    assert set(ing.files) == {"app.js", "src/util.js"}
+    assert not (ing.root / "runs").exists()
 
 
 def test_inherited_git_location_variables_do_not_redirect_the_commit_check(tmp_path, monkeypatch):

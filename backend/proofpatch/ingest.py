@@ -247,42 +247,63 @@ SNAPSHOT_SKIP = shutil.ignore_patterns("node_modules", ".next", "coverage", "dis
                                        ".tox", "*.pyc")
 
 
-def _snapshot_local(root: Path, workdir: Path) -> Path:
-    """Copy a local folder once. Detection, mapping, static suites and the later sandbox copy all
-    read this stable tree, so a concurrent edit cannot change the code behind the recorded commit.
-    Copy the repository root when `root` is a subfolder, keeping its .git available for the check."""
-    source, rel = root, Path()
+def _snapshot_local(root: Path, workdir: Path, runs_dir: Path | None = None) -> Path:
+    """Copy only the audited local folder, plus the repository's .git when root is a subfolder.
+    Detection, mapping, static suites and the sandbox all read this stable tree. Prior run output
+    is excluded during self-scans, and dangling links are skipped as collect_files used to do."""
+    top = None
     top_raw = _git(root, "rev-parse", "--show-toplevel")
     if top_raw:
-        top = Path(os.fsdecode(top_raw.rstrip(b"\n"))).resolve()
-        if root.is_relative_to(top):
-            source, rel = top, root.relative_to(top)
-    dest = workdir / "source"
+        candidate = Path(os.fsdecode(top_raw.rstrip(b"\n"))).resolve()
+        if root.is_relative_to(candidate):
+            top = candidate
+    rel = root.relative_to(top) if top is not None else Path()
+    dest = (workdir / "source").resolve()
+    if root.is_relative_to(dest):
+        raise IngestError("local folder is inside the snapshot destination")
     if dest.exists():
         shutil.rmtree(dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / rel
     try:
-        dest_rel = dest.resolve().relative_to(source)
+        dest_rel = dest.relative_to(root)
     except ValueError:
         dest_rel = None
+    run_root = runs_dir.resolve() if runs_dir is not None else None
 
     def ignore(directory, names):
         skipped = set(SNAPSHOT_SKIP(directory, names))
-        if dest_rel is not None and Path(directory).resolve() == source / dest_rel.parent:
-            skipped.add(dest_rel.name)  # never copy the snapshot into itself during a self-scan
+        current = Path(directory).resolve()
+        for name in names:
+            candidate = current / name
+            try:
+                if candidate.is_symlink() and not candidate.exists():
+                    skipped.add(name)  # a dangling link was never a file collect_files scanned
+            except OSError:
+                skipped.add(name)
+        if dest_rel is not None and current == root / dest_rel.parent:
+            skipped.add(dest_rel.name)  # never copy the current snapshot into itself
+        if run_root is not None and run_root != root and current == run_root.parent:
+            skipped.add(run_root.name)  # exclude all earlier runs, not just this run's destination
         return skipped
 
-    shutil.copytree(source, dest, ignore=ignore)
-    return dest / rel
+    shutil.copytree(root, target, ignore=ignore, dirs_exist_ok=True)
+    if top is not None and root != top:
+        metadata = top / ".git"
+        if metadata.is_dir():
+            shutil.copytree(metadata, dest / ".git", ignore=SNAPSHOT_SKIP, dirs_exist_ok=True)
+        elif metadata.is_file():
+            shutil.copy2(metadata, dest / ".git")
+    return target
 
 
-def ingest(src: str, workdir: Path, max_files: int) -> IngestResult:
+def ingest(src: str, workdir: Path, max_files: int, *, runs_dir: Path | None = None) -> IngestResult:
     local = not is_url(src)
     root = Path(src).resolve() if local else clone(src, workdir / "repo")
     if not root.is_dir():
         raise FileNotFoundError(f"not a directory: {root}")
     if local:
-        root = _snapshot_local(root, workdir)
+        root = _snapshot_local(root, workdir, runs_dir=runs_dir)
     out = collect_files(root, max_files)
     out.commit = commit_of(out.root, out.files, contents=out.contents)
     return out

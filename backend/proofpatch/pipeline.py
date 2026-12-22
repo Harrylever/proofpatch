@@ -208,7 +208,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     emit("step", step="ingest", status="start", source=source)
     t_phase = time.perf_counter()
     ing: IngestResult = (collect_files(save_paste(code, run_dir / "work"), settings.max_files) if code is not None
-                         else ingest(src, run_dir / "work", settings.max_files))
+                         else ingest(src, run_dir / "work", settings.max_files, runs_dir=settings.runs_dir))
     # identify the stack (no model calls); pasted code has no manifest, so it is never stopped here
     stack = detect(ing.root) if code is None else {"apps": [], "supported": True, "message": "pasted code"}
     metrics["phases_ms"]["ingest"] = round((time.perf_counter() - t_phase) * 1000, 2)
