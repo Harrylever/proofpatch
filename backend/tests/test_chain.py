@@ -756,3 +756,26 @@ def test_annotate_evidence_marks_a_strong_candidate_chain_finding_proven_in_resu
     assert cand["evidence_state"] == "proven"
     assert cand["execution_status"] == "proven" and cand["fix_status"] == "not_attempted"
     assert cand["verification"]["root_cause_verified"] is False
+
+
+# second CodeRabbit round ----------------------------------------------------------------------
+def test_check_chain_plan_rejects_a_loopback_url_after_the_canary():
+    from proofpatch.families import other_destination
+    assert other_destination(f"http://target:3000&url=http://127.0.0.1:3000/health", {"canary", "target"})
+    inner = "/go?url=" + CANARY + "&url=http://127.0.0.1:3000/health"
+    steps = [{"method": "GET", "path": f"/preview?url={quote(inner, safe='')}", "headers": {}, "body": None,
+              "form": False}]
+    assert "another destination" in check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+
+
+def test_check_chain_plan_accepts_a_nested_redirect_in_the_request_body():
+    steps = [{"method": "POST", "path": "/preview", "headers": {}, "body": {"url": f"/go?url={CANARY}"},
+              "form": False}]
+    assert check_chain_plan(steps, REDIRECT, SSRF, TOKEN) == ""
+
+
+def test_check_chain_plan_rejects_a_direct_canary_with_a_nested_decoy_parameter():
+    steps = [{"method": "GET", "path": f"/preview?url={CANARY}&note=/go?url={CANARY}", "headers": {},
+              "body": None, "form": False}]
+    problem = check_chain_plan(steps, REDIRECT, SSRF, TOKEN)
+    assert "directly" in problem

@@ -191,10 +191,40 @@ def other_destination(text: str, allowed: set[str]) -> str | None:
     for m in re.finditer(r"(?i)\b[a-z][a-z0-9+.-]*:(?:/|\\)+([^/\s\\\"'?#]+)", text):
         if not _authority_ok(m.group(1), allowed):
             return m.group(0)
-    for m in re.finditer(r"(?<![\w:/.\\])(?:/|\\){2}([^/\s\\\"'?#]+)", text):
+    # a scheme-relative scan over the whole text too (its lookbehind allows `:`), so a URL that
+    # follows another one (`http://target:3000&url=http://127.0.0.1/...`) is still seen on its own
+    for m in re.finditer(r"(?<![\w/.\\])(?:/|\\){2}([^/\s\\\"'?#]+)", text):
         if not _authority_ok(m.group(1), allowed):
             return m.group(0)
     return None
+
+
+def _input_values(step: dict) -> list[str]:
+    """Fully decoded input values the SSRF route could read: every query parameter value of the
+    request path and every string in the request body (never headers)."""
+    def decoded(raw: str) -> str:
+        return unquote_plus(unquote(raw))
+
+    out: list[str] = []
+    path = decoded(str(step.get("path", "")))
+    if "?" in path:
+        for pair in path.split("?", 1)[1].split("&"):
+            if "=" in pair:
+                out.append(decoded(pair.split("=", 1)[1]))
+
+    def strings(x):
+        if isinstance(x, str):
+            yield x
+        elif isinstance(x, dict):
+            for val in x.values():
+                yield from strings(val)
+        elif isinstance(x, list):
+            for val in x:
+                yield from strings(val)
+
+    for raw in strings(step.get("body")):
+        out.append(decoded(raw))
+    return out
 
 
 def check_chain_plan(steps: list[dict], redirect_finding: dict, ssrf_finding: dict, token: str) -> str:
@@ -231,12 +261,14 @@ def check_chain_plan(steps: list[dict], redirect_finding: dict, ssrf_finding: di
     nested_ok = False
     for s in steps:
         forms_s = _decoded_forms(json.dumps(s, ensure_ascii=False))
-        forms_path = _decoded_forms(str(s.get("path", "")))
         decoded_path = unquote_plus(unquote(str(s.get("path", ""))))
         path_only = decoded_path.split("?", 1)[0]
         on_ssrf = bool(ssrf_rx.search(path_only))
-        # the nested redirect must be in the request path itself, never a header or body decoy
-        nested = bool(nested_rx and any(nested_rx.search(t) for t in forms_path))
+        # the redirect must start the value of the input the SSRF route reads (a query parameter
+        # or a body field, never a header); every such value carrying the canary URL must be the
+        # nested redirect, so a direct canary next to a decoy value is rejected
+        with_canary = [val for val in _input_values(s) if any(f in val for f in forms)]
+        nested = bool(nested_rx and with_canary and all(nested_rx.match(val) for val in with_canary))
         has_canary = any(v in t or any(f in t for f in forms) for t in forms_s)
         if on_ssrf and has_canary and not nested:
             return (f"the plan sends the canary URL to the SSRF route {ssrf_route} directly; it must be "
