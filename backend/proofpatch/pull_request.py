@@ -23,8 +23,6 @@ class PullRequestError(RuntimeError):
 
 def _path(value: str, prefix: str = "", allow_empty: bool = False) -> str:
     raw = value.strip()
-    if raw.startswith(("a/", "b/")):
-        raw = raw[2:]
     if not raw or raw == ".":
         if allow_empty:
             return ""
@@ -76,7 +74,8 @@ def _parse_diff(diff: str, prefix: str = ""):
         old_name, new_name = line[4:], lines[i + 1][4:]
         if old_name == "/dev/null" or new_name == "/dev/null":
             raise PullRequestError(400, "creating or deleting files is not supported")
-        old_path, new_path = _path(old_name), _path(new_name)
+        old_path = _path(old_name[2:] if old_name.startswith("a/") else old_name)
+        new_path = _path(new_name[2:] if new_name.startswith("b/") else new_name)
         if old_path != new_path:
             raise PullRequestError(400, "renames are not supported")
         path = _path(old_path, prefix)
@@ -95,11 +94,15 @@ def _parse_diff(diff: str, prefix: str = ""):
                 raise PullRequestError(400, "creating files is not supported")
             i += 1
             ops, old_seen, new_seen = [], 0, 0
+            old_no_newline = new_no_newline = False
+            last_op = ""
             while old_seen < old_count or new_seen < new_count:
                 if i >= len(lines):
                     raise PullRequestError(400, "patch hunk is truncated; regenerate it with a current run")
                 line = lines[i]
                 if line.startswith("\\ No newline at end of file"):
+                    old_no_newline = old_no_newline or last_op in (" ", "-")
+                    new_no_newline = new_no_newline or last_op in (" ", "+")
                     i += 1
                     continue
                 if not line or line[0] not in " +-":
@@ -110,10 +113,13 @@ def _parse_diff(diff: str, prefix: str = ""):
                 if old_seen > old_count or new_seen > new_count:
                     raise PullRequestError(400, "patch hunk lengths do not match its header")
                 ops.append((op, line[1:]))
+                last_op = op
                 i += 1
             while i < len(lines) and lines[i].startswith("\\ No newline at end of file"):
+                old_no_newline = old_no_newline or last_op in (" ", "-")
+                new_no_newline = new_no_newline or last_op in (" ", "+")
                 i += 1
-            hunks.append((old_start, ops))
+            hunks.append((old_start, ops, old_no_newline, new_no_newline))
         if not hunks:
             raise PullRequestError(400, "patch contains no edits")
         parsed.append((path, hunks))
@@ -139,8 +145,10 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
         offset = 0
         last_old_end = 0
         uses_crlf = "\r\n" in original
-        for old_start, ops in hunks:
+        for old_start, ops, old_no_newline, new_no_newline in hunks:
             start = old_start - 1
+            if old_no_newline and original.endswith("\n"):
+                raise PullRequestError(409, f"{path} changed since this run; its final newline differs")
             old = [text for op, text in ops if op in " -"]
             if start < last_old_end:
                 raise PullRequestError(400, "patch hunks overlap or are out of order")
@@ -167,6 +175,13 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
                         output[absolute] += "\r"
             offset += len(replacement) - len(old)
             last_old_end = start + len(old)
+            if new_no_newline:
+                if output and output[-1] == "":
+                    output.pop()
+                if output and output[-1].endswith("\r"):
+                    output[-1] = output[-1][:-1]
+            elif old_no_newline and (not output or output[-1] != ""):
+                output.append("")
         updated = "\n".join(output)
         if updated == original:
             raise PullRequestError(400, "patch does not change the file")
@@ -237,7 +252,10 @@ class PullRequestService:
             user_id = self.auth.verify_session(session_token)
         except AuthError as exc:
             raise PullRequestError(exc.status, str(exc) if exc.status == 503 else "sign in again to open a pull request") from exc
-        login = self.auth.github_login(user_id)
+        try:
+            login = self.auth.github_login(user_id)
+        except AuthError as exc:
+            raise PullRequestError(exc.status, str(exc)) from exc
         if not login:
             raise PullRequestError(400, "connect a GitHub account to your Clerk account first")
         repo, source_branch, folder = parse_source(str(result.get("source") or ""))
@@ -273,12 +291,14 @@ class PullRequestService:
             tree = self.app.git_tree(installation_id, repo, base_tree)
             entries = {entry.get("path"): entry for entry in tree.get("tree") or [] if isinstance(entry, dict)}
             files: dict[str, str] = {}
+            modes: dict[str, str] = {}
             for path in diff_paths(patch["diff"], folder):
                 entry = entries.get(path)
                 if not entry:
                     raise PullRequestError(409, f"the base repository no longer contains {path}")
-                if entry.get("type") != "blob" or entry.get("mode") != "100644":
+                if entry.get("type") != "blob" or entry.get("mode") not in ("100644", "100755"):
                     raise PullRequestError(400, f"only ordinary source files can be patched: {path}")
+                modes[path] = entry["mode"]
                 try:
                     files[path] = self.app.git_blob(installation_id, repo, entry["sha"]).decode("utf-8")
                 except UnicodeDecodeError as exc:
@@ -286,7 +306,7 @@ class PullRequestService:
             if not files:
                 raise PullRequestError(400, "the run has no changed source files")
             changed = apply_diff(patch["diff"], files, folder)
-            tree_entries = [{"path": path, "mode": "100644", "type": "blob",
+            tree_entries = [{"path": path, "mode": modes[path], "type": "blob",
                              "sha": self.app.create_blob(installation_id, repo, content.encode("utf-8"))}
                             for path, content in changed.items()]
             new_tree = self.app.create_tree(installation_id, repo, base_tree, tree_entries)
@@ -308,8 +328,13 @@ class PullRequestService:
                     if existing_commit.get("tree", {}).get("sha") != new_tree \
                             or [p.get("sha") for p in existing_commit.get("parents") or []] != [base_sha]:
                         raise PullRequestError(409, f"branch {branch} has different content; delete it or use a new run") from error
-                pr = self.app.create_pr(installation_id, repo, branch, base, pr_title,
-                                        pull_request_body(result, run_id, self.site_url))
+                try:
+                    pr = self.app.create_pr(installation_id, repo, branch, base, pr_title,
+                                            pull_request_body(result, run_id, self.site_url))
+                except GitHubError as create_error:
+                    if create_error.status == 422 and (existing := self.app.find_open_pr(installation_id, repo, branch)):
+                        return self._result(existing, branch, base)
+                    raise
                 return self._result(pr, branch, base)
             try:
                 pr = self.app.create_pr(installation_id, repo, branch, base, pr_title,

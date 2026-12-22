@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth, useClerk, useSignIn, useSignUp } from "@clerk/nextjs";
 import { Loading03Icon, ViewIcon, ViewOffIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -10,6 +10,7 @@ import { siGithub, siGoogle } from "simple-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { safeReturnUrl } from "@/lib/return-url";
 
 /*
   Our own sign-in and sign-up forms on top of Clerk's headless hooks (useSignIn / useSignUp).
@@ -29,20 +30,20 @@ type FinalizeFlow = {
 };
 
 /** A signed-in visitor has no business on the auth pages: send them home. */
-function useAlreadySignedIn() {
+function useAlreadySignedIn(returnUrl: string) {
   const { isLoaded, isSignedIn } = useAuth();
   const router = useRouter();
   useEffect(() => {
-    if (isLoaded && isSignedIn) router.replace("/");
-  }, [isLoaded, isSignedIn, router]);
+    if (isLoaded && isSignedIn) router.replace(returnUrl);
+  }, [isLoaded, isSignedIn, router, returnUrl]);
   return isLoaded && !!isSignedIn;
 }
 
-function useFinish() {
+function useFinish(returnUrl: string) {
   return async (flow: FinalizeFlow) => {
     await flow.finalize({
       navigate: ({ session, decorateUrl }) => {
-        const dest = session?.currentTask ? `/sign-in/tasks/${session.currentTask.key}` : "/";
+        const dest = session?.currentTask ? `/sign-in/tasks/${session.currentTask.key}` : returnUrl;
         const url = decorateUrl(dest);
         // a full load, not a client transition: the header and server must see the new session
         window.location.href = url;
@@ -149,9 +150,9 @@ function Submit({ busy, idle, active }: { busy: boolean; idle: string; active: s
 }
 
 /** Clerk refuses a new sign-in while a session exists ("You're already signed in."). */
-function alreadySignedIn(message: string | undefined | null): boolean {
+function alreadySignedIn(message: string | undefined | null, returnUrl: string): boolean {
   if (message && /already signed in/i.test(message)) {
-    window.location.href = "/";
+    window.location.href = returnUrl;
     return true;
   }
   return false;
@@ -173,8 +174,9 @@ function errorText(
 export function SignInForm() {
   const { signIn, errors, fetchStatus } = useSignIn();
   const clerk = useClerk();
-  const finish = useFinish();
-  const already = useAlreadySignedIn();
+  const returnUrl = safeReturnUrl(useSearchParams().get("returnUrl"));
+  const finish = useFinish(returnUrl);
+  const already = useAlreadySignedIn(returnUrl);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -195,7 +197,7 @@ export function SignInForm() {
       const si = await client.signIn.create({
         strategy,
         redirectUrl: `${origin}/sso-callback`,
-        actionCompleteRedirectUrl: `${origin}/`,
+        actionCompleteRedirectUrl: `${origin}${returnUrl}`,
       });
       const url = si.firstFactorVerification?.externalVerificationRedirectURL;
       if (url) {
@@ -209,7 +211,7 @@ export function SignInForm() {
       setBusy(null);
       const msg = err instanceof Error ? err.message : "Google sign-in did not start. Try again.";
       // another tab may have signed in: keep that session and let the helper take us home
-      if (alreadySignedIn(msg)) return;
+      if (alreadySignedIn(msg, returnUrl)) return;
       setLocal(msg);
     }
   }
@@ -223,7 +225,7 @@ export function SignInForm() {
     setBusy(null);
     if (error) {
       // another tab may have signed in: keep that session and let the helper take us home
-      if (alreadySignedIn(error.message)) return;
+      if (alreadySignedIn(error.message, returnUrl)) return;
       return setLocal(error.message);
     }
     if (signIn.status === "complete") return finish(signIn as unknown as FinalizeFlow);
@@ -247,7 +249,7 @@ export function SignInForm() {
     setBusy(null);
     if (error) {
       // another tab may have signed in: keep that session and let the helper take us home
-      if (alreadySignedIn(error.message)) return;
+      if (alreadySignedIn(error.message, returnUrl)) return;
       return setLocal(error.message);
     }
     if (signIn.status === "complete") return finish(signIn as unknown as FinalizeFlow);
@@ -305,7 +307,7 @@ export function SignInForm() {
           </form>
           <p className="text-center text-[15px] text-quiet">
             New to proofpatch?{" "}
-            <Link href="/sign-up" className="text-signal underline-offset-4 hover:underline">
+            <Link href={`/sign-up?returnUrl=${encodeURIComponent(returnUrl)}`} className="text-signal underline-offset-4 hover:underline">
               Create an account
             </Link>
           </p>
@@ -320,8 +322,9 @@ export function SignInForm() {
 export function SignUpForm() {
   const { signUp, errors, fetchStatus } = useSignUp();
   const clerk = useClerk();
-  const finish = useFinish();
-  const already = useAlreadySignedIn();
+  const returnUrl = safeReturnUrl(useSearchParams().get("returnUrl"));
+  const finish = useFinish(returnUrl);
+  const already = useAlreadySignedIn(returnUrl);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -340,7 +343,7 @@ export function SignUpForm() {
       const su = await client.signUp.create({
         strategy,
         redirectUrl: `${origin}/sso-callback`,
-        actionCompleteRedirectUrl: `${origin}/`,
+        actionCompleteRedirectUrl: `${origin}${returnUrl}`,
       });
       const url = su.verifications?.externalAccount?.externalVerificationRedirectURL;
       if (url) {
@@ -354,7 +357,7 @@ export function SignUpForm() {
       setBusy(null);
       const msg = err instanceof Error ? err.message : "Google sign-up did not start. Try again.";
       // another tab may have signed in: keep that session and let the helper take us home
-      if (alreadySignedIn(msg)) return;
+      if (alreadySignedIn(msg, returnUrl)) return;
       setLocal(msg);
     }
   }
@@ -447,7 +450,7 @@ export function SignUpForm() {
           </form>
           <p className="text-center text-[15px] text-quiet">
             Already have an account?{" "}
-            <Link href="/sign-in" className="text-signal underline-offset-4 hover:underline">
+            <Link href={`/sign-in?returnUrl=${encodeURIComponent(returnUrl)}`} className="text-signal underline-offset-4 hover:underline">
               Sign in
             </Link>
           </p>

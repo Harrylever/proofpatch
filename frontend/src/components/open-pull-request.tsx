@@ -71,7 +71,7 @@ export function OpenPullRequest({ runId, source, defaultTitle, configured }: {
           <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
             Sign in with a GitHub account that can write to the scanned repository.
           </p>
-          <Link href="/sign-in" className={buttonVariants({ variant: "outline", size: "sm", className: "mt-4" })}>
+          <Link href={`/sign-in?returnUrl=${encodeURIComponent(`/?run=${runId}`)}`} className={buttonVariants({ variant: "outline", size: "sm", className: "mt-4" })}>
             Sign in to open a PR
           </Link>
         </>

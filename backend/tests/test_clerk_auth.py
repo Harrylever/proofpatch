@@ -92,13 +92,17 @@ def test_github_login_reads_only_the_connected_github_username(key):
     assert auth(key, handler).github_login("user_123") == "octocat"
 
 
-def test_github_login_returns_none_for_email_only_or_clerk_failure(key):
-    def email_only(request: httpx.Request) -> httpx.Response:
+def test_github_login_distinguishes_missing_connection_from_outage(key):
+    def unverified(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"external_accounts": [
             {"provider": "oauth_github", "username": "someone", "verification": {"status": "unverified"}}]})
 
-    assert auth(key, email_only).github_login("user_123") is None
-    assert auth(key, lambda _r: httpx.Response(403, text="private failure")).github_login("user_123") is None
+    assert auth(key, unverified).github_login("user_123") is None
+    for failure in (lambda _r: httpx.Response(503, text="private failure"),
+                    lambda _r: (_ for _ in ()).throw(httpx.ReadTimeout("timeout"))):
+        with pytest.raises(AuthError) as error:
+            auth(key, failure).github_login("user_123")
+        assert error.value.status == 503
 
 
 def test_jwks_rotation_refreshes_unknown_key_and_outage_is_503(key, monkeypatch):
@@ -129,3 +133,24 @@ def test_jwks_rotation_refreshes_unknown_key_and_outage_is_503(key, monkeypatch)
     with pytest.raises(AuthError) as error:
         unavailable.verify_session(session(key))
     assert error.value.status == 503
+
+
+def test_failed_unknown_key_refresh_stays_unavailable_during_cooldown(key, monkeypatch):
+    monkeypatch.setattr("proofpatch.clerk_auth.time.monotonic", lambda: 100.0)
+    state = {"rotated": False}
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(503) if state["rotated"] else httpx.Response(200, json=key[1])
+
+    verifier = ClerkAuth(ISSUER, "sk_test_secret", [ORIGIN], transport=httpx.MockTransport(handler))
+    assert verifier.verify_session(session(key)) == "user_123"
+    state["rotated"] = True
+    unknown = jwt.encode({"iss": ISSUER, "azp": ORIGIN, "sub": "user_123", "exp": int(time.time()) + 300},
+                         key[0], algorithm="RS256", headers={"kid": "rotated"})
+    for _ in range(2):
+        with pytest.raises(AuthError) as error:
+            verifier.verify_session(unknown)
+        assert error.value.status == 503
+    assert len(calls) == 2  # initial fetch + one failed refresh; the cooldown makes no third request

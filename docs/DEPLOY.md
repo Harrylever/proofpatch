@@ -126,7 +126,7 @@ A marker-proven, fixed run can be opened as a GitHub pull request by a signed-in
 
 Setup:
 
-1. In the proofpatch-guard App settings, change **Contents** from read to **read and write** (Pull requests remains read and write), then approve the updated permission on each installation. The App still cannot merge PRs.
+1. In the proofpatch-guard App settings, change **Contents** from read to **read and write** (Pull requests remains read and write), then approve the updated permission on each installation. proofpatch does not merge PRs.
 2. Give the worker `CLERK_ISSUER` (the Clerk instance issuer, without a trailing slash) and `CLERK_SECRET_KEY` (the Backend API key). Locally these belong in the git-ignored root `.env` alongside the Guard settings. On the Railway worker, write them to `/root/.clerk_issuer` and `/root/.clerk_secret_key` (mode 600); `scripts/railway_worker.sh` exports both on restart. `/health` reports `"pull_requests": true` only when Clerk and Guard are configured.
 3. The signed-in user must have GitHub connected in Clerk. The run page otherwise explains what is missing rather than offering a working-looking button.
 

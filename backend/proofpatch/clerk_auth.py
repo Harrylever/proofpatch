@@ -31,6 +31,7 @@ class ClerkAuth:
         self._keys: dict[str, jwt.PyJWK] | None = None
         self._keys_at = 0.0
         self._last_kid_refresh: float | None = None
+        self._kid_refresh_failed = False
 
     def _fetch_keys(self) -> dict[str, jwt.PyJWK]:
         try:
@@ -41,6 +42,7 @@ class ClerkAuth:
             raise AuthError("session verification is temporarily unavailable", status=503) from exc
         self._keys = {key.key_id: key for key in keys if key.key_id}
         self._keys_at = time.monotonic()
+        self._kid_refresh_failed = False
         return self._keys
 
     def _signing_keys(self, kid: str) -> dict[str, jwt.PyJWK]:
@@ -48,7 +50,13 @@ class ClerkAuth:
         keys = self._keys if self._keys is not None and now - self._keys_at < 300 else self._fetch_keys()
         if kid not in keys and (self._last_kid_refresh is None or now - self._last_kid_refresh >= 60):
             self._last_kid_refresh = now
-            keys = self._fetch_keys()  # Clerk key rotation: one throttled refetch for an unknown kid
+            try:
+                keys = self._fetch_keys()  # Clerk key rotation: one throttled refetch for an unknown kid
+            except AuthError:
+                self._kid_refresh_failed = True
+                raise
+        if kid not in keys and self._kid_refresh_failed:
+            raise AuthError("session verification is temporarily unavailable", status=503)
         return keys
 
     def verify_session(self, token: str) -> str:
@@ -79,7 +87,7 @@ class ClerkAuth:
             response = self._http.get(f"{CLERK_API}/v1/users/{user_id}",
                                       headers={"Authorization": f"Bearer {self.backend_key}"})
             if response.status_code >= 400:
-                return None
+                raise AuthError("GitHub account lookup is temporarily unavailable", status=503)
             user = response.json()
             accounts = user.get("external_accounts") if isinstance(user, dict) else None
             if not isinstance(accounts, list):
@@ -89,8 +97,10 @@ class ClerkAuth:
                         and (account.get("verification") or {}).get("status") == "verified":
                     username = account.get("username")
                     return username if isinstance(username, str) and username else None
-        except (httpx.HTTPError, ValueError, TypeError):
-            return None
+        except AuthError:
+            raise
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            raise AuthError("GitHub account lookup is temporarily unavailable", status=503) from exc
         return None
 
 

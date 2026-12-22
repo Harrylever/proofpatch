@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from proofpatch.clerk_auth import AuthError
 from proofpatch.github_app import GitHubApp
 from proofpatch.patch import unified_diff
 from proofpatch.pull_request import (PullRequestError, PullRequestService, apply_diff, diff_paths, parse_source,
@@ -52,6 +53,13 @@ def test_apply_diff_prefixes_a_source_folder():
     assert changed == {"targets/vuln-express/server.js": after}
 
 
+def test_diff_header_prefix_is_removed_once_and_real_a_folder_is_preserved():
+    before, after = "old\n", "new\n"
+    assert apply_diff(make_diff("a/server.js", before, after), {"a/server.js": before}) == {"a/server.js": after}
+    assert parse_source("https://github.com/acme/demo/tree/main/a") == ("acme/demo", "main", "a")
+    assert diff_paths(make_diff("a/server.js", before, after), "a") == ["a/a/server.js"]
+
+
 def test_apply_diff_refuses_stale_context():
     patch = make_diff("server.js", "const value = input;\n", "const value = Number(input);\n")
     with pytest.raises(PullRequestError) as error:
@@ -77,6 +85,13 @@ def test_apply_diff_handles_no_final_newline_and_deleted_sql_comment():
     before = "SELECT 1;\n-- comment\nSELECT 2;\n"
     after = "SELECT 1;\nSELECT 2;\n"
     assert apply_diff(make_diff("query.py", before, after), {"query.py": before}) == {"query.py": after}
+
+
+@pytest.mark.parametrize(("before", "after"), [("old", "new\n"), ("old\n", "new")])
+def test_apply_diff_preserves_eof_newline_transitions(before, after):
+    patch = make_diff("server.js", before, after)
+    assert "\\ No newline at end of file" in patch
+    assert apply_diff(patch, {"server.js": before}) == {"server.js": after}
 
 
 def test_real_gallery_run_derives_changed_paths_from_its_diff():
@@ -156,7 +171,7 @@ class FakeStore:
         return {"installation_id": 7} if self.installed else None
 
 
-def github_route(calls, permission="write", open_prs=None, ref_conflict=False, repo_status=200):
+def github_route(calls, permission="write", open_prs=None, ref_conflict=False, repo_status=200, file_mode="100644"):
     def route(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
         calls.append((request.method, request.url.path, body))
@@ -172,7 +187,7 @@ def github_route(calls, permission="write", open_prs=None, ref_conflict=False, r
             return httpx.Response(200, json={"tree": {"sha": "basetree"}})
         if path == "/repos/acme/demo/git/trees/basetree":
             return httpx.Response(200, json={"tree": [{"path": "targets/vuln-express/server.js",
-                                                       "mode": "100644", "type": "blob", "sha": "oldblob"}]})
+                                                       "mode": file_mode, "type": "blob", "sha": "oldblob"}]})
         if path == "/repos/acme/demo/git/blobs/oldblob":
             return httpx.Response(200, json={"encoding": "base64",
                                               "content": base64.encodebytes(b"old\n").decode()})
@@ -181,7 +196,7 @@ def github_route(calls, permission="write", open_prs=None, ref_conflict=False, r
             return httpx.Response(201, json={"sha": "newblob"})
         if (request.method, path) == ("POST", "/repos/acme/demo/git/trees"):
             assert body["base_tree"] == "basetree"
-            assert body["tree"] == [{"path": "targets/vuln-express/server.js", "mode": "100644",
+            assert body["tree"] == [{"path": "targets/vuln-express/server.js", "mode": file_mode,
                                       "type": "blob", "sha": "newblob"}]
             return httpx.Response(201, json={"sha": "newtree"})
         if (request.method, path) == ("POST", "/repos/acme/demo/git/commits"):
@@ -237,6 +252,14 @@ def test_open_pr_requires_github_connection_installation_and_write_permission():
     with pytest.raises(PullRequestError) as no_github:
         service(github_route(calls), auth=FakeAuth(None)).open("20261222-010203-abcd", run_result(), "session-token")
     assert no_github.value.status == 400 and calls == []
+
+    class UnavailableAuth(FakeAuth):
+        def github_login(self, user_id):
+            raise AuthError("Clerk is unavailable", status=503)
+
+    with pytest.raises(PullRequestError) as outage:
+        service(github_route(calls), auth=UnavailableAuth()).open("20261222-010203-abcd", run_result(), "session-token")
+    assert outage.value.status == 503 and calls == []
     with pytest.raises(PullRequestError) as missing:
         service(github_route(calls), store=FakeStore(False)).open("20261222-010203-abcd", run_result(), "session-token")
     assert missing.value.status == 404 and "github.com/apps/proofpatch-guard" in str(missing.value)
@@ -255,6 +278,14 @@ def test_open_pr_builds_only_the_changed_tree_entries():
         ("POST", "/repos/acme/demo/git/blobs"), ("POST", "/repos/acme/demo/git/trees"),
         ("POST", "/repos/acme/demo/git/commits"), ("POST", "/repos/acme/demo/git/refs"),
         ("POST", "/repos/acme/demo/pulls")]
+
+
+def test_open_pr_preserves_an_existing_executable_source_file_mode():
+    calls = []
+    service(github_route(calls, file_mode="100755")).open(
+        "20261222-010203-abcd", eligible_folder_result(), "session-token")
+    tree_call = next(body for method, path, body in calls if (method, path) == ("POST", "/repos/acme/demo/git/trees"))
+    assert tree_call["tree"][0]["mode"] == "100755"
 
 
 def test_open_pr_returns_existing_pr_instead_of_duplicating():
@@ -281,6 +312,34 @@ def test_github_failure_returns_safe_mapped_error():
         service(github_route(calls, repo_status=500)).open("20261222-010203-abcd", run_result(), "session-token")
     assert error.value.status == 502
     assert "secret-response" not in str(error.value)
+
+
+def test_branch_reuse_recovers_when_a_concurrent_request_creates_the_pr():
+    calls = []
+    fallback = github_route(calls, ref_conflict=True)
+    existing = {"number": 9, "html_url": "https://github.com/acme/demo/pull/9", "base": {"ref": "main"}}
+    state = {"lookups": 0}
+
+    def route(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/acme/demo/pulls" and request.method == "GET":
+            calls.append((request.method, path, None))
+            state["lookups"] += 1
+            return httpx.Response(200, json=[existing] if state["lookups"] >= 3 else [])
+        if path == "/repos/acme/demo/pulls" and request.method == "POST":
+            calls.append((request.method, path, json.loads(request.content)))
+            return httpx.Response(422, text="pull request already exists")
+        if path == "/repos/acme/demo/git/ref/heads/proofpatch/20261222-010203-abcd":
+            calls.append((request.method, path, None))
+            return httpx.Response(200, json={"object": {"sha": "newcommit"}})
+        if path == "/repos/acme/demo/git/commits/newcommit":
+            calls.append((request.method, path, None))
+            return httpx.Response(200, json={"tree": {"sha": "newtree"}, "parents": [{"sha": "basecommit"}]})
+        return fallback(request)
+
+    out = service(route).open("20261222-010203-abcd", eligible_folder_result(), "session-token")
+    assert out["number"] == 9 and out["base"] == "main"
+    assert state["lookups"] == 3
 
 
 def test_failed_pr_creation_can_be_retried_from_the_existing_matching_branch():
