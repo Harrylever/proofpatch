@@ -157,7 +157,8 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
                 raise PullRequestError(400, "patch hunks overlap or are out of order")
             actual = [line[:-1] if line.endswith("\r") else line
                       for line in original_lines[start:start + len(old)]]
-            if actual != old:
+            expected_old = [line[:-1] if line.endswith("\r") else line for line in old]
+            if actual != expected_old:
                 raise PullRequestError(409, f"{path} changed since this run; the patch was not opened")
             replacement, old_index, added = [], start, []
             for op, text in ops:
@@ -184,6 +185,8 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
                 if output and output[-1].endswith("\r"):
                     output[-1] = output[-1][:-1]
             elif old_no_newline:
+                if uses_crlf and output and not output[-1].endswith("\r"):
+                    output[-1] += "\r"
                 output.append("")
         updated = "\n".join(output)
         if updated == original:

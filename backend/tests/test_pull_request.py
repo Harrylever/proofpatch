@@ -94,6 +94,11 @@ def test_apply_diff_preserves_eof_newline_transitions(before, after):
     assert apply_diff(patch, {"server.js": before}) == {"server.js": after}
 
 
+def test_apply_diff_adds_a_final_newline_with_crlf_consistently():
+    patch = make_diff("server.js", "a\r\nlast", "a\r\nnew\n")
+    assert apply_diff(patch, {"server.js": "a\r\nlast"}) == {"server.js": "a\r\nnew\r\n"}
+
+
 def test_apply_diff_rejects_missing_old_eof_marker_only_when_hunk_reaches_eof():
     patch = "--- a/server.js\n+++ b/server.js\n@@ -1 +1 @@\n-old\n+new\n"
     with pytest.raises(PullRequestError) as error:
