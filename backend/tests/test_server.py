@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from proofpatch.config import Settings
+from proofpatch.pull_request import PullRequestError
 from proofpatch.server import create_app
 
 FINDING = {"path": {"id": "P1", "file": "server.js", "route": "/login", "method": "POST", "handler_line": 18,
@@ -236,6 +237,114 @@ def test_run_time_limit_stops_the_run_and_frees_the_worker(make, tmp_path, monke
     evs = events(c, rid)
     assert evs[-1][0] == "error" and "limit" in evs[-1][1]["message"]
     assert c.get("/health").json()["busy"] is None
+
+
+class FakePullRequests:
+    def __init__(self):
+        self.calls = []
+
+    def open(self, run_id, result, session_token, title=None, base=None):
+        self.calls.append({"run_id": run_id, "result": result, "token": session_token, "title": title, "base": base})
+        if session_token != "good-token":
+            raise PullRequestError(401, "sign in again")
+        exploit = result.get("exploit") or {}
+        patch = exploit.get("patch") or {}
+        if result.get("source") == "pasted code" or (exploit.get("proven") or {}).get("proof") != "marker" \
+                or patch.get("fixed") is not True or not str(patch.get("diff") or "").strip():
+            raise PullRequestError(400, "run is not eligible")
+        if result.get("stale"):
+            raise PullRequestError(409, "stale context")
+        if result.get("outage"):
+            raise RuntimeError("private upstream detail")
+        return {"url": "https://github.com/acme/demo/pull/12", "number": 12,
+                "branch": f"proofpatch/{run_id}", "base": base or "main"}
+
+
+@pytest.fixture
+def pr_worker(tmp_path):
+    run_id = "20261222-010203-abcd"
+    run_dir = tmp_path / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    result = {"source": "https://github.com/acme/demo", "mode": "full", "files": 1, "findings": [FINDING],
+              "run_dir": "/private/worker/path", "exploit": {"proven": {"finding_id": "P1", "proof": "marker"},
+              "patch": {"fixed": True, "diff": "--- a/server.js\n+++ b/server.js\n@@ -1 +1 @@\n-old\n+new\n",
+                        "files": ["server.js"]}}}
+    path = run_dir / "result.json"
+    path.write_text(json.dumps(result))
+    service = FakePullRequests()
+    settings = Settings("k", "https://x.test/v1", "auto", 200, tmp_path / "runs")
+    client = TestClient(create_app(settings, audit=fake_audit(), sandbox_available=lambda: True,
+                                   guard_setup=None, pull_request_service=service))
+
+    def update(**changes):
+        path.write_text(json.dumps(result | changes))
+
+    return client, service, run_id, update
+
+
+def test_pull_request_requires_bearer_token(pr_worker):
+    client, _, run_id, _ = pr_worker
+    assert client.post(f"/runs/{run_id}/pull-request", json={}).status_code == 401
+    assert client.post(f"/runs/{run_id}/pull-request", json={},
+                       headers={"Authorization": "Basic nope"}).status_code == 401
+    assert client.post(f"/runs/{run_id}/pull-request", json={},
+                       headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
+def test_pull_request_requires_configuration(tmp_path):
+    settings = Settings("k", "https://x.test/v1", "auto", 200, tmp_path / "runs")
+    client = TestClient(create_app(settings, audit=fake_audit(), sandbox_available=lambda: True, guard_setup=None))
+    assert client.post("/runs/20261222-010203-abcd/pull-request", json={},
+                       headers={"Authorization": "Bearer good-token"}).status_code == 503
+
+
+def test_pull_request_opens_for_authenticated_collaborator(pr_worker):
+    client, service, run_id, _ = pr_worker
+    response = client.post(f"/runs/{run_id}/pull-request", json={"title": "fix(security): sql", "base": "main"},
+                           headers={"Authorization": "Bearer good-token"})
+    assert response.status_code == 201 and response.json()["number"] == 12
+    assert service.calls[0]["token"] == "good-token" and service.calls[0]["title"] == "fix(security): sql"
+    assert "run_dir" not in service.calls[0]["result"]
+
+
+def test_pull_request_rejects_ineligible_run_and_missing_run(pr_worker):
+    client, _, run_id, update = pr_worker
+    headers = {"Authorization": "Bearer good-token"}
+    for change in ({"source": "pasted code"},
+                   {"exploit": {"proven": {"finding_id": "P1", "proof": "judged"},
+                                "patch": {"fixed": True, "diff": "x"}}},
+                   {"exploit": {"proven": {"finding_id": "P1", "proof": "marker"},
+                                "patch": {"fixed": False, "diff": "x"}}}):
+        update(**change)
+        assert client.post(f"/runs/{run_id}/pull-request", json={}, headers=headers).status_code == 400
+    assert client.post("/runs/20261222-999999-abcd/pull-request", json={}, headers=headers).status_code == 404
+
+
+def test_pull_request_maps_stale_context_to_409(pr_worker):
+    client, _, run_id, update = pr_worker
+    update(stale=True)
+    response = client.post(f"/runs/{run_id}/pull-request", json={}, headers={"Authorization": "Bearer good-token"})
+    assert response.status_code == 409 and response.json()["detail"] == "stale context"
+    update(stale=False, outage=True)
+    response = client.post(f"/runs/{run_id}/pull-request", json={}, headers={"Authorization": "Bearer good-token"})
+    assert response.status_code == 502 and "private upstream detail" not in response.text
+
+
+def test_cors_preflight_allows_authorization_from_the_frontend(pr_worker):
+    client, _, _, _ = pr_worker
+    response = client.options("/runs/20261222-010203-abcd/pull-request", headers={
+        "Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "Authorization"})
+    assert response.status_code == 200
+    assert "authorization" in response.headers["access-control-allow-headers"].lower()
+
+
+def test_health_reports_pull_request_capability(pr_worker, tmp_path):
+    client, _, _, _ = pr_worker
+    assert client.get("/health").json()["pull_requests"] is True
+    settings = Settings("k", "https://x.test/v1", "auto", 200, tmp_path / "other-runs")
+    unconfigured = TestClient(create_app(settings, audit=fake_audit(), sandbox_available=lambda: True, guard_setup=None))
+    assert unconfigured.get("/health").json()["pull_requests"] is False
 
 
 def test_featured_gallery_runs_listed_first_and_only_ones_public(make, tmp_path):

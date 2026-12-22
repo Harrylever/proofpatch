@@ -32,7 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
-from . import db, github_app, guard as guard_mod, pipeline, remote, suites, targets
+from . import clerk_auth, db, github_app, guard as guard_mod, pipeline, pull_request as pull_request_mod, remote, suites, targets
 from .config import Settings
 from .dataflow import SCHEMA_VERSION
 from .ir import migrate_result
@@ -79,6 +79,11 @@ class RunRequest(BaseModel):
                 raise ValueError(f"pasted code is over {MAX_PASTE_BYTES} bytes")
             self.mode = "reason"  # a snippet is not a runnable app
         return self
+
+
+class PullRequestInput(BaseModel):
+    title: str | None = None
+    base: str | None = None
 
 
 class RunTimeout(RuntimeError):
@@ -227,9 +232,14 @@ def _guard_from_env(runs_dir: Path):
 
 
 def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_available=docker_ok,
-               public: bool = PUBLIC, remote_sandbox: bool | None = None, guard_setup=_guard_from_env) -> FastAPI:
+               public: bool = PUBLIC, remote_sandbox: bool | None = None, guard_setup=_guard_from_env,
+               pull_request_service=None) -> FastAPI:
     st = State(settings or Settings.load())
     st.guard = guard_setup(st.settings.runs_dir) if guard_setup else None
+    st.pull_requests = pull_request_service
+    if st.pull_requests is None and st.guard and (auth := clerk_auth.from_env(ORIGINS)):
+        st.pull_requests = pull_request_mod.PullRequestService(
+            st.guard[2], st.guard[0], auth, os.environ.get("SITE_URL", ORIGINS[0] if ORIGINS else ""))
     # Public worker + REMOTE_SANDBOX=1: any public repo is proven on a throwaway Railway sandbox
     remote_on = public and (remote.enabled() if remote_sandbox is None else remote_sandbox)
     if remote_on and remote_sandbox is None:  # destroy sandboxes a previous worker process left behind
@@ -237,7 +247,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
                          daemon=True).start()
     app = FastAPI(title="proofpatch worker")
     app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"],
-                       allow_headers=["Content-Type", "Last-Event-ID"])
+                       allow_headers=["Content-Type", "Last-Event-ID", "Authorization"])
 
     def run_dir(run_id: str) -> Path:
         if not RUN_ID.match(run_id):
@@ -296,6 +306,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         return {"ok": True, "public": public, "sandbox": (box and (not public or bool(full))) or remote_on,
                 "full_sources": full, "remote_sandbox": remote_on, "busy": st.active, "draining": _draining(),
                 "guard": bool(st.guard), "guard_busy": bool(st.guard and st.guard[1].busy()),
+                "pull_requests": bool(st.pull_requests),
                 "limits": {"runs_per_hour": RUNS_PER_HOUR, "full_runs_per_hour": FULL_RUNS_PER_HOUR,
                            "full_runs_per_day": FULL_RUNS_PER_DAY,
                            "guard_checks_per_hour": guard_mod.GUARD_CHECKS_PER_HOUR,
@@ -405,6 +416,34 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             if "agent_prompt" not in result["report"]:  # runs saved before fix prompts existed
                 result["report"]["agent_prompt"] = saved_agent_prompt(result)
         return {"run_id": run_id, "summary": summarize(result), "result": result, "report_markdown": report}
+
+    @app.post("/runs/{run_id}/pull-request", status_code=201)
+    def open_pull_request(run_id: str, req: PullRequestInput, request: Request) -> dict:
+        """Open the run's verified patch as a PR through the GitHub App. The service enforces identity,
+        repository permission, installation and run eligibility; this route only validates HTTP input."""
+        if st.pull_requests is None:
+            raise HTTPException(503, "opening pull requests is not configured on this worker")
+        authorization = request.headers.get("authorization", "")
+        if not authorization.startswith("Bearer ") or not authorization[7:].strip():
+            raise HTTPException(401, "sign in to open a pull request")
+        if req.title is not None and not (1 <= len(req.title.strip()) <= 72):
+            raise HTTPException(400, "pull request title must be between 1 and 72 characters")
+        d = run_dir(run_id)
+        try:
+            result = json.loads((d / "result.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            raise HTTPException(404, "no such finished run") from None
+        if result.get("schema_version") != SCHEMA_VERSION or "ir" not in result:
+            result = migrate_result(result)
+        result.pop("run_dir", None)
+        if isinstance(result.get("report"), dict):
+            result["report"].pop("path", None)
+        try:
+            return st.pull_requests.open(run_id, result, authorization[7:].strip(), title=req.title, base=req.base)
+        except pull_request_mod.PullRequestError as error:
+            raise HTTPException(error.status, str(error)) from None
+        except Exception:  # noqa: BLE001 — never expose upstream response bodies or credentials
+            raise HTTPException(502, "GitHub could not open the pull request right now") from None
 
     @app.post("/github/webhook")
     async def github_webhook(request: Request) -> dict:
