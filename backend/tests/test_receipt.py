@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from proofpatch import cli, ingest as ingest_mod, receipt
 from proofpatch.config import REPO_ROOT, Settings
 from proofpatch.ingest import commit_of, ingest
+from proofpatch.mapper import map_repo
 from proofpatch.server import create_app
 
 GALLERY = REPO_ROOT / "gallery"
@@ -210,6 +211,23 @@ def test_commit_lookup_uses_the_resolved_head_not_a_newer_commit(tmp_path, monke
 
     monkeypatch.setattr(ingest_mod, "_git", moving_head)
     assert commit_of(root, ["server.js"]) is None
+
+
+def test_mapper_uses_the_same_snapshot_as_the_commit_check(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    original = 'const express = require("express"); const app = express();\n' \
+               'app.get("/original", (req, res) => { eval(req.query.x); });\n'
+    (root / "app.js").write_text(original)
+    git(root, "init", "-q")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "first")
+    ing = ingest(str(root), tmp_path / "work", 10)
+    head = git(root, "rev-parse", "HEAD")
+    assert ing.commit == head
+    (root / "app.js").write_text(original.replace("/original", "/changed"))
+    assert commit_of(root, ing.files, contents=ing.contents) == head
+    assert [p.route for p in map_repo(ing.root, ing.files, contents=ing.contents)] == ["/original"]
 
 
 def test_inherited_git_location_variables_do_not_redirect_the_commit_check(tmp_path, monkeypatch):

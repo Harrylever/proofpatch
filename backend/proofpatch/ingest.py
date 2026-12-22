@@ -19,6 +19,7 @@ class IngestResult:
     files: list[str]  # paths relative to root
     truncated: bool
     commit: str | None = None  # the commit these files are at, when that is certain
+    contents: dict[str, bytes] | None = None  # the bytes read once, also used by the mapper
 
 
 def is_url(src: str) -> bool:
@@ -115,7 +116,10 @@ def collect_files(root: Path, max_files: int) -> IngestResult:
     # priority first, path order inside a tier: with a cap, a big repo still gets its startup files
     candidates.sort()
     found = [rel for _, rel in candidates[:max_files]]
-    return IngestResult(root=root, files=found, truncated=total > len(found))
+    # Read once. The commit check and the mapper must use these same bytes: a local folder can be
+    # edited by another writer while the scan is running.
+    contents = {rel: (root / rel).read_bytes() for rel in found}
+    return IngestResult(root=root, files=found, truncated=total > len(found), contents=contents)
 
 
 def _git(root: Path, *args: str, data: bytes | None = None) -> bytes | None:
@@ -176,9 +180,11 @@ def _head_blobs(root: Path, entries: dict[str, tuple[str, str, str]]) -> dict[st
     return blobs if pos == len(out) else None
 
 
-def commit_of(root: Path, files: list[str]) -> str | None:
+def commit_of(root: Path, files: list[str], contents: dict[str, bytes] | None = None) -> str | None:
     """The commit `files` are at, or None when that cannot be established exactly: not a git
-    checkout, a scanned file is untracked or a symlink, or its bytes differ from the commit."""
+    checkout, a scanned file is untracked or a symlink, or its bytes differ from the commit.
+    `contents` is the snapshot the mapper will read; if absent, files are read here for callers
+    that do not carry a snapshot."""
     if not files:
         return None
     paths: dict[str, Path] = {}
@@ -219,10 +225,16 @@ def commit_of(root: Path, files: list[str]) -> str | None:
     if blobs is None:
         return None
     for rel, path in paths.items():
-        try:
-            if path.read_bytes() != blobs[wanted[rel][2]]:
+        if contents is not None:
+            data = contents.get(rel)
+            if data is None:
                 return None
-        except OSError:
+        else:
+            try:
+                data = path.read_bytes()
+            except OSError:
+                return None
+        if data != blobs[wanted[rel][2]]:
             return None
     return head_oid
 
@@ -232,5 +244,5 @@ def ingest(src: str, workdir: Path, max_files: int) -> IngestResult:
     if not root.is_dir():
         raise FileNotFoundError(f"not a directory: {root}")
     out = collect_files(root, max_files)
-    out.commit = commit_of(out.root, out.files)
+    out.commit = commit_of(out.root, out.files, contents=out.contents)
     return out

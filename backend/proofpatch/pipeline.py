@@ -218,7 +218,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
 
     emit("step", step="map", status="start")
     t_phase = time.perf_counter()
-    paths = map_repo(ing.root, ing.files, stats=metrics["mapper"])
+    paths = map_repo(ing.root, ing.files, stats=metrics["mapper"], contents=ing.contents)
     metrics["phases_ms"]["map"] = round((time.perf_counter() - t_phase) * 1000, 2)
     metrics["budgets"]["hop_cap_hits"] = metrics["mapper"].get("hop_cap_hits", 0)
     metrics["budgets"]["partial_functions"] = metrics["mapper"].get("analysis_partial_functions", 0)

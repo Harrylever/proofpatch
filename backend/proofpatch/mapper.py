@@ -3963,28 +3963,34 @@ def _has_nosql_dep(root: Path, files: list[str] | None = None) -> bool:
     return not found
 
 
-def map_repo(root: Path, files: list[str], stats: dict | None = None) -> list[Path_]:
-    """Map every route in a repo. `stats` (optional) is filled with §14.1 instrumentation:
-    nodes_visited, handlers_analysed, hops_traversed, hop_cap_hits, routes."""
+def map_repo(root: Path, files: list[str], stats: dict | None = None,
+             contents: dict[str, bytes] | None = None) -> list[Path_]:
+    """Map every route in a repo. `contents` optionally supplies the snapshot read at ingest, so
+    mapping and the commit check see the same bytes. `stats` (optional) is filled with §14.1
+    instrumentation: nodes_visited, handlers_analysed, hops_traversed, hop_cap_hits, routes."""
     stats = stats if stats is not None else {}
+
+    def read(rel: str) -> bytes:
+        return contents[rel] if contents is not None else (root / rel).read_bytes()
+
     js = [f for f in files if f.endswith(MODULE_EXTS)]
     py = [f for f in files if f.endswith(".py")]
     php = [f for f in files if f.endswith(".php")]
-    ri = RepoIndex({f: (root / f).read_bytes() for f in js}, stats=stats)
+    ri = RepoIndex({f: read(f) for f in js}, stats=stats)
     ri.nosql = _has_nosql_dep(root, js)
     found = discover(ri)
     stats["routes"] = stats.get("routes", 0) + len(found)
     out = [p for fr in found for p in _paths_for_route(ri, fr)]
     if py:
         from .pymapper import map_python
-        out += map_python({f: (root / f).read_bytes() for f in py}, stats=stats)
+        out += map_python({f: read(f) for f in py}, stats=stats)
     if php:
         from .phpmapper import map_php
-        out += map_php({f: (root / f).read_bytes() for f in php})
+        out += map_php({f: read(f) for f in php})
     go = [f for f in files if f.endswith(".go")]
     if go:
         from .gomapper import map_go
-        out += map_go({f: (root / f).read_bytes() for f in go}, stats=stats)
+        out += map_go({f: read(f) for f in go}, stats=stats)
     return out
 
 
