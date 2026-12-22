@@ -144,7 +144,7 @@ cd backend && uv run uvicorn proofpatch.server:app --port 8000     # binds 127.0
 | `GET /health` | Whether the sandbox (Docker) is available, public mode, and the active run. |
 | `POST /github/webhook` | GitHub App webhooks for PR Guard (`pull_request`, `check_run` re-run, `installation*`). Signature checked first; 503 unless PR Guard is configured. |
 | `GET /guard/status?repo=<owner>/<name>` | Whether the proofpatch-guard App is installed on a repo and how many exploits are guarded there. |
-| `POST /runs/{id}/pull-request` | Open the run's marker-proven, fixed patch as a PR. Requires a Clerk bearer token, connected GitHub account with repo write access, the App installation and worker P2 configuration. Optional `title` and `base`; stale source is refused and retries return the existing PR. |
+| `POST /runs/{id}/pull-request` | Open the run's marker-proven, fixed patch as a PR. Requires a Clerk bearer token, connected GitHub account with repo write access, the App installation and worker P2 configuration. Optional `title` and `base`; stale hunk context is refused while unrelated changes in the same file are preserved, and retries return the existing PR. |
 
 ### Proof receipts
 

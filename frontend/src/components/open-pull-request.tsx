@@ -9,11 +9,13 @@ import { Input } from "@/components/ui/input";
 import { SectionLabel } from "./section-label";
 
 /** Open a run's verified patch as a GitHub PR. The worker checks identity and repository permission. */
-export function OpenPullRequest({ runId, source, defaultTitle, configured }: {
+export function OpenPullRequest({ runId, source, defaultTitle, configured, healthFailed, onRetryHealth }: {
   runId: string;
   source: string;
   defaultTitle: string;
   configured: boolean | undefined;
+  healthFailed: boolean;
+  onRetryHealth: () => void;
 }) {
   const { isLoaded, isSignedIn, getToken } = useAuth();
   const [title, setTitle] = useState(defaultTitle);
@@ -57,6 +59,15 @@ export function OpenPullRequest({ runId, source, defaultTitle, configured }: {
              className={buttonVariants({ variant: "outline", size: "sm", className: "mt-4" })}>
             View pull request on GitHub
           </a>
+        </div>
+      ) : healthFailed ? (
+        <div className="mt-3">
+          <p role="alert" className="text-[15px] leading-relaxed text-muted-foreground">
+            The worker did not answer, so pull request availability is unknown.
+          </p>
+          <Button type="button" variant="outline" size="sm" className="mt-4" onClick={onRetryHealth}>
+            Retry worker check
+          </Button>
         </div>
       ) : configured === undefined ? (
         <p className="mt-2 text-[15px] text-muted-foreground">Checking whether this worker can open pull requests…</p>

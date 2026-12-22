@@ -169,7 +169,7 @@ def apply_diff(diff: str, files: dict[str, str], prefix: str = "") -> dict[str, 
                     old_index += 1
                 else:
                     added.append(len(replacement))
-                    replacement.append(text)
+                    replacement.append(text if uses_crlf else text.removesuffix("\r"))
             position = start + offset
             output = output[:position] + replacement + output[position + len(old):]
             if uses_crlf:

@@ -99,6 +99,12 @@ def test_apply_diff_adds_a_final_newline_with_crlf_consistently():
     assert apply_diff(patch, {"server.js": "a\r\nlast"}) == {"server.js": "a\r\nnew\r\n"}
 
 
+def test_apply_diff_does_not_add_cr_to_an_lf_file():
+    before = "one\nold\nthree\n"
+    patch = make_diff("server.js", before, "one\nnew\r\nthree\n")
+    assert apply_diff(patch, {"server.js": before}) == {"server.js": "one\nnew\nthree\n"}
+
+
 def test_apply_diff_rejects_missing_old_eof_marker_only_when_hunk_reaches_eof():
     patch = "--- a/server.js\n+++ b/server.js\n@@ -1 +1 @@\n-old\n+new\n"
     with pytest.raises(PullRequestError) as error:
