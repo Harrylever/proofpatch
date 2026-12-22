@@ -121,6 +121,9 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
     return parts.join("; ");
   })();
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
+  const receiptFinding = run.primaryProof
+    ? run.findings.find((f) => f.id === run.primaryProof!.findingId)
+    : undefined;
   // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
   const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));
   const demoMode: Mode =
@@ -212,7 +215,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
               {/* PathFunnel strands stay: not in the artifact, and a downgrade to lose (docs/PARITY.md D5). */}
               <PathFunnel />
             </div>
-            <Platform />
+            <Platform receipts={!workerDown && !!health?.receipts} />
             <Benchmarks />
             <Reveal delay={90}>
               <div id="run" className="mx-auto w-full max-w-[1120px] scroll-mt-8 px-5 py-20 sm:px-8 sm:py-28">
@@ -225,7 +228,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                 <Gallery onOpen={open} />
               </Reveal>
             </div>
-            <Pricing />
+            <Pricing receipts={!workerDown && !!health?.receipts} />
             <Faq />
             <div className="mx-auto w-full max-w-[1120px] px-5 sm:px-8">
               <ClosingCta />
@@ -516,7 +519,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
             </main>
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
-                  <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} />
+                  <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} signing={!!health?.receipts} />
                   {runId && run.proof?.proof === "marker" && run.fixed === true && !!run.fix?.diff.trim() && (
                     <OpenPullRequest
                       key={runId}

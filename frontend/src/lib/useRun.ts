@@ -66,7 +66,10 @@ export interface RunState {
   scanNote: string | null;  // why the scan did not run (pasted code, or a failure)
   models: ModelCall[];
   attempts: Attempt[];
+  /** The latest confirmed proof in the replay (used by the live proof view). */
   proof: Proof | null;
+  /** The first confirmed proof, which the saved result keeps and a receipt describes. */
+  primaryProof: Proof | null;
   fix: Fix | null;
   fixed: boolean | null;
   proposed: { findingId: string; plan: Plan } | null;
@@ -92,6 +95,7 @@ const initial = (): RunState => ({
   models: [],
   attempts: [],
   proof: null,
+  primaryProof: null,
   fix: null,
   fixed: null,
   proposed: null,
@@ -166,8 +170,8 @@ function reduce(s: RunState, a: Action): RunState {
           .find((x) => x.stage === "exploit" && x.finding_id === att.finding_id && x.n === att.n) as
           | Extract<Attempt, { stage: "exploit" }>
           | undefined;
-        if (plan?.plan)
-          next.proof = {
+        if (plan?.plan) {
+          const confirmed: Proof = {
             findingId: att.finding_id,
             plan: plan.plan,
             proof: att.proof ?? "judged",
@@ -176,6 +180,9 @@ function reduce(s: RunState, a: Action): RunState {
             markerSteps: att.marker_found_in_steps ?? [],
             judge: att.judge?.reason,
           };
+          next.proof = confirmed;
+          if (!next.primaryProof) next.primaryProof = confirmed;
+        }
       }
       if (att.stage === "reprove" && att.exploit_blocked && att.still_works) {
         const patch = [...s.attempts].reverse().find((x) => x.stage === "patch" && x.n === att.n) as

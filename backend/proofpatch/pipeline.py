@@ -208,7 +208,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     emit("step", step="ingest", status="start", source=source)
     t_phase = time.perf_counter()
     ing: IngestResult = (collect_files(save_paste(code, run_dir / "work"), settings.max_files) if code is not None
-                         else ingest(src, run_dir / "work", settings.max_files))
+                         else ingest(src, run_dir / "work", settings.max_files, runs_dir=settings.runs_dir))
     # identify the stack (no model calls); pasted code has no manifest, so it is never stopped here
     stack = detect(ing.root) if code is None else {"apps": [], "supported": True, "message": "pasted code"}
     metrics["phases_ms"]["ingest"] = round((time.perf_counter() - t_phase) * 1000, 2)
@@ -218,7 +218,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
 
     emit("step", step="map", status="start")
     t_phase = time.perf_counter()
-    paths = map_repo(ing.root, ing.files, stats=metrics["mapper"])
+    paths = map_repo(ing.root, ing.files, stats=metrics["mapper"], contents=ing.contents)
     metrics["phases_ms"]["map"] = round((time.perf_counter() - t_phase) * 1000, 2)
     metrics["budgets"]["hop_cap_hits"] = metrics["mapper"].get("hop_cap_hits", 0)
     metrics["budgets"]["partial_functions"] = metrics["mapper"].get("analysis_partial_functions", 0)
@@ -238,7 +238,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
         for s in ("triage", "exploit", "verify", "patch"):
             emit("step", step=s, status="skipped", reason=stack["message"])
         metrics["phases_ms"]["triage"] = metrics["phases_ms"]["exploit"] = metrics["phases_ms"]["patch"] = 0.0
-        result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
+        result = {"source": source, "commit": ing.commit, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
                   "truncated": ing.truncated, "candidates": 0, "triaged": 0, "findings": [],
                   "run_dir": str(run_dir), "stack": stack, "unsupported": stack["message"], "metrics": metrics,
                   "suite_findings": suite_findings, "suites": suites_summary}
@@ -268,7 +268,7 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
     metrics["phases_ms"]["triage"] = round((time.perf_counter() - t_phase) * 1000, 2)
     emit("step", step="triage", status="done", findings=[finding_card(f) for f in ranked])
 
-    result = {"source": source, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
+    result = {"source": source, "commit": ing.commit, "mode": mode, "schema_version": SCHEMA_VERSION, "files": len(ing.files),
               "truncated": ing.truncated, "candidates": len(paths), "triaged": len(ranked),
               "findings": ranked, "run_dir": str(run_dir), "stack": stack, "metrics": metrics,
               "suite_findings": suite_findings, "suites": suites_summary}

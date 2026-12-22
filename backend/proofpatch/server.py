@@ -5,6 +5,8 @@
                              Last-Event-ID on reconnect; works for finished runs too, for the gallery)
   GET  /runs/{id}            result.json plus report.md
   GET  /runs                 featured demo runs (gallery/), then local runs newest first; public: featured only
+  GET  /runs/{id}/receipt    the signed receipt bundle (zip) for a proven run
+  GET  /receipts/key         the public key receipts are signed with (PEM)
   GET  /health               whether Docker (the sandbox) is available, and public mode
 
 One run at a time. Local mode (default) binds 127.0.0.1 and may use the sandbox. PUBLIC_MODE=1 is for
@@ -27,12 +29,12 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
-from . import clerk_auth, db, github_app, guard as guard_mod, pipeline, pull_request as pull_request_mod, remote, suites, targets
+from . import clerk_auth, db, github_app, guard as guard_mod, pipeline, pull_request as pull_request_mod, receipt, remote, suites, targets
 from .config import Settings
 from .dataflow import SCHEMA_VERSION
 from .ir import migrate_result
@@ -201,7 +203,7 @@ def summarize(result: dict) -> dict:
     by_family: dict[str, int] = {}
     for f in sf:
         by_family[f["family"]] = by_family.get(f["family"], 0) + 1
-    return {"source": result["source"], "mode": result.get("mode", "full"), "files": result["files"],
+    return {"source": result["source"], "commit": result.get("commit"), "mode": result.get("mode", "full"), "files": result["files"],
             "findings": len(result["findings"]), "leads": sum(f["exploitable"] for f in result["findings"]),
             "proven": proven_card, "proof": pr and pr["proof"], "fixed": bool(pt.get("fixed")),
             "outcome": pt.get("outcome"), "root_cause_verified": bool(pt.get("root_cause_verified")),
@@ -231,6 +233,15 @@ def _guard_from_env(runs_dir: Path):
         return None
 
 
+def _receipt_key():
+    """The receipt signing key, or None. A bad key turns receipts off; it must never stop the worker."""
+    try:
+        return receipt.signing_key()
+    except Exception as e:  # noqa: BLE001 — the message must not quote the key file
+        print(f"Proof receipts are off: could not load the signing key ({type(e).__name__})")
+        return None
+
+
 def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_available=docker_ok,
                public: bool = PUBLIC, remote_sandbox: bool | None = None, guard_setup=_guard_from_env,
                pull_request_service=None) -> FastAPI:
@@ -240,6 +251,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
     if st.pull_requests is None and st.guard and (auth := clerk_auth.from_env(ORIGINS)):
         st.pull_requests = pull_request_mod.PullRequestService(
             st.guard[2], st.guard[0], auth, os.environ.get("SITE_URL", ORIGINS[0] if ORIGINS else ""))
+    receipt_key = _receipt_key()
     # Public worker + REMOTE_SANDBOX=1: any public repo is proven on a throwaway Railway sandbox
     remote_on = public and (remote.enabled() if remote_sandbox is None else remote_sandbox)
     if remote_on and remote_sandbox is None:  # destroy sandboxes a previous worker process left behind
@@ -305,6 +317,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         full = [{"label": t.label, "url": t.urls[0]} for t in prepared()] if public and box else None
         return {"ok": True, "public": public, "sandbox": (box and (not public or bool(full))) or remote_on,
                 "full_sources": full, "remote_sandbox": remote_on, "busy": st.active, "draining": _draining(),
+                "receipts": receipt_key is not None,
                 "guard": bool(st.guard), "guard_busy": bool(st.guard and st.guard[1].busy()),
                 "pull_requests": bool(st.pull_requests),
                 "limits": {"runs_per_hour": RUNS_PER_HOUR, "full_runs_per_hour": FULL_RUNS_PER_HOUR,
@@ -444,6 +457,26 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             raise HTTPException(error.status, str(error)) from None
         except Exception:  # noqa: BLE001 — never expose upstream response bodies or credentials
             raise HTTPException(502, "GitHub could not open the pull request right now") from None
+
+    @app.get("/runs/{run_id}/receipt")
+    def get_receipt(run_id: str) -> Response:
+        d = run_dir(run_id)
+        if not (d / "result.json").exists():
+            raise HTTPException(404, "no such finished run")
+        if receipt_key is None:
+            raise HTTPException(503, "this worker has no receipt signing key")
+        try:
+            bundle = receipt.build(run_id, d, receipt_key)
+        except receipt.ReceiptError as e:
+            raise HTTPException(409, str(e)) from e
+        return Response(bundle, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="proofpatch-receipt-{run_id}.zip"'})
+
+    @app.get("/receipts/key")
+    def receipts_key() -> Response:
+        if receipt_key is None:
+            raise HTTPException(503, "this worker has no receipt signing key")
+        return Response(receipt.public_pem(receipt_key), media_type="application/x-pem-file")
 
     @app.post("/github/webhook")
     async def github_webhook(request: Request) -> dict:

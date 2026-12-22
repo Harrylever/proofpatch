@@ -138,11 +138,24 @@ cd backend && uv run uvicorn proofpatch.server:app --port 8000     # binds 127.0
 | `POST /runs` | `{"source": "<public GitHub URL or local folder>"}` or `{"code": "<pasted code>"}`, optional `"mode": "full" \| "reason"`. Returns `run_id`. |
 | `GET /runs/{id}/events` | Server-sent events: `run`, `step` (ingest, map, triage, exploit, verify, patch, report; start, done, skipped or error), `model` (one per Nexus call, with the model that served it), `attempt`, then `done` or `error`. Replays from the start, or from `Last-Event-ID`; finished runs replay from `events.jsonl`. |
 | `GET /runs/{id}` | The run's result and report. |
+| `GET /runs/{id}/receipt` | The signed receipt (zip) of a run proven by a marker; 409 for any other run, 503 without a signing key. |
+| `GET /receipts/key` | The public key receipts are signed with (PEM). |
 | `GET /runs` | Saved runs, newest first (the gallery). |
 | `GET /health` | Whether the sandbox (Docker) is available, public mode, and the active run. |
 | `POST /github/webhook` | GitHub App webhooks for PR Guard (`pull_request`, `check_run` re-run, `installation*`). Signature checked first; 503 unless PR Guard is configured. |
 | `GET /guard/status?repo=<owner>/<name>` | Whether the proofpatch-guard App is installed on a repo and how many exploits are guarded there. |
 | `POST /runs/{id}/pull-request` | Open the run's marker-proven, fixed patch as a PR. Requires a Clerk bearer token, connected GitHub account with repo write access, the App installation and worker P2 configuration. Optional `title` and `base`; stale source is refused and retries return the existing PR. |
+
+### Proof receipts
+
+A run proven by a marker can be downloaded as a signed zip: `receipt.json` (flaw, verdict, commit, model calls, file hashes), `exploit.har` (requests and responses before and after the patch), `patch.diff` and `receipt.sig` (Ed25519). Check one offline:
+
+```bash
+cd backend
+uv run python -m proofpatch verify <receipt.zip> --key <public key from GET /receipts/key>
+```
+
+The signature shows that proofpatch issued the record and nobody changed it; it does not re-run the exploit. The worker needs a signing key first: see [docs/DEPLOY.md](docs/DEPLOY.md#proof-receipts).
 
 ### PR Guard
 

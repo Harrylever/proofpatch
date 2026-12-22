@@ -69,6 +69,10 @@ if [ -s /root/github_app.pem ] && [ -s /root/.github_webhook_secret ] && [ -s /r
 else
   export GUARD=0
 fi
+# Proof receipts: signed when the deploy workflow has written the Ed25519 signing key.
+if [ -s /root/receipt_signing_key.pem ]; then
+  export RECEIPT_SIGNING_KEY_PATH=/root/receipt_signing_key.pem
+fi
 # Docker build network policy (read by the worker, not by the throwaway sandboxes: the worker
 # sends --network to whichever Docker daemon DOCKER_HOST points at). A throwaway remote sandbox
 # exists to build an arbitrary repo's own Dockerfile, so the worker defaults to allow when

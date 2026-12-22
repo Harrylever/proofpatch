@@ -131,6 +131,15 @@ Setup:
 3. The signed-in user must have GitHub connected in Clerk. The run page otherwise explains what is missing rather than offering a working-looking button.
 
 `POST /runs/{id}/pull-request` accepts optional `title` and `base` fields and requires `Authorization: Bearer <Clerk session token>`. The default base is the `/tree/<branch>/...` source branch, otherwise the repository's default branch. The worker creates new Git blobs, a tree, commit and `proofpatch/<run_id>` branch; it never force-pushes. If the touched source changed since the run, the request fails with 409 instead of opening a different patch. Retrying returns the existing open PR regardless of the requested base. If an earlier attempt created the branch but failed to create the PR, the matching branch is reused; an existing branch with different content is refused rather than overwritten. No sandbox or public-mode limit changes, and no automatic merge.
+## Proof receipts
+
+The worker signs a receipt for any run with a marker proof when it has an Ed25519 key. Without one, `/health` shows `"receipts": false`, the download is hidden and the landing keeps "Not live yet".
+
+1. Make the key outside the repository: `openssl genpkey -algorithm ed25519 -out receipt-key.pem`. Keep a safe copy.
+2. Commit its **public** half, so `python -m proofpatch verify` works offline: `openssl pkey -in receipt-key.pem -pubout -out backend/proofpatch/receipt_keys/<year>.pem`.
+3. Save the whole text of `receipt-key.pem` as the repository secret `RECEIPT_SIGNING_KEY`. The next worker deploy writes it to `/root/receipt_signing_key.pem` (mode 600) and fails its health check if the key cannot be loaded.
+
+To rotate, repeat with a new key and keep the old public key in `receipt_keys/`. If a key leaks, delete its public key there: receipts signed with it stop verifying, and downloading them again signs them with the new key. Locally, set `RECEIPT_SIGNING_KEY_PATH` in `.env`.
 
 ## Check it
 
