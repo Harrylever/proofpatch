@@ -192,6 +192,7 @@ export interface Health {
   pull_requests?: boolean;
   /** The worker has a signing key, so proven runs have a downloadable receipt. */
   receipts?: boolean;
+  /** Set while a run is going: its id, or just "run" on the public worker. */
   busy: string | null;
 }
 

@@ -16,7 +16,7 @@ export interface RunMeta {
 }
 
 // Same shape the worker accepts (backend/proofpatch/server.py RUN_ID); anything else never leaves this server.
-const RUN_ID = /^[0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?$/
+const RUN_ID = /^[0-9]{8}-[0-9]{6}(-(?:[0-9a-f]{4}|[0-9a-f]{32}))?$/
 export const isRunId = (id: string) => RUN_ID.test(id)
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)

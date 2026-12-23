@@ -3,6 +3,7 @@ stream (live and replayed), and the gallery. The pipeline is faked: no Docker, n
 import json
 import shutil
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -121,6 +122,15 @@ def test_github_urls_accepted(make):
         events(c, r.json()["run_id"])
 
 
+def test_every_event_carries_the_worker_clock(make, tmp_path):
+    c = make()
+    rid = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(c, rid)
+    before = time.time()
+    replayed = events(c, rid)  # `t` stays when it happened; `now` is when it was sent
+    assert replayed and all(d["t"] <= before <= d["now"] <= time.time() for _, d, _ in replayed)
+
+
 def test_one_run_at_a_time(make, tmp_path):
     gate = threading.Event()
     c = make(gate=gate)
@@ -131,6 +141,22 @@ def test_one_run_at_a_time(make, tmp_path):
     gate.set()
     events(c, first)
     assert c.post("/runs", json={"source": str(tmp_path)}).status_code == 202
+
+
+def test_public_worker_never_gives_out_the_active_run_id(make, tmp_path):
+    gate = threading.Event()
+    c = make(gate=gate, public=True)
+    url = "https://github.com/OWASP/NodeGoat"
+    first = c.post("/runs", json={"source": url}).json()["run_id"]
+    try:
+        health, refused = c.get("/health"), c.post("/runs", json={"source": url})
+        assert health.json()["busy"] == "run" and first not in health.text
+        assert refused.status_code == 409 and first not in refused.text
+        assert refused.json()["detail"]["message"] == "a run is already in progress"
+        assert len(first.rsplit("-", 1)[1]) == 32  # too long to guess from the start time
+    finally:
+        gate.set()
+    assert events(c, first)[-1][0] == "done"  # whoever has the link can still open it
 
 
 def test_pipeline_error_becomes_error_event_and_frees_the_worker(make, tmp_path):

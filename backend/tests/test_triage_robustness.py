@@ -150,3 +150,12 @@ module.exports = { MemoDAO };
     }
     paths = map_sources(files)
     assert [(p.via, p.sink.call, p.sink.file) for p in paths] == [("memosDAO.insert", "col.insert", "dao.js")]
+
+
+def test_each_finding_is_reported_as_it_is_scored(tmp_path):
+    seen = []
+    paths = map_sources(EVALS)
+    out = triage(paths, nexus(tmp_path, [(GOOD, "stop")] * 5), on_scored=lambda f, n, total: seen.append((f, n, total)))
+    assert [n for _, n, _ in seen] == list(range(1, len(out) + 1))
+    assert {t for *_, t in seen} == {len(out)}
+    assert sorted(f["path"]["id"] for f, *_ in seen) == sorted(f["path"]["id"] for f in out)

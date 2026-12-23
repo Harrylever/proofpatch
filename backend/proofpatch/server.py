@@ -59,7 +59,9 @@ def _draining() -> str | None:
         return None
 MAX_PASTE_BYTES = int(os.environ.get("MAX_PASTE_BYTES", "100000"))
 GITHUB_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+?(\.git)?(/tree/[\w.-]+(/[\w./-]*)?)?/?$", re.I)
-RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?$")  # CLI runs have no random suffix
+# Knowing a run's id is what lets someone read it, so the worker's ids are not guessable. CLI runs and
+# runs saved before that have a short suffix or none.
+RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}(-(?:[0-9a-f]{4}|[0-9a-f]{32}))?$")
 TERMINAL = {"done", "error"}
 
 
@@ -316,6 +318,10 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
     def prepared() -> list[targets.AllowedTarget]:
         return [t for t in targets.ALLOWED if targets.ready(t)]
 
+    def busy_label() -> str | None:
+        """The active run's id; on the public worker only that there is one, since the id opens the run."""
+        return ("run" if public else st.active) if st.active else None
+
     @app.get("/health")
     def health() -> dict:
         """`sandbox`: full runs are possible. Public: `full_sources` run on this worker; with
@@ -323,7 +329,7 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
         box = sandbox_available()
         full = [{"label": t.label, "url": t.urls[0]} for t in prepared()] if public and box else None
         return {"ok": True, "public": public, "sandbox": (box and (not public or bool(full))) or remote_on,
-                "full_sources": full, "remote_sandbox": remote_on, "busy": st.active, "draining": _draining(),
+                "full_sources": full, "remote_sandbox": remote_on, "busy": busy_label(), "draining": _draining(),
                 "receipts": receipt_key is not None,
                 "guard": bool(st.guard), "guard_busy": bool(st.guard and st.guard[1].busy()),
                 "pull_requests": bool(st.pull_requests),
@@ -369,8 +375,9 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
             raise HTTPException(503, "Docker is not running, so the sandbox is unavailable; use mode reason")
         with st.lock:
             if st.active:
-                raise HTTPException(409, {"message": "a run is already in progress", "run_id": st.active})
-            run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+                raise HTTPException(409, {"message": "a run is already in progress"}
+                                    | ({} if public else {"run_id": st.active}))
+            run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(16)
             d = st.settings.runs_dir / run_id
             d.mkdir(parents=True)
             run = Run(run_id, d)
@@ -408,8 +415,9 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
                 evs = run.events if run else saved()
                 while i < len(evs):
                     e = evs[i]
-                    yield {"id": str(e["id"]), "event": e["event"], "data": json.dumps(e["data"] | {"t": e["t"]},
-                                                                                      default=str)}
+                    # `now` lets the page read `t` whatever its own clock says
+                    data = e["data"] | {"t": e["t"], "now": time.time()}
+                    yield {"id": str(e["id"]), "event": e["event"], "data": json.dumps(data, default=str)}
                     i += 1
                 if run is None or (run.done and i >= len(run.events)):
                     return

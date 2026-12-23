@@ -124,12 +124,15 @@ def parse_verdict(text: str) -> dict:
             "reason": str(get("reason") or "")[:200]}
 
 
-def triage(paths: list[Path_], nexus: Nexus, limit: int = 15, effort: str | None = "low") -> list[dict]:
+def triage(paths: list[Path_], nexus: Nexus, limit: int = 15, effort: str | None = "low",
+           on_scored=None) -> list[dict]:
     """Score the `limit` most promising path groups, one short call each (bounds credit use).
     An unparseable reply is retried once with a stricter prompt and more room; if it still fails
-    the finding is marked unscored rather than quietly rated unlikely."""
+    the finding is marked unscored rather than quietly rated unlikely.
+    `on_scored(finding, n, total)` is called after each one, so the page can show it at once."""
     results = []
-    for p in group_paths(rank_paths(paths))[:limit]:
+    groups = group_paths(rank_paths(paths))[:limit]
+    for p in groups:
         prompt = _prompt(p)
         v = parse_verdict(nexus.chat("triage", SYSTEM, prompt, max_tokens=1500, reasoning_effort=effort))
         retried = False
@@ -141,6 +144,8 @@ def triage(paths: list[Path_], nexus: Nexus, limit: int = 15, effort: str | None
         pdict = p.to_dict() | {"snippet": None}
         results.append({"path": pdict, "fingerprint": pdict.get("fingerprint") or p.fingerprint, **v,
                         "retried": retried})
+        if on_scored:
+            on_scored(results[-1], len(results), len(groups))
     # scored findings first by exploitability and score; unscored ones after, never mixed in as "unlikely"
     results.sort(key=lambda r: (r["parsed"], r["exploitable"], r["score"]), reverse=True)
     return results

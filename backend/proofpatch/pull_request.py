@@ -227,7 +227,7 @@ def pull_request_body(result: dict, run_id: str, site_url: str = "") -> str:
     return "\n".join(lines)
 
 
-RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}(?:-[0-9a-f]{4})?$")
+RUN_ID = re.compile(r"^[0-9]{8}-[0-9]{6}(?:-(?:[0-9a-f]{4}|[0-9a-f]{32}))?$")
 WRITERS = {"write", "maintain", "admin"}
 
 

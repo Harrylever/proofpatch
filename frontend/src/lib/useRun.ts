@@ -2,6 +2,7 @@
 
 import { useEffect, useReducer } from "react";
 import { shortStepError } from "./format";
+import { type TrailEntry, trailLines } from "./trail";
 import {
   type Attempt,
   type ChainEvidence,
@@ -81,6 +82,10 @@ export interface RunState {
   scanNote: string | null;  // why the scan did not run (pasted code, or a failure)
   models: ModelCall[];
   attempts: Attempt[];
+  /** What happened so far, oldest first, with the reasons the models gave. */
+  trail: TrailEntry[];
+  /** How many paths triage will score, once it has scored one. */
+  toScore?: number;
   /** The latest confirmed proof in the replay (used by the live proof view). */
   proof: Proof | null;
   /** The first confirmed proof, which the saved result keeps and a receipt describes. */
@@ -93,9 +98,15 @@ export interface RunState {
   report: { markdown: string; prose: Record<string, string> | null; proseBy: string | null; agentPrompt: string | null } | null;
   finished: boolean;
   error: string | null;
-  connection: "idle" | "open" | "lost";
+  /** stalled: the stream keeps closing with nothing new, e.g. the worker restarted mid-run. */
+  connection: "idle" | "open" | "stalled" | "lost";
+  /** The stored events have arrived. Until then a finished run looks like one in progress. */
+  caughtUp: boolean;
   /** Wall-clock seconds from the event stream (saved runs carry the original times). */
   startedAt: number | null;
+  /** How far this browser's clock is ahead of the worker's, in seconds (negative: behind). Null until
+   *  known. The smallest reading wins, being the least delayed, so a clock using it never steps back. */
+  clockAhead: number | null;
   endedAt: number | null;
   stepTimes: Partial<Record<StepName, { start?: number; done?: number }>>;
 }
@@ -111,6 +122,7 @@ const initial = (): RunState => ({
   scanNote: null,
   models: [],
   attempts: [],
+  trail: [],
   proof: null,
   primaryProof: null,
   fix: null,
@@ -121,19 +133,32 @@ const initial = (): RunState => ({
   finished: false,
   error: null,
   connection: "idle",
+  caughtUp: false,
   startedAt: null,
+  clockAhead: null,
   endedAt: null,
   stepTimes: {},
 });
 
 type Action =
   | { type: "reset"; runId: string | null }
-  | { type: "event"; name: string; id: number; data: Record<string, unknown>; t: number }
+  | { type: "event"; name: string; id: number; data: Record<string, unknown>; t: number; ahead: number | null }
+  | { type: "caught-up" }
   | { type: "connection"; value: RunState["connection"] };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 function reduce(s: RunState, a: Action): RunState {
+  let next = apply(s, a);
+  if (a.type !== "event") return next;
+  if (a.ahead !== null) next = { ...next, clockAhead: Math.min(s.clockAhead ?? Infinity, a.ahead) };
+  const lines = trailLines(s, a.name, a.data);
+  if (lines.length === 0) return next;
+  return { ...next, trail: [...s.trail, ...lines.map((l, i) => ({ ...l, id: `${a.id}.${i}`, t: a.t }))] };
+}
+
+function apply(s: RunState, a: Action): RunState {
   if (a.type === "reset") return { ...initial(), runId: a.runId };
+  if (a.type === "caught-up") return { ...s, caughtUp: true };
   if (a.type === "connection") return { ...s, connection: a.value };
   const d = a.data as any;
   const t = a.t;
@@ -177,6 +202,14 @@ function reduce(s: RunState, a: Action): RunState {
         };
       return next;
     }
+    case "finding":  // one path scored; triage's done step replaces these with the worker's ranked list
+      return {
+        ...s,
+        toScore: d.total,
+        findings: [...s.findings, d.finding as FindingCard].sort(
+          (x, y) => Number(y.parsed) - Number(x.parsed) || Number(y.exploitable) - Number(x.exploitable) || y.score - x.score,
+        ),
+      };
     case "model":
       return { ...s, models: [...s.models, { ...d, id: a.id }] };
     case "attempt": {
@@ -265,7 +298,12 @@ function reduce(s: RunState, a: Action): RunState {
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-const EVENT_NAMES = ["run", "step", "model", "attempt", "done", "error"];
+// the stream has no "end of backlog" event, so a short quiet spell after the first one stands for it
+const QUIET_MS = 500;
+// EventSource retries every few seconds; this many in a row with no event means nobody is running it
+const STALLED_AFTER = 3;
+
+const EVENT_NAMES = ["run", "step", "finding", "model", "attempt", "done", "error"];
 
 /** Follows one run's event stream. EventSource reconnects on its own and sends Last-Event-ID,
  *  so the worker resumes where the page left off; replaying a finished run gives the same state. */
@@ -277,19 +315,28 @@ export function useRun(runId: string | null): RunState {
     if (!runId) return;
     const es = new EventSource(eventsUrl(runId));
     let finished = false;
-    es.onopen = () => dispatch({ type: "connection", value: "open" });
+    let drops = 0;
+    let quiet: number | undefined;
+    es.onopen = () => {
+      if (drops < STALLED_AFTER) dispatch({ type: "connection", value: "open" });
+    };
     for (const name of EVENT_NAMES) {
       es.addEventListener(name, (e) => {
         const ev = e as MessageEvent;
         // EventSource fires its own data-less "error" on connection trouble; only the worker's carry data
         if (typeof ev.data !== "string") return;
         const data = JSON.parse(ev.data) as Record<string, unknown>;
+        if (drops >= STALLED_AFTER) dispatch({ type: "connection", value: "open" });
+        drops = 0;
+        window.clearTimeout(quiet);
+        quiet = window.setTimeout(() => dispatch({ type: "caught-up" }), QUIET_MS);
         dispatch({
           type: "event",
           name,
           id: Number(ev.lastEventId),
           data,
           t: typeof data.t === "number" ? data.t : Date.now() / 1000,
+          ahead: typeof data.now === "number" ? Date.now() / 1000 - data.now : null,
         });
         if (name === "done" || name === "error") {
           finished = true;
@@ -299,9 +346,15 @@ export function useRun(runId: string | null): RunState {
     }
     es.onerror = () => {
       // the worker closes the stream after the last event of a finished run; that is not an error
-      if (!finished) dispatch({ type: "connection", value: es.readyState === EventSource.CLOSED ? "lost" : "open" });
+      if (finished) return;
+      drops += 1;
+      const value = es.readyState === EventSource.CLOSED ? "lost" : drops >= STALLED_AFTER ? "stalled" : "open";
+      dispatch({ type: "connection", value });
     };
-    return () => es.close();
+    return () => {
+      window.clearTimeout(quiet);
+      es.close();
+    };
   }, [runId]);
 
   return state;
