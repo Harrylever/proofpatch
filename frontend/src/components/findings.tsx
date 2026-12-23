@@ -1,10 +1,6 @@
-"use client";
-
-import { useId, useState } from "react";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import type { FindingCard } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { CollapsibleSection } from "./collapsible-section";
 import { TagLinks } from "./tag-links";
 
 function status(f: FindingCard, provenId: string | null, mode: string | null, chainIds: string[]) {
@@ -28,44 +24,10 @@ export function Findings({
   /** Findings proven as part of an attack chain (not individually). */
   chainIds?: string[];
 }) {
-  const [open, setOpen] = useState(true);
-  const listId = useId();
   if (findings.length === 0) return null;
   const count = `${findings.length} ${findings.length === 1 ? "path" : "paths"}`;
   return (
-    <section aria-labelledby="findings-title" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 id="findings-title" className="font-heading text-[22px] font-semibold tracking-[-0.02em]">
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={listId}
-            onClick={() => setOpen((o) => !o)}
-            className="group/toggle flex items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <span>What the scan found</span>
-            <span className="flex shrink-0 items-center gap-2 font-sans text-sm font-normal tracking-normal text-muted-foreground group-hover/toggle:text-foreground">
-              <span className="font-mono text-sm tabular-nums">{count}</span>
-              <HugeiconsIcon
-                icon={ArrowDown01Icon}
-                size={18}
-                aria-hidden
-                className={cn("transition-transform duration-200 motion-reduce:transition-none", !open && "-rotate-90")}
-              />
-            </span>
-          </button>
-        </h2>
-        <span className="text-[13px] text-muted-foreground">Only a proven path is a confirmed flaw.</span>
-      </div>
-      <div
-        id={listId}
-        inert={!open}
-        className={cn(
-          "grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none",
-          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
-        )}
-      >
-      <div className="min-h-0 overflow-hidden">
+    <CollapsibleSection title="What the scan found" count={count} note="Only a proven path is a confirmed flaw.">
       <ul className="list-none bg-card p-0 shadow-card">
         {findings.map((f) => {
           const st = status(f, provenId, mode, chainIds);
@@ -118,8 +80,6 @@ export function Findings({
           );
         })}
       </ul>
-      </div>
-      </div>
-    </section>
+    </CollapsibleSection>
   );
 }

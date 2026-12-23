@@ -17,7 +17,7 @@ import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
 import { AlsoTried, AttackPath, ChainCard, duration, durationLabel, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
 import { RunTrail } from "@/components/run-trail";
-import { DependencyCard } from "@/components/dependency-card";
+import { CollapsibleSection } from "@/components/collapsible-section";
 import { RunProgress } from "@/components/step-rail";
 import { SiteFooter } from "@/components/site-footer";
 import { SectionLabel } from "@/components/section-label";
@@ -485,46 +485,42 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                   )}
                 </section>
               )}
-              {(run.suiteFindings.length > 0 || scanText) && (
-                <DependencyCard
-                  list={run.suiteFindings.length > 0 && (
-                    <ul className="m-0 list-none space-y-2 px-5 pb-6 sm:px-7">
-                      {run.suiteFindings.map((f) => {
-                        const sub = f.subject as { package?: string; version?: string; advisories?: string[]; fixed?: string[] };
-                        const reach = f.reachability;
-                        const where = reach?.imported
-                          ? `imported at ${(reach.import_sites ?? []).join(", ")}`
-                          : "not imported in scanned source";
-                        return (
-                          <li key={f.id} className="border-t border-border pt-2 text-sm">
-                            <span className="font-mono font-medium">
-                              {sub.package}@{sub.version}
-                            </span>{" "}
-                            <span className="text-muted-foreground">
-                              {(sub.advisories ?? []).join(", ")} · severity {f.severity} · fixed in{" "}
-                              {(sub.fixed ?? []).join(", ") || "none published"} · {where}
-                            </span>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
+              {run.suiteFindings.length > 0 ? (
+                <CollapsibleSection
+                  title={`${depCount} vulnerable ${depCount === 1 ? "dependency" : "dependencies"}`}
+                  count={`${run.suiteFindings.length} ${run.suiteFindings.length === 1 ? "advisory" : "advisories"}`}
+                  note="Confirmed by advisory match against OSV, not exploited."
+                  summary={scanText && <p className="text-sm text-muted-foreground">Dependency scan: {scanText}.</p>}
+                  defaultOpen={false}  // dozens of advisories are common
                 >
+                  <ul className="list-none bg-card p-0 shadow-card">
+                    {run.suiteFindings.map((f) => {
+                      const sub = f.subject as { package?: string; version?: string; advisories?: string[]; fixed?: string[] };
+                      const reach = f.reachability;
+                      const where = reach?.imported
+                        ? `imported at ${(reach.import_sites ?? []).join(", ")}`
+                        : "not imported in scanned source";
+                      return (
+                        <li key={f.id} className="border-t border-border px-5 py-4 text-sm wrap-anywhere first:border-t-0">
+                          <span className="font-mono font-medium">
+                            {sub.package}@{sub.version}
+                          </span>{" "}
+                          <span className="text-muted-foreground">
+                            {(sub.advisories ?? []).join(", ")} · severity {f.severity} · fixed in{" "}
+                            {(sub.fixed ?? []).join(", ") || "none published"} · {where}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </CollapsibleSection>
+              ) : scanText ? (
+                <section aria-labelledby="deps-title" className="bg-card px-5 py-6 shadow-card sm:px-7">
                   <SectionLabel>Dependencies</SectionLabel>
-                  <h2 id="deps-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.02em]">
-                    {depCount > 0
-                      ? `${depCount} confirmed vulnerable ${depCount === 1 ? "dependency" : "dependencies"}`
-                      : "Dependency scan"}
-                  </h2>
-                  {scanText && <p className="mt-1 text-sm text-muted-foreground">Dependency scan: {scanText}.</p>}
-                  {depCount > 0 && (
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {run.suiteFindings.length} advisory match{run.suiteFindings.length === 1 ? "" : "es"} · Confirmed
-                      by advisory match against OSV, not exploited.
-                    </p>
-                  )}
-                </DependencyCard>
-              )}
+                  <h2 id="deps-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.02em]">Dependency scan</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">Dependency scan: {scanText}.</p>
+                </section>
+              ) : null}
               {noCandidates && (
                 <p className="border-y border-border py-5 text-sm">
                   Nothing to prove: no risky call reachable from user input was found. That is the
