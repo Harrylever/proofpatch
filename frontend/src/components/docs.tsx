@@ -689,12 +689,9 @@ uv run python -m proofpatch verify <receipt.zip> --key <path to proofpatch.pem>`
             <P>
               A coding agent can prove a repo before it opens a pull request. The CLI and MCP server are a thin client
               of the public worker — no Docker, no model keys, no checkout of this repo — and run under the same public
-              limits as the web page. Once published, <C>npx proofpatch</C> fetches the binary for your platform.
+              limits as the web page. <C>npx proofpatch</C> fetches the binary for your platform from npm (macOS arm64
+              and x64, Linux x64 and arm64, Windows x64).
             </P>
-            <Note>
-              Not live yet: the npm packages are not published, so the <C>npx proofpatch</C> commands below do not work
-              until they are. Until then, build the binary from <C>cli/</C> with <C>cargo build --release</C>.
-            </Note>
             <CodeBlock
               label="shell"
               code={`npx proofpatch prove https://github.com/Harrylever/proofpatch/tree/main/targets/vuln-express

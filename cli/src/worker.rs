@@ -116,6 +116,14 @@ pub struct Worker {
 impl Worker {
     pub fn new(base: impl Into<String>) -> Self {
         let base = base.into().trim().trim_end_matches('/').to_string();
+        // reqwest is built without a bundled rustls provider; install ring as the process default.
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            // rustls deprecates ring's provider for lacking post-quantum key exchange; ring is
+            // kept because aws-lc-sys cannot be cross-compiled to macOS from Linux.
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        });
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
