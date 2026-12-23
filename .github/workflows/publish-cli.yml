@@ -4,6 +4,8 @@ name: Publish CLI
 # (proofpatch + @proofpatch/cli-<platform>) and publishes them. Manual on purpose: publishing
 # needs the NPM_TOKEN repository secret (an npm automation token for the proofpatch package).
 # The first run should use dry_run = true.
+# npm may hold the published versions as "staged" until a maintainer approves each one with 2FA
+# (npmjs.com, or `npm stage list` and `npm stage approve <id>`); approve the wrapper last.
 on:
   workflow_dispatch:
     inputs:
