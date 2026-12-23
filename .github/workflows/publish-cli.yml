@@ -141,12 +141,18 @@ jobs:
           if [ "${{ inputs.dry_run }}" = "true" ]; then dry="--dry-run"; fi
           # The platform packages go first so the wrapper never points at missing versions. The leading
           # ./ is required: npm reads "dist/proofpatch" as the GitHub repo dist/proofpatch.
-          # Versions already on the registry are skipped, so a partly failed publish can be re-run.
+          # Versions already on the registry are skipped, so a partly failed publish can be resumed. Resume with
+          # "Re-run failed jobs", which reuses the same binaries; a new run would mix two builds under
+          # one version, so bump the version in cli/Cargo.toml instead.
           for dir in ./dist/@proofpatch/cli-{darwin-arm64,darwin-x64,linux-x64,linux-arm64,win32-x64} ./dist/proofpatch; do
             spec=$(node -p "const p = require('$dir/package.json'); p.name + '@' + p.version")
-            if npm view "$spec" version 2>/dev/null | grep -q .; then
+            if found=$(npm view "$spec" version 2>&1); then
               echo "$spec is already published, skipping"
               continue
+            elif ! grep -q "E404" <<< "$found"; then
+              echo "$found"
+              echo "::error::could not check whether $spec is already published"
+              exit 1
             fi
             npm publish --access public --provenance $dry "$dir"
           done
