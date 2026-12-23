@@ -38,9 +38,10 @@ jobs:
             echo "::error::npm rejected NPM_TOKEN (expired, revoked or mistyped)"
             exit 1
           fi
-          if [ "$user" != "proofpatch" ] && ! npm org ls proofpatch "$user"; then
-            echo "::error::the NPM_TOKEN account cannot see the npm organization 'proofpatch', which owns the @proofpatch/cli-* packages; create it at https://www.npmjs.com/org/create or give the token access to it"
-            exit 1
+          # Granular tokens cannot read organizations, so an unreadable scope is only a warning. A
+          # missing scope still fails the first platform package, before anything is published.
+          if [ "$user" != "proofpatch" ] && ! npm org ls proofpatch "$user" > /dev/null 2>&1; then
+            echo "::warning::could not confirm that the NPM_TOKEN account can publish to the npm organization 'proofpatch' (owner of @proofpatch/cli-*)"
           fi
 
   build:
@@ -48,12 +49,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          # The macOS binaries are cross-compiled on Linux: hosted macOS runners never pick up
+          # the jobs. They are therefore not executed here, only built.
+          - runner: ubuntu-latest
             platform: darwin-arm64
             target: aarch64-apple-darwin
-          - runner: macos-15
+            zigbuild: true
+          - runner: ubuntu-latest
             platform: darwin-x64
             target: x86_64-apple-darwin
+            zigbuild: true
           - runner: ubuntu-latest
             platform: linux-x64
             target: x86_64-unknown-linux-gnu
@@ -74,9 +79,16 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - name: Test
         run: cargo test --manifest-path cli/Cargo.toml
+      - name: Install cargo-zigbuild
+        if: matrix.zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.13.0
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - name: Build
-        run: cargo build --release --manifest-path cli/Cargo.toml --target ${{ matrix.target }}
+        run: cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --release --manifest-path cli/Cargo.toml --target ${{ matrix.target }}
       - name: Run the binary
+        if: ${{ !matrix.zigbuild }}
         shell: bash
         run: cli/target/${{ matrix.target }}/release/proofpatch --version
       - name: Assemble npm packages

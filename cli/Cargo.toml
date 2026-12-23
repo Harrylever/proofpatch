@@ -21,13 +21,19 @@ clap = { version = "4", features = ["derive"] }
 ed25519-dalek = { version = "3", features = ["pkcs8"] }
 eventsource-stream = "0.2"
 futures-util = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "webpki-roots"] }
+# 0.12, not 0.13: 0.13 always links macOS system frameworks, and the macOS binaries are
+# cross-compiled on Linux without Apple's SDK.
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots"] }
 rmcp = { version = "3", default-features = false, features = ["server", "macros", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time", "signal"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# Also trust the system's CA store (corporate proxies); on macOS that would need the SDK.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 
 [dev-dependencies]
 wiremock = "0.6"
