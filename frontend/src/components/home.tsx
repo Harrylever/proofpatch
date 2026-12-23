@@ -488,7 +488,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
               {run.suiteFindings.length > 0 ? (
                 <CollapsibleSection
                   title={`${depCount} vulnerable ${depCount === 1 ? "dependency" : "dependencies"}`}
-                  count={`${run.suiteFindings.length} ${run.suiteFindings.length === 1 ? "advisory" : "advisories"}`}
+                  count={`${run.suiteFindings.length} ${run.suiteFindings.length === 1 ? "advisory match" : "advisory matches"}`}
                   note="Confirmed by advisory match against OSV, not exploited."
                   summary={scanText && <p className="text-sm text-muted-foreground">Dependency scan: {scanText}.</p>}
                   defaultOpen={false}  // dozens of advisories are common
