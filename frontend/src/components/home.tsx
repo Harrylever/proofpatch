@@ -17,6 +17,7 @@ import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
 import { AlsoTried, AttackPath, ChainCard, duration, durationLabel, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
 import { RunTrail } from "@/components/run-trail";
+import { DependencyCard } from "@/components/dependency-card";
 import { RunProgress } from "@/components/step-rail";
 import { SiteFooter } from "@/components/site-footer";
 import { SectionLabel } from "@/components/section-label";
@@ -485,7 +486,30 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                 </section>
               )}
               {(run.suiteFindings.length > 0 || scanText) && (
-                <section aria-labelledby="deps-title" className="bg-card px-5 py-6 shadow-card sm:px-7">
+                <DependencyCard
+                  list={run.suiteFindings.length > 0 && (
+                    <ul className="m-0 list-none space-y-2 px-5 pb-6 sm:px-7">
+                      {run.suiteFindings.map((f) => {
+                        const sub = f.subject as { package?: string; version?: string; advisories?: string[]; fixed?: string[] };
+                        const reach = f.reachability;
+                        const where = reach?.imported
+                          ? `imported at ${(reach.import_sites ?? []).join(", ")}`
+                          : "not imported in scanned source";
+                        return (
+                          <li key={f.id} className="border-t border-border pt-2 text-sm">
+                            <span className="font-mono font-medium">
+                              {sub.package}@{sub.version}
+                            </span>{" "}
+                            <span className="text-muted-foreground">
+                              {(sub.advisories ?? []).join(", ")} · severity {f.severity} · fixed in{" "}
+                              {(sub.fixed ?? []).join(", ") || "none published"} · {where}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                >
                   <SectionLabel>Dependencies</SectionLabel>
                   <h2 id="deps-title" className="mt-2 font-heading text-xl font-semibold tracking-[-0.02em]">
                     {depCount > 0
@@ -499,27 +523,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                       by advisory match against OSV, not exploited.
                     </p>
                   )}
-                  <ul className="mt-4 space-y-2">
-                    {run.suiteFindings.map((f) => {
-                      const sub = f.subject as { package?: string; version?: string; advisories?: string[]; fixed?: string[] };
-                      const reach = f.reachability;
-                      const where = reach?.imported
-                        ? `imported at ${(reach.import_sites ?? []).join(", ")}`
-                        : "not imported in scanned source";
-                      return (
-                        <li key={f.id} className="border-t border-border pt-2 text-sm">
-                          <span className="font-mono font-medium">
-                            {sub.package}@{sub.version}
-                          </span>{" "}
-                          <span className="text-muted-foreground">
-                            {(sub.advisories ?? []).join(", ")} · severity {f.severity} · fixed in{" "}
-                            {(sub.fixed ?? []).join(", ") || "none published"} · {where}
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
+                </DependencyCard>
               )}
               {noCandidates && (
                 <p className="border-y border-border py-5 text-sm">
