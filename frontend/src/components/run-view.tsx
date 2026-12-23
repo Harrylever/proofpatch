@@ -321,6 +321,7 @@ export function RunReceipt({
   sourceLabel,
   spend,
   runId,
+  live,
   signing,
 }: {
   run: RunState;
@@ -328,6 +329,8 @@ export function RunReceipt({
   sourceLabel: string;
   spend: RunSummary["spend"] | null;
   runId: string | null;
+  /** Still running: a missing value is pending, not absent. */
+  live: boolean;
   /** The worker can sign receipts (health.receipts). */
   signing: boolean;
 }) {
@@ -346,8 +349,9 @@ export function RunReceipt({
   // the Location header, a blind SSRF proof is confirmed by the sandbox canary, and a judged proof
   // by the model
   const evidence = proof?.proof === "marker" ? markerEvidence(marker, before, proof.binding) : null;
+  const none = live ? "pending" : "—";
   const beforeLabel = (() => {
-    if (before?.status == null) return "—";
+    if (before?.status == null) return none;
     if (proof?.proof === "marker") {
       if (evidence === "body") return `HTTP ${before.status} · ${marker} leaked`;
       if (evidence === "location") return `HTTP ${before.status} · ${marker} in Location`;
@@ -363,11 +367,11 @@ export function RunReceipt({
 
   const rows: [string, ReactNode, string?][] = [
     ["Target", sourceLabel],
-    ["Flaw", finding ? `${finding.tags?.cwe.id ?? finding.kind} · ${finding.route}` : "—"],
+    ["Flaw", finding ? `${finding.tags?.cwe.id ?? finding.kind} · ${finding.route}` : none],
     ["Before", beforeLabel, before ? "text-fail-ink" : undefined],
     // the worker re-fires the same attack and checks the oracle no longer hits; it does not compare bytes
-    ["After", after?.status != null ? `HTTP ${after.status} · attack blocked` : "not patched", after ? "text-pass-ink" : undefined],
-    ["Patch", run.fix ? `${file || "source"} +${adds} −${dels}` : "—"],
+    ["After", after?.status != null ? `HTTP ${after.status} · attack blocked` : live ? "pending" : "not patched", after ? "text-pass-ink" : undefined],
+    ["Patch", run.fix ? `${file || "source"} +${adds} −${dels}` : none],
     ["Spend", spend ? `US$${spend.cost_usd.toFixed(4)} · ${spend.calls} calls` : `${run.models.length} model calls`],
   ];
 

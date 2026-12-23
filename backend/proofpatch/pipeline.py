@@ -2,6 +2,7 @@
 
 `emit(event, **data)` is called as the run progresses; the worker streams these to the page:
   step    {step, status: start|done|skipped|error, ...summary}
+  finding {finding, n, total}: one path triage just scored; triage's `done` step carries the ranked list
   model   one Nexus call: {step, model, latency_s, finish_reason, tokens} or {step, error}
   attempt one exploit / verify / patch / re-prove attempt (see exploit.prove, patch.patch_and_reprove)
 Modes: "full" proves in the Docker sandbox and patches; "reason" (pasted code, public worker) stops
@@ -277,7 +278,8 @@ def audit(src: str | None, settings: Settings, *, code: str | None = None, mode:
 
     emit("step", step="triage", status="start", limit=settings.max_triage)
     t_phase = time.perf_counter()
-    ranked = triage(paths, nexus, settings.max_triage) if paths else []
+    ranked = triage(paths, nexus, settings.max_triage, on_scored=lambda f, n, total: emit(
+        "finding", finding=finding_card(f), n=n, total=total)) if paths else []
     metrics["phases_ms"]["triage"] = round((time.perf_counter() - t_phase) * 1000, 2)
     emit("step", step="triage", status="done", findings=[finding_card(f) for f in ranked])
 

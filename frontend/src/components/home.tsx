@@ -16,6 +16,8 @@ import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
 import { AlsoTried, AttackPath, ChainCard, duration, durationLabel, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
+import { RunTrail } from "@/components/run-trail";
+import { RunProgress } from "@/components/step-rail";
 import { SiteFooter } from "@/components/site-footer";
 import { SectionLabel } from "@/components/section-label";
 import { StackBadge, StackIcon, SUPPORTED, frameworkName } from "@/components/stack-badge";
@@ -79,7 +81,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
     }
   }, [runId, run.connection, run.source]);
 
-  const live = !!runId && !run.finished && run.connection !== "lost";
+  const live = !!runId && !run.finished && run.connection !== "lost" && run.connection !== "stalled";
   // the map step found routes, but no risky call reachable from user input: nothing for the sandbox to prove
   // the stack check found nothing proofpatch maps, and no routes were mapped either
   const unsupported = !!run.stack && !run.stack.supported && run.steps.map.status === "skipped";
@@ -272,15 +274,26 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                   <p
                     className={cn(
                       "flex items-center gap-2.5 text-[15px] font-medium",
-                      (proven || chainProven) && run.fixed ? "text-pass-ink" : "text-quiet",
+                      live ? "text-foreground" : (proven || chainProven) && run.fixed ? "text-pass-ink" : "text-quiet",
                     )}
                   >
-                    {unsupported
-                      ? "Stopped early"
-                      : run.mode === "reason"
-                        ? "Reasoning only, nothing run"
-                        : !run.finished
-                          ? "Run in progress"
+                    {live && run.caughtUp && (
+                      <span aria-hidden className="inline-block size-2 shrink-0 bg-signal motion-safe:animate-[pulse-dot_1.2s_ease-in-out_infinite]" />
+                    )}
+                    {!run.finished
+                      ? run.connection === "stalled"
+                        ? "No updates from the worker"
+                        : !live
+                          ? run.source ? "Connection lost" : "Started from the command line"
+                          : !run.caughtUp
+                            ? "Loading the run"
+                            : run.mode === "reason"
+                              ? "Run in progress, reasoning only"
+                              : "Run in progress"
+                      : unsupported
+                        ? "Stopped early"
+                        : run.mode === "reason"
+                          ? "Reasoning only, nothing run"
                           : chainProven
                             ? run.fixed
                               ? "Attack chain proven and fixed"
@@ -303,7 +316,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                       shortSource(run.source) || runId
                     )}
                   </h1>
-                  <p className="mt-4 flex flex-wrap items-center gap-x-2 font-mono text-[13px] text-quiet">
+                  <p className="mt-4 flex flex-wrap items-center gap-x-2 font-mono text-[13px] text-quiet [&>[aria-hidden]:first-child]:hidden">
                     {proven?.tags && <span>{proven.tags.cwe.id}</span>}
                     {proven?.where && (
                       <>
@@ -357,7 +370,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                       );
                     }}
                   >
-                    {shared ? "Link copied" : "Share replay"}
+                    {shared ? "Link copied" : live ? "Share live run" : "Share replay"}
                   </Button>
                   <Button size="lg" onClick={() => open(null)}>
                     New run
@@ -367,7 +380,15 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
 
               <div className="mt-10 flex flex-wrap items-start gap-8">
                 <main className="flex min-w-0 flex-[999_1_640px] flex-col gap-6">
-                  <RunReplay key={runId ?? "none"} run={run} />
+                  {/* the replay is for a run that is over; one in progress shows what it is doing now */}
+                  {run.finished || run.connection === "lost" ? (
+                    <RunReplay key={runId ?? "none"} run={run} />
+                  ) : (
+                    (run.caughtUp || run.connection === "stalled") && (
+                      <RunProgress run={run} stalled={run.connection === "stalled"} />
+                    )
+                  )}
+                  {(run.finished || run.caughtUp) && <RunTrail entries={run.trail} startedAt={run.startedAt} live={!run.finished} />}
               {(() => {
                 const detail = Object.values(run.steps).find((s) => s.status === "error" && s.detail)?.detail;
                 return detail ? (
@@ -529,7 +550,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
                   {!(chainProven && !run.primaryProof) && (
-                    <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} signing={!!health?.receipts} />
+                    <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} live={live} signing={!!health?.receipts} />
                   )}
                   {runId && run.finished && !run.error && run.proof?.proof === "marker" && run.fixed === true && !!run.fix?.diff.trim() && (
                     <OpenPullRequest

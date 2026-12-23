@@ -533,7 +533,7 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
               head={["Endpoint", "Does"]}
               rows={[
                 [<C key="e">POST /runs</C>, <><C>{`{"source": "<public GitHub URL or local folder>"}`}</C> or <C>{`{"code": "<pasted code>"}`}</C>, optional <C>{`"mode": "full" | "reason"`}</C>. Returns <C>run_id</C>.</>],
-                [<C key="e">GET /runs/&#123;id&#125;/events</C>, "Server-sent events: run, step (ingest, map, triage, exploit, verify, patch, report; start, done, skipped or error), model (one per Nexus call, with the model that served it), attempt, then done or error. Replays from the start or from Last-Event-ID; finished runs replay from events.jsonl."],
+                [<C key="e">GET /runs/&#123;id&#125;/events</C>, "Server-sent events: run, step (ingest, map, triage, exploit, verify, patch, report; start, done, skipped or error), finding (one per path as it is scored), model (one per Nexus call, with the model that served it), attempt, then done or error. Replays from the start or from Last-Event-ID; finished runs replay from events.jsonl."],
                 [<C key="e">GET /runs/&#123;id&#125;</C>, "The run's result and report."],
                 [<C key="e">GET /runs/&#123;id&#125;/receipt</C>, "The signed receipt (zip) of a run proven by a marker; 409 for any other run, 503 when the worker has no signing key."],
                 [<C key="e">GET /receipts/key</C>, "The public key receipts are signed with (PEM)."],
