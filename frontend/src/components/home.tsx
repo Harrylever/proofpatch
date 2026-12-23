@@ -569,7 +569,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                     <GuardCard source={run.source} proof={run.proof.proof === "marker" ? "marker" : "judged"} />
                   )}
                   <ModelCalls calls={run.models} live={live} finished={run.finished} />
-                  <AlsoTried findings={run.findings} attempts={run.attempts} primaryId={run.proof?.findingId ?? null} />
+                  {!live && <AlsoTried findings={run.findings} attempts={run.attempts} primaryId={run.proof?.findingId ?? null} />}
                 </aside>
               </div>
             </div>
