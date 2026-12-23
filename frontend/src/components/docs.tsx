@@ -734,6 +734,15 @@ npx proofpatch verify receipt.zip --key proofpatch.pem   # offline: checks the s
   }
 }`}
             />
+            <P>Then ask your agent, for example:</P>
+            <CodeBlock
+              label="prompt"
+              code={`Use proofpatch to prove https://github.com/<owner>/<repo> before you open a pull request.`}
+            />
+            <P>
+              On the public worker, <C>prove</C> takes a public GitHub URL or a pasted snippet. It cannot see private
+              repos or local changes you have not pushed.
+            </P>
             <P>
               Without <C>--key</C>, <C>verify</C> fetches the key the worker publishes, which needs the worker
               reachable. For a fully offline check, save the key once while online:{" "}
