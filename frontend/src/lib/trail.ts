@@ -1,4 +1,4 @@
-import type { Attempt, FindingCard, StepName } from "./api";
+import type { Attempt, FindingCard, ProbeResponse, StepName } from "./api";
 import type { RunState } from "./useRun";
 
 /** One line of the run's trail: what the worker did, and why in the model's own stated words. */
@@ -31,6 +31,12 @@ export function findingLine(f: FindingCard, model?: string): Line {
   };
 }
 
+/** No proof is not proof of safety, and a probe that broke off says nothing either way. */
+const unconfirmed = (responses: ProbeResponse[], what: string) =>
+  responses.length === 0 || responses.some((r) => r.error || r.status == null)
+    ? `${what} not proven, the sandbox check did not finish`
+    : `${what} not proven`;
+
 function attemptLine(s: RunState, a: Attempt): Line | null {
   const model = s.models.at(-1)?.model;
   const route = "finding_id" in a ? s.findings.find((f) => f.id === a.finding_id)?.route : undefined;
@@ -48,11 +54,11 @@ function attemptLine(s: RunState, a: Attempt): Line | null {
       const judged = a.judge?.reason;
       const text = a.confirmed
         ? a.proof === "marker" ? "Attack worked, proven" : "Attack judged to have worked"
-        : a.responses.some((r) => r.status != null) ? "Attack did not work" : "The sandbox gave no answer";
+        : unconfirmed(a.responses, "Attack");
       return { step: "verify", route, text, reason: judged, model: judged ? model : undefined, tone: a.confirmed ? "fail" : undefined };
     }
     case "chain_verify":
-      return { step: "verify", text: a.confirmed ? "Chain worked end to end, proven" : "Chain did not reach its target", tone: a.confirmed ? "fail" : undefined };
+      return { step: "verify", text: a.confirmed ? "Chain worked end to end, proven" : unconfirmed(a.responses, "Chain"), tone: a.confirmed ? "fail" : undefined };
     case "patch":
     case "chain_patch":
       // a refused patch is followed by its own *_problem event

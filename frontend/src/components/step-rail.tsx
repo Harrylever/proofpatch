@@ -59,13 +59,14 @@ export function activity(run: RunState): { step: StepName; text: string } {
 }
 
 function Elapsed({ since, atLeast }: { since: number; atLeast: number }) {
-  const [now, setNow] = useState(() => Date.now() / 1000);
+  const [mounted] = useState(() => Date.now() / 1000);
+  const [now, setNow] = useState(mounted);
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now() / 1000), 1000);
     return () => window.clearInterval(id);
   }, []);
-  // the worker's clock may be ahead of this one, so never show less than its events already prove
-  const s = Math.floor(Math.max(now - since, atLeast, 0));
+  // `since` is the worker's clock. If this one is behind it, count on from what the events prove
+  const s = Math.floor(Math.max(now - since, atLeast + (now - mounted)));
   return (
     <span className="font-mono text-xs text-lab-quiet tabular-nums">
       {String(Math.floor(s / 60)).padStart(2, "0")}:{String(s % 60).padStart(2, "0")} elapsed
@@ -86,7 +87,7 @@ export function RunProgress({ run, stalled }: { run: RunState; stalled: boolean 
           {stalled ? "No updates from the worker. The run may have been interrupted" : now.text}
           {!stalled && <span aria-hidden>…</span>}
         </p>
-        {t0 != null && !stalled && <Elapsed since={t0} atLeast={latest - t0} />}
+        {t0 != null && !stalled && <Elapsed key={latest} since={t0} atLeast={latest - t0} />}
       </div>
       <p className="mt-1.5 mb-0 text-sm text-lab-quiet">
         {stalled

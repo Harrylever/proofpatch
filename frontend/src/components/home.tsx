@@ -82,6 +82,8 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
   }, [runId, run.connection, run.source]);
 
   const live = !!runId && !run.finished && run.connection !== "lost" && run.connection !== "stalled";
+  // not over as far as anyone knows, even with the stream down; a command-line run has no stream at all
+  const unfinished = !!runId && !run.finished && (run.connection !== "lost" || !!run.source);
   // the map step found routes, but no risky call reachable from user input: nothing for the sandbox to prove
   // the stack check found nothing proofpatch maps, and no routes were mapped either
   const unsupported = !!run.stack && !run.stack.supported && run.steps.map.status === "skipped";
@@ -550,7 +552,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
                   {!(chainProven && !run.primaryProof) && (
-                    <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} live={live} signing={!!health?.receipts} />
+                    <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} unfinished={unfinished} signing={!!health?.receipts} />
                   )}
                   {runId && run.finished && !run.error && run.proof?.proof === "marker" && run.fixed === true && !!run.fix?.diff.trim() && (
                     <OpenPullRequest
@@ -569,7 +571,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                     <GuardCard source={run.source} proof={run.proof.proof === "marker" ? "marker" : "judged"} />
                   )}
                   <ModelCalls calls={run.models} live={live} finished={run.finished} />
-                  {!live && <AlsoTried findings={run.findings} attempts={run.attempts} primaryId={run.proof?.findingId ?? null} />}
+                  {run.finished && <AlsoTried findings={run.findings} attempts={run.attempts} primaryId={run.proof?.findingId ?? null} />}
                 </aside>
               </div>
             </div>
