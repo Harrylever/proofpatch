@@ -4,6 +4,8 @@ name: Publish CLI
 # (proofpatch + @proofpatch/cli-<platform>) and publishes them. Manual on purpose: publishing
 # needs the NPM_TOKEN repository secret (an npm automation token for the proofpatch package).
 # The first run should use dry_run = true.
+# npm may hold the published versions as "staged" until a maintainer approves each one with 2FA
+# (npmjs.com, or `npm stage list` and `npm stage approve <id>`); approve the wrapper last.
 on:
   workflow_dispatch:
     inputs:
@@ -17,17 +19,48 @@ permissions:
   id-token: write
 
 jobs:
+  # Needed because `npm publish --dry-run` never authenticates: without this, a bad token or a
+  # missing @proofpatch scope would only show up halfway through the real publish.
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+      - name: Check the npm token and the @proofpatch scope
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::NPM_TOKEN repository secret is not set (npm automation token for the proofpatch package)"
+            exit 1
+          fi
+          if ! user=$(npm whoami); then
+            echo "::error::npm rejected NPM_TOKEN (expired, revoked or mistyped)"
+            exit 1
+          fi
+          # Granular tokens cannot read organizations, so an unreadable scope is only a warning. A
+          # missing scope still fails the first platform package, before anything is published.
+          if [ "$user" != "proofpatch" ] && ! npm org ls proofpatch "$user" > /dev/null 2>&1; then
+            echo "::warning::could not confirm that the NPM_TOKEN account can publish to the npm organization 'proofpatch' (owner of @proofpatch/cli-*)"
+          fi
+
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          # The macOS binaries are cross-compiled on Linux: hosted macOS runners never pick up
+          # the jobs. They are therefore not executed here, only built.
+          - runner: ubuntu-latest
             platform: darwin-arm64
             target: aarch64-apple-darwin
-          - runner: macos-14
+            zigbuild: true
+          - runner: ubuntu-latest
             platform: darwin-x64
             target: x86_64-apple-darwin
+            zigbuild: true
           - runner: ubuntu-latest
             platform: linux-x64
             target: x86_64-unknown-linux-gnu
@@ -48,8 +81,18 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - name: Test
         run: cargo test --manifest-path cli/Cargo.toml
+      - name: Install cargo-zigbuild
+        if: matrix.zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.13.0
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - name: Build
-        run: cargo build --release --manifest-path cli/Cargo.toml --target ${{ matrix.target }}
+        run: cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --release --manifest-path cli/Cargo.toml --target ${{ matrix.target }}
+      - name: Run the binary
+        if: ${{ !matrix.zigbuild }}
+        shell: bash
+        run: cli/target/${{ matrix.target }}/release/proofpatch --version
       - name: Assemble npm packages
         shell: bash
         run: |
@@ -62,7 +105,7 @@ jobs:
           path: cli/npm/dist/
 
   publish:
-    needs: build
+    needs: [preflight, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,21 +125,34 @@ jobs:
           for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
             chmod +x "dist/@proofpatch/cli-$platform/proofpatch"
           done
-      - name: Check the npm token
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Smoke-test the packed packages
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::NPM_TOKEN repository secret is not set (npm automation token for the proofpatch package)"
-            exit 1
-          fi
+          mkdir -p "$RUNNER_TEMP/smoke"
+          npm pack --pack-destination "$RUNNER_TEMP/smoke" ./dist/proofpatch ./dist/@proofpatch/cli-linux-x64
+          cd "$RUNNER_TEMP/smoke"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund ./proofpatch-cli-linux-x64-*.tgz ./proofpatch-[0-9]*.tgz
+          npx --no-install proofpatch --version
       - name: Publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           dry=""
           if [ "${{ inputs.dry_run }}" = "true" ]; then dry="--dry-run"; fi
-          for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64; do
-            npm publish --access public --provenance $dry "dist/@proofpatch/cli-$platform"
+          # The platform packages go first so the wrapper never points at missing versions. The leading
+          # ./ is required: npm reads "dist/proofpatch" as the GitHub repo dist/proofpatch.
+          # Versions already on the registry are skipped, so a partly failed publish can be resumed. Resume with
+          # "Re-run failed jobs", which reuses the same binaries; a new run would mix two builds under
+          # one version, so bump the version in cli/Cargo.toml instead.
+          for dir in ./dist/@proofpatch/cli-{darwin-arm64,darwin-x64,linux-x64,linux-arm64,win32-x64} ./dist/proofpatch; do
+            spec=$(node -p "const p = require('$dir/package.json'); p.name + '@' + p.version")
+            if found=$(npm view "$spec" version 2>&1); then
+              echo "$spec is already published, skipping"
+              continue
+            elif ! grep -q "E404" <<< "$found"; then
+              echo "$found"
+              echo "::error::could not check whether $spec is already published"
+              exit 1
+            fi
+            npm publish --access public --provenance $dry "$dir"
           done
-          npm publish --access public --provenance $dry dist/proofpatch
