@@ -415,8 +415,9 @@ def create_app(settings: Settings | None = None, audit=pipeline.audit, sandbox_a
                 evs = run.events if run else saved()
                 while i < len(evs):
                     e = evs[i]
-                    yield {"id": str(e["id"]), "event": e["event"], "data": json.dumps(e["data"] | {"t": e["t"]},
-                                                                                      default=str)}
+                    # `now` lets the page read `t` whatever its own clock says
+                    data = e["data"] | {"t": e["t"], "now": time.time()}
+                    yield {"id": str(e["id"]), "event": e["event"], "data": json.dumps(data, default=str)}
                     i += 1
                 if run is None or (run.done and i >= len(run.events)):
                     return

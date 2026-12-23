@@ -104,6 +104,9 @@ export interface RunState {
   caughtUp: boolean;
   /** Wall-clock seconds from the event stream (saved runs carry the original times). */
   startedAt: number | null;
+  /** How far this browser's clock is ahead of the worker's, in seconds (negative: behind). Null until
+   *  known. The smallest reading wins, being the least delayed, so a clock using it never steps back. */
+  clockAhead: number | null;
   endedAt: number | null;
   stepTimes: Partial<Record<StepName, { start?: number; done?: number }>>;
 }
@@ -132,20 +135,22 @@ const initial = (): RunState => ({
   connection: "idle",
   caughtUp: false,
   startedAt: null,
+  clockAhead: null,
   endedAt: null,
   stepTimes: {},
 });
 
 type Action =
   | { type: "reset"; runId: string | null }
-  | { type: "event"; name: string; id: number; data: Record<string, unknown>; t: number }
+  | { type: "event"; name: string; id: number; data: Record<string, unknown>; t: number; ahead: number | null }
   | { type: "caught-up" }
   | { type: "connection"; value: RunState["connection"] };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 function reduce(s: RunState, a: Action): RunState {
-  const next = apply(s, a);
+  let next = apply(s, a);
   if (a.type !== "event") return next;
+  if (a.ahead !== null) next = { ...next, clockAhead: Math.min(s.clockAhead ?? Infinity, a.ahead) };
   const lines = trailLines(s, a.name, a.data);
   if (lines.length === 0) return next;
   return { ...next, trail: [...s.trail, ...lines.map((l, i) => ({ ...l, id: `${a.id}.${i}`, t: a.t }))] };
@@ -331,6 +336,7 @@ export function useRun(runId: string | null): RunState {
           id: Number(ev.lastEventId),
           data,
           t: typeof data.t === "number" ? data.t : Date.now() / 1000,
+          ahead: typeof data.now === "number" ? Date.now() / 1000 - data.now : null,
         });
         if (name === "done" || name === "error") {
           finished = true;

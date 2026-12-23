@@ -3,6 +3,7 @@ stream (live and replayed), and the gallery. The pipeline is faked: no Docker, n
 import json
 import shutil
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -119,6 +120,15 @@ def test_github_urls_accepted(make):
         r = c.post("/runs", json={"source": url})
         assert r.status_code == 202, (url, r.text)
         events(c, r.json()["run_id"])
+
+
+def test_every_event_carries_the_worker_clock(make, tmp_path):
+    c = make()
+    rid = c.post("/runs", json={"source": str(tmp_path)}).json()["run_id"]
+    events(c, rid)
+    before = time.time()
+    replayed = events(c, rid)  # `t` stays when it happened; `now` is when it was sent
+    assert replayed and all(d["t"] <= before <= d["now"] <= time.time() for _, d, _ in replayed)
 
 
 def test_one_run_at_a_time(make, tmp_path):
