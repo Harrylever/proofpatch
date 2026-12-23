@@ -69,7 +69,7 @@ function attemptLine(s: RunState, a: Attempt): Line | null {
     case "reprove":
     case "chain_reprove":
       if (a.exploit_blocked && a.still_works) return { step: "patch", route, text: "Same attack now fails, normal use still works", tone: "pass" };
-      return { step: "patch", route, text: a.exploit_blocked ? "Patch broke normal use" : "Attack still works after the patch", tone: "problem" };
+      return { step: "patch", route, text: a.exploit_blocked ? "Same attack now fails, but normal use was not confirmed" : "Attack still works after the patch", tone: "problem" };
     default:
       return null;
   }

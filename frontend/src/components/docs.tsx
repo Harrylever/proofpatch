@@ -538,7 +538,7 @@ uv run python -m proofpatch audit ../workdir/nodegoat --all --patch --events \\
                 [<C key="e">GET /runs/&#123;id&#125;/receipt</C>, "The signed receipt (zip) of a run proven by a marker; 409 for any other run, 503 when the worker has no signing key."],
                 [<C key="e">GET /receipts/key</C>, "The public key receipts are signed with (PEM)."],
                 [<C key="e">GET /runs</C>, "Saved runs, newest first (the gallery)."],
-                [<C key="e">GET /health</C>, "Whether Docker is available, public mode, the active run, limits and whether PR Guard is configured."],
+                [<C key="e">GET /health</C>, "Whether Docker is available, public mode, whether a run is active (its id only on your own worker), limits and whether PR Guard is configured."],
                 [<C key="e">GET /guard/status?repo=owner/name</C>, "Whether the proofpatch-guard App is installed on a repo and how many exploits are guarded there."],
                 [<C key="e">POST /runs/&#123;id&#125;/pull-request</C>, <><C>{`{"title": "<PR title>", "base": "<optional base branch>"}`}</C> with a signed-in collaborator&apos;s session token. Opens the run&apos;s marker-proven, fixed patch as a pull request through the GitHub App; 503 when this worker is not configured for it.</>],
                 [<C key="e">POST /github/webhook</C>, "GitHub App webhooks for PR Guard (pull_request, check_run re-run, installation events). Signature checked first; 503 unless PR Guard is configured."],
@@ -792,7 +792,7 @@ npx proofpatch verify receipt.zip --key proofpatch.pem   # offline: checks the s
               rows={[
                 ["Files per repo", "200 (MAX_FILES)", "Larger repos are truncated; the run header says so when the cap is reached"],
                 ["Paths sent to triage", "15 (MAX_TRIAGE)", "The most dangerous candidates go to Nexus first"],
-                ["One run at a time", "Per worker", "A second request is rejected with HTTP 409 and the active run_id; wait for that run to finish, then retry"],
+                ["One run at a time", "Per worker", "A second request is rejected with HTTP 409 (with the active run_id, except on the public worker); wait for that run to finish, then retry"],
                 ["Public repos only", "Today", "On a configured worker, a signed-in collaborator can open the patch as a pull request; proofpatch never merges it"],
                 ["Pasted code", "Never run", "Reason-only: map, triage and a proposed proof"],
                 ["Dependency scan", "Advisory match, not exploited", "Coverage line always says how many packages were checked, unchecked or skipped"],
