@@ -6,6 +6,7 @@ import { CALL_LABEL, STEP_LABEL, visibleText } from "@/lib/format";
 import { type ChainState, STEPS, type RunState } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
+import { fetchRunSummary } from "@/lib/run-meta";
 import { shortSkipNote } from "@/components/step-rail";
 
 /*
@@ -262,30 +263,49 @@ export function ChainCard({ chain, running = false }: { chain: ChainState; runni
   );
 }
 
-/* ── The run's row in the run list (commit, spend) ────────── */
+/* ── Spend (from the run list's routing log sum) ──────────── */
 
-export function useRunSummary(runId: string | null, finished = false): RunSummary | null {
-  // keyed by run id so one run's numbers are never shown beside another run's target
-  const [stored, setStored] = useState<{ runId: string | null; summary: RunSummary | null }>({
+export function useSpend(runId: string | null, finished = false): RunSummary["spend"] | null {
+  // keyed by run id so one run's spend is never shown beside another run's target
+  const [stored, setStored] = useState<{ runId: string | null; spend: RunSummary["spend"] | null }>({
     runId: null,
-    summary: null,
+    spend: null,
   });
   useEffect(() => {
     if (!runId) return;
     let alive = true;
-    // a live run only enters the list when it finishes, so refetch then
+    // a live run only enters the list (with its spend) when it finishes, so refetch then
     listRuns()
       .then((runs) => {
-        if (alive) setStored({ runId, summary: runs.find((r) => r.run_id === runId) ?? null });
+        if (alive) setStored({ runId, spend: runs.find((r) => r.run_id === runId)?.spend ?? null });
       })
       .catch(() => {
-        if (alive) setStored({ runId, summary: null });
+        if (alive) setStored({ runId, spend: null });
       });
     return () => {
       alive = false;
     };
   }, [runId, finished]);
-  return runId != null && stored.runId === runId ? stored.summary : null;
+  return runId != null && stored.runId === runId ? stored.spend : null;
+}
+
+/* ── Scanned commit ───────────────────────────────────────── */
+
+export function useCommit(runId: string | null, finished = false): string | null {
+  const [stored, setStored] = useState<{ runId: string | null; commit: string | null }>({ runId: null, commit: null });
+  useEffect(() => {
+    if (!runId) return;
+    let alive = true;
+    // asked by id: the run list omits visitors' runs on the public worker. A run has no summary
+    // until it finishes, so refetch then.
+    fetchRunSummary(runId, 10_000).then((s) => {
+      if (alive) setStored({ runId, commit: s?.commit ?? null });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [runId, finished]);
+  return runId != null && stored.runId === runId ? stored.commit : null;
 }
 
 /* ── Proof receipt ────────────────────────────────────────── */
