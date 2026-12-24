@@ -32,7 +32,7 @@ export function CollapsibleSection({
             aria-expanded={open}
             aria-controls={`${id}-list`}
             onClick={() => setOpen((o) => !o)}
-            className="group/toggle flex items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="group/toggle flex flex-wrap items-center gap-x-3 gap-y-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             <span>{title}</span>
             <span className="flex shrink-0 items-center gap-2 font-sans text-sm font-normal tracking-normal text-muted-foreground group-hover/toggle:text-foreground">
