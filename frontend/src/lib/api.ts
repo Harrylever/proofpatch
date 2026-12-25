@@ -162,6 +162,7 @@ export interface RunSummary {
   featured: boolean; // a committed demo run from gallery/
   replayable: boolean; // false for runs started from the command line (no event record)
   source: string;
+  commit?: string | null; // the scanned commit; absent on runs saved before it was recorded
   mode: Mode;
   files: number;
   findings: number;

@@ -6,6 +6,7 @@ import { CALL_LABEL, STEP_LABEL, visibleText } from "@/lib/format";
 import { type ChainState, STEPS, type RunState } from "@/lib/useRun";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
+import { fetchRunSummary } from "@/lib/run-meta";
 import { shortSkipNote } from "@/components/step-rail";
 
 /*
@@ -91,8 +92,8 @@ export function RunReplay({ run }: { run: RunState }) {
   // the finished run until the user plays; then the scrub position, kept when they pause
   const shown = pos === null ? total : Math.min(pos, total);
   // markers only where the run has the matching evidence: a confirmed proof and a held patch
-  const provenAt = run.proof ? at("verify", "done") : null;
-  const refiredAt = run.fixed ? at("patch", "done") : null;
+  const provenAt = run.proof || run.chain?.confirmed ? at("verify", "done") : null;
+  const refiredAt = run.fixed || run.chain?.fixed ? at("patch", "done") : null;
   const pct = Math.min(100, (shown / total) * 100);
   const shownSkipNotes = new Set<string>();  // the same skip reason is not repeated down the row
 
@@ -288,6 +289,25 @@ export function useSpend(runId: string | null, finished = false): RunSummary["sp
   return runId != null && stored.runId === runId ? stored.spend : null;
 }
 
+/* ── Scanned commit ───────────────────────────────────────── */
+
+export function useCommit(runId: string | null, finished = false): string | null {
+  const [stored, setStored] = useState<{ runId: string | null; commit: string | null }>({ runId: null, commit: null });
+  useEffect(() => {
+    if (!runId) return;
+    let alive = true;
+    // asked by id: the run list omits visitors' runs on the public worker. A run has no summary
+    // until it finishes, so refetch then.
+    fetchRunSummary(runId, 10_000).then((s) => {
+      if (alive) setStored({ runId, commit: s?.commit ?? null });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [runId, finished]);
+  return runId != null && stored.runId === runId ? stored.commit : null;
+}
+
 /* ── Proof receipt ────────────────────────────────────────── */
 
 /** Where a confirmed marker proof found the marker: the response body, its Location header, or —
@@ -334,8 +354,7 @@ export function RunReceipt({
   /** The worker can sign receipts (health.receipts). */
   signing: boolean;
 }) {
-  // The saved result keeps the first confirmed proof, and that is the one a receipt describes.
-  const proof = run.primaryProof;
+  const proof = run.proof;
   const steps = proof?.plan.steps ?? [];
   const hitIndex = proof ? (proof.markerSteps[0] ?? steps.length) - 1 : -1;
   const before = proof?.responses[hitIndex];

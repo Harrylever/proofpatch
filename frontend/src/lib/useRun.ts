@@ -86,10 +86,9 @@ export interface RunState {
   trail: TrailEntry[];
   /** How many paths triage will score, once it has scored one. */
   toScore?: number;
-  /** The latest confirmed proof in the replay (used by the live proof view). */
+  /** The first confirmed proof: the one the worker patches and saves, and a receipt describes. A
+   *  benchmark run tries further paths afterwards, so a later confirmation never replaces it. */
   proof: Proof | null;
-  /** The first confirmed proof, which the saved result keeps and a receipt describes. */
-  primaryProof: Proof | null;
   fix: Fix | null;
   fixed: boolean | null;
   /** An attack chain (open redirect + SSRF) proven end to end in this run, when there is one. */
@@ -124,7 +123,6 @@ const initial = (): RunState => ({
   attempts: [],
   trail: [],
   proof: null,
-  primaryProof: null,
   fix: null,
   fixed: null,
   chain: null,
@@ -221,8 +219,8 @@ function apply(s: RunState, a: Action): RunState {
           .find((x) => x.stage === "exploit" && x.finding_id === att.finding_id && x.n === att.n) as
           | Extract<Attempt, { stage: "exploit" }>
           | undefined;
-        if (plan?.plan) {
-          const confirmed: Proof = {
+        if (plan?.plan && !next.proof) {
+          next.proof = {
             findingId: att.finding_id,
             plan: plan.plan,
             proof: att.proof ?? "judged",
@@ -231,8 +229,6 @@ function apply(s: RunState, a: Action): RunState {
             markerSteps: att.marker_found_in_steps ?? [],
             judge: att.judge?.reason,
           };
-          next.proof = confirmed;
-          if (!next.primaryProof) next.primaryProof = confirmed;
         }
       }
       if (att.stage === "reprove" && att.exploit_blocked && att.still_works) {

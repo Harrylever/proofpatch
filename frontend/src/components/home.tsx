@@ -15,7 +15,7 @@ import { OpenPullRequest } from "@/components/open-pull-request";
 import { ProofBench } from "@/components/proof-bench";
 import { ProposedProof, Report, ReportDownloads } from "@/components/report";
 import { RunForm } from "@/components/run-form";
-import { AlsoTried, AttackPath, ChainCard, duration, durationLabel, ModelCalls, RunReceipt, RunReplay, useSpend } from "@/components/run-view";
+import { AlsoTried, AttackPath, ChainCard, duration, durationLabel, ModelCalls, RunReceipt, RunReplay, useCommit, useSpend } from "@/components/run-view";
 import { RunTrail } from "@/components/run-trail";
 import { CollapsibleSection } from "@/components/collapsible-section";
 import { RunProgress } from "@/components/step-rail";
@@ -112,11 +112,13 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
     if (!scan) return null;
     if (scan.error) return `${scan.error}; results incomplete`;
     const n = scan.packages ?? 0;
-    const parts = [
-      `${n} package${n === 1 ? "" : "s"} from ${(scan.lockfiles ?? []).join(", ")}`,
-      `${scan.unchecked ?? 0} without advisory data (not checked)` +
-        (scan.unchecked && scan.unchecked_reason ? ` (${scan.unchecked_reason})` : ""),
-    ];
+    const parts = scan.lockfiles?.length
+      ? [
+          `${n} package${n === 1 ? "" : "s"} from ${scan.lockfiles.join(", ")}`,
+          `${scan.unchecked ?? 0} without advisory data (not checked)` +
+            (scan.unchecked && scan.unchecked_reason ? ` (${scan.unchecked_reason})` : ""),
+        ]
+      : ["no lockfile read, so no dependencies were checked"];
     const skipped = Object.entries(scan.skipped ?? {});
     for (const [lf, why] of skipped) parts.push(`skipped ${lf}: ${why}`);
     const entrySkips = Object.values(scan.skipped_entries ?? {}).reduce((sum, v) => sum + v.length, 0);
@@ -128,9 +130,6 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
   const chainProven = !!run.chain?.confirmed;
   const chainIds = chainProven ? run.chain!.hops.map((h) => h.id) : [];
-  const receiptFinding = run.primaryProof
-    ? run.findings.find((f) => f.id === run.primaryProof!.findingId)
-    : undefined;
   // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
   const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));
   const demoMode: Mode =
@@ -138,6 +137,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
   const [demoError, setDemoError] = useState<string | null>(null);
   const [shared, setShared] = useState(false);
   const spend = useSpend(runId, run.finished);
+  const commit = useCommit(runId, run.finished);
   const dur = duration(run);
   const patching = run.steps.patch.status === "start";
   const patchFailed =
@@ -321,6 +321,12 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                   </h1>
                   <p className="mt-4 flex flex-wrap items-center gap-x-2 font-mono text-[13px] text-quiet [&>[aria-hidden]:first-child]:hidden">
                     {proven?.tags && <span>{proven.tags.cwe.id}</span>}
+                    {commit && (
+                      <>
+                        <span aria-hidden>·</span>
+                        <span title={commit}>commit {commit.slice(0, 7)}</span>
+                      </>
+                    )}
                     {proven?.where && (
                       <>
                         <span aria-hidden>·</span>
@@ -551,8 +557,8 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
             </main>
 
                 <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
-                  {!(chainProven && !run.primaryProof) && (
-                    <RunReceipt run={run} finding={receiptFinding} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} unfinished={unfinished} signing={!!health?.receipts} />
+                  {!(chainProven && !run.proof) && (
+                    <RunReceipt run={run} finding={proven} sourceLabel={shortSource(run.source) || runId || ""} spend={spend} runId={runId} unfinished={unfinished} signing={!!health?.receipts} />
                   )}
                   {runId && run.finished && !run.error && run.proof?.proof === "marker" && run.fixed === true && !!run.fix?.diff.trim() && (
                     <OpenPullRequest
