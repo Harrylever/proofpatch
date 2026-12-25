@@ -194,3 +194,7 @@ Add a line here for every user-visible change (see CONTRIBUTING.md).
 ## Thu 24 Dec 2026
 
 - run page fixes (D2): a run that confirmed more than one flaw now shows the first proof, the one the worker patched and saved; the NodeGoat demo had shown `POST /signup` as fixed with the `POST /contributions` patch. The header shows the scanned commit when the run recorded it, a scan with no lockfile says so instead of "0 packages from ;", and a proven chain gets its "Proven" mark on the replay bar. Checked in Chromium against saved runs; frontend lint and build pass.
+
+## Fri 25 Dec 2026
+
+- run page (D2): on a benchmark run, the flaws confirmed after the first one now read "Proven, not patched" in "What the scan found", where they read "Found, not proven" while "Also tried" called them proven. The D2 row in the parity tracker is updated. Checked in Chromium on the saved NodeGoat run; frontend lint and build pass.

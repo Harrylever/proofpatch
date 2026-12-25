@@ -130,6 +130,8 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
   const proven = run.proof ? run.findings.find((f) => f.id === run.proof!.findingId) : undefined;
   const chainProven = !!run.chain?.confirmed;
   const chainIds = chainProven ? run.chain!.hops.map((h) => h.id) : [];
+  // marker confirmations only, the same test "Also tried" calls proven; a model's judgement is not proof
+  const markerProvenIds = run.attempts.flatMap((a) => (a.stage === "verify" && a.confirmed && a.proof === "marker" ? [a.finding_id] : []));
   // the demo runs in the sandbox when this worker can prove it, the same rule RunForm uses; otherwise it reasons
   const demoPrepared = (health?.full_sources ?? []).some((s) => normalizeRepoUrl(s.url) === normalizeRepoUrl(DEMO_URL));
   const demoMode: Mode =
@@ -552,7 +554,7 @@ export function Home({ headerAuth }: { headerAuth?: React.ReactNode }) {
                 </Reveal>
               )}
               <Reveal delay={120}>
-                <Findings findings={run.findings} provenId={run.proof?.findingId ?? null} mode={run.mode} chainIds={chainIds} />
+                <Findings findings={run.findings} provenId={run.proof?.findingId ?? null} mode={run.mode} chainIds={chainIds} alsoProvenIds={markerProvenIds} />
               </Reveal>
             </main>
 
